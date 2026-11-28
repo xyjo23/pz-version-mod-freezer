@@ -745,7 +745,6 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 
 .terminal-float-button { position: fixed; z-index: 44; left: 174px; bottom: 100px; width: 40px; min-height: 78px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 8px 5px; border: 1px solid rgba(168,230,63,.25); border-radius: 11px; color: #c8d3cd; background: rgba(18,28,23,.98); box-shadow: 0 12px 34px rgba(0,0,0,.28); transition: .2s; }
 .terminal-float-button:hover, .terminal-float-button.open { color: var(--lime); border-color: rgba(168,230,63,.48); background: #15231b; transform: translateX(2px); }
-.terminal-float-button.pinned { box-shadow: 0 0 0 2px rgba(168,230,63,.08), 0 12px 34px rgba(0,0,0,.3); }
 .terminal-float-button svg { width: 17px; }
 .terminal-float-button span { font-size: 11px; font-weight: 700; letter-spacing: .1em; writing-mode: vertical-rl; }
 .terminal-drawer { position: fixed; z-index: 46; right: 0; top: var(--titlebar-height); width: min(500px, 92vw); height: calc(100vh - var(--titlebar-height)); display: flex; flex-direction: column; border-left: 1px solid rgba(220,239,228,.16); background: #0d1411; box-shadow: -24px 0 70px rgba(0,0,0,.42); transform: translateX(104%); transition: transform .34s cubic-bezier(.22,.82,.22,1); }

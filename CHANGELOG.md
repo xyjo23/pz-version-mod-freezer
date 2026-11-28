@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Made the terminal drawer click-only: pointer hover no longer opens or closes it, while the launcher button, close button and Escape provide explicit symmetric control.
 - Made MOD Center summary cards actionable, added live filter counts, one-click search clearing and keyboard list navigation.
 - Added per-MOD verdict guidance and a compact evidence map for version layers, dependencies, executable code and file coverage.
 - Expanded visual interaction coverage for keyboard selection and summary-driven MOD filtering.
