@@ -600,6 +600,7 @@ const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () =
   const [loadoutPlan, setLoadoutPlan] = useState<ModLoadoutPlan | null>(null)
   const [plannerBusy, setPlannerBusy] = useState<'preview' | 'apply' | 'undo' | null>(null)
   const [plannerMessage, setPlannerMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
+  const detailRef = useRef<HTMLElement>(null)
 
   const reload = useCallback(async (): Promise<void> => {
     setLoading(true)
@@ -643,9 +644,42 @@ const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () =
     })
   }, [filter, isModActive, query, snapshot])
   const selected = filtered.find((mod) => mod.catalogId === selectedId) ?? filtered[0] ?? null
+  const filterCounts = useMemo<Record<ModCenterFilter, number>>(() => {
+    const mods = snapshot?.mods ?? []
+    return {
+      all: mods.length,
+      active: mods.filter((mod) => isModActive(mod)).length,
+      inactive: mods.filter((mod) => !isModActive(mod)).length,
+      issues: mods.filter(hasModCenterIssue).length,
+      binary: mods.filter((mod) => mod.flags.hasBinaryCode).length,
+      workshop: mods.filter((mod) => mod.source === 'Workshop').length,
+      local: mods.filter((mod) => mod.source === 'Local').length
+    }
+  }, [isModActive, snapshot])
   const activeKinds = selected ? Object.entries(selected.content.kindCounts).filter(([, count]) => count > 0) : []
   const selectedActive = selected ? isModActive(selected) : false
+  const selectedVerdict = selected
+    ? selected.dependencies.missingRequired.length || selected.dependencies.activeIncompatible.length || selected.flags.duplicateModId
+      ? 'blocker'
+      : selected.flags.unresolved || selected.flags.incompleteEvidence
+        ? 'warning'
+        : 'pass'
+    : null
   const missingPlannedIds = plannedModIds.filter((id) => !snapshot?.mods.some((mod) => mod.modId === id))
+
+  useEffect(() => {
+    detailRef.current?.scrollTo({ top: 0, behavior: 'auto' })
+  }, [selected?.catalogId])
+
+  const selectAdjacentMod = (catalogId: string, direction: -1 | 1): void => {
+    const currentIndex = filtered.findIndex((mod) => mod.catalogId === catalogId)
+    if (currentIndex < 0) return
+    const nextIndex = Math.min(filtered.length - 1, Math.max(0, currentIndex + direction))
+    const next = filtered[nextIndex]
+    if (!next) return
+    setSelectedId(next.catalogId)
+    window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-mod-index="${nextIndex}"]`)?.focus())
+  }
 
   const beginLoadoutEdit = (): void => {
     if (!plannerContext) return
@@ -704,12 +738,12 @@ const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () =
     <section className="page-heading mod-center-page-heading enter"><div><span className="eyebrow">MOD CENTER · EVIDENCE DATABASE</span><h1>MOD 中心</h1><p>{snapshot?.sourceLabel} · 游戏 {snapshot?.game.version} · Build {snapshot?.game.buildId}</p></div><div className="mod-center-heading-actions"><button className="secondary-button" onClick={onOpenCompatibility}><ShieldCheck />查看兼容性报告</button><button className="secondary-button" disabled={loading || editingLoadout || plannerBusy !== null} onClick={() => void reload()}>{loading ? <LoaderCircle className="spin" /> : <RefreshCw />}{loading ? '正在重建' : '重新建立数据库'}</button></div></section>
     {snapshot && <>
       <section className="mod-center-summary enter delay-1">
-        <div><span>已识别</span><b>{snapshot.summary.discoveredMods}</b><small>{snapshot.summary.workshopProjects} 个 Workshop 项目</small></div>
-        <div><span>当前启用</span><b>{snapshot.summary.activeMods}</b><small>来自明确存档或服务器上下文</small></div>
-        <div className={snapshot.summary.missingDependencies || snapshot.summary.activeIncompatibilities ? 'danger' : ''}><span>依赖异常</span><b>{snapshot.summary.missingDependencies + snapshot.summary.activeIncompatibilities}</b><small>缺失 {snapshot.summary.missingDependencies} · 同时启用互斥 {snapshot.summary.activeIncompatibilities}</small></div>
-        <div className={snapshot.summary.duplicateModIds ? 'danger' : ''}><span>重复 Mod ID</span><b>{snapshot.summary.duplicateModIds}</b><small>同一加载身份的重复来源</small></div>
-        <div><span>代码与二进制</span><b>{snapshot.summary.modsWithBinaryCode}</b><small>含 JAR、Class 或本地二进制</small></div>
-        <div className={snapshot.completeness === 'complete' ? 'safe' : 'warning'}><span>证据覆盖</span><b>{snapshot.completeness === 'complete' ? '完整' : '不完整'}</b><small>{snapshot.summary.files} 个有效文件</small></div>
+        <button type="button" className={filter === 'all' ? 'selected' : ''} onClick={() => setFilter('all')}><span>已识别</span><b>{snapshot.summary.discoveredMods}</b><small>{snapshot.summary.workshopProjects} 个 Workshop 项目 · 点击查看全部</small></button>
+        <button type="button" className={filter === 'active' ? 'selected' : ''} onClick={() => setFilter('active')}><span>当前启用</span><b>{snapshot.summary.activeMods}</b><small>点击筛选当前上下文</small></button>
+        <button type="button" className={`${snapshot.summary.missingDependencies || snapshot.summary.activeIncompatibilities ? 'danger' : ''} ${filter === 'issues' ? 'selected' : ''}`} onClick={() => setFilter('issues')}><span>依赖异常</span><b>{snapshot.summary.missingDependencies + snapshot.summary.activeIncompatibilities}</b><small>缺失 {snapshot.summary.missingDependencies} · 启用互斥 {snapshot.summary.activeIncompatibilities}</small></button>
+        <button type="button" className={`${snapshot.summary.duplicateModIds ? 'danger' : ''} ${filter === 'issues' ? 'selected' : ''}`} onClick={() => setFilter('issues')}><span>重复 Mod ID</span><b>{snapshot.summary.duplicateModIds}</b><small>点击查看所有问题项</small></button>
+        <button type="button" className={filter === 'binary' ? 'selected' : ''} onClick={() => setFilter('binary')}><span>代码与二进制</span><b>{snapshot.summary.modsWithBinaryCode}</b><small>点击查看 JAR、Class 或本地二进制</small></button>
+        <button type="button" className={`${snapshot.completeness === 'complete' ? 'safe' : 'warning'} ${filter === 'issues' ? 'selected' : ''}`} onClick={() => { if (snapshot.completeness !== 'complete') setFilter('issues') }}><span>证据覆盖</span><b>{snapshot.completeness === 'complete' ? '完整' : '不完整'}</b><small>{snapshot.summary.files} 个有效文件</small></button>
       </section>
       <section className={`mod-loadout-bar ${editingLoadout ? 'editing' : ''}`}>
         <div className="mod-loadout-copy"><SlidersHorizontal /><div><b>{editingLoadout ? '正在规划 MOD 启用清单' : '安全启用规划器'}</b><span>{editingLoadout ? '点击列表右侧开关选择目标，生成预览前不会写入文件。' : '只修改所选存档或服务器的启用清单，不删除任何 MOD 文件。'}</span></div></div>
@@ -728,14 +762,16 @@ const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () =
       </section>}
       <section className="mod-center-layout enter delay-2">
         <div className="mod-center-index">
-          <div className="mod-center-controls"><label><Search /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称、Mod ID、Workshop ID 或路径" /></label><div className="mod-center-filters">{([
+          <div className="mod-center-controls"><label><Search /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称、Mod ID、Workshop ID 或路径" />{query && <button className="mod-search-clear" aria-label="清空搜索" onClick={() => setQuery('')}><X /></button>}</label><div className="mod-center-filters">{([
             ['all', '全部'], ['active', '启用'], ['inactive', '未启用'], ['issues', '有问题'], ['binary', '含代码'], ['workshop', 'Workshop'], ['local', '本地']
-          ] as Array<[ModCenterFilter, string]>).map(([id, label]) => <button className={filter === id ? 'active' : ''} key={id} onClick={() => setFilter(id)}>{label}</button>)}</div></div>
-          <div className="mod-center-result-count">显示 {filtered.length} / {snapshot.mods.length} 个 MOD</div>
-          <div className="mod-center-list">{filtered.map((mod) => <article className={`mod-center-row ${selected?.catalogId === mod.catalogId ? 'selected' : ''}`} key={mod.catalogId} role="button" tabIndex={0} onClick={() => setSelectedId(mod.catalogId)} onKeyDown={(event) => { if (event.key === 'Enter') setSelectedId(mod.catalogId) }}><span className={`mod-center-state ${isModActive(mod) ? 'active' : ''}`} /><div><b>{mod.name}</b><code>{mod.modId ?? '未声明 Mod ID'}</code><small>{mod.source === 'Workshop' ? `Workshop ${mod.workshopId ?? '未知'}` : '本地 MOD'} · {mod.content.totalFiles} 文件</small></div><span className="mod-center-flags">{mod.dependencies.missingRequired.length > 0 && <i className="danger">缺依赖</i>}{mod.dependencies.activeIncompatible.length > 0 && <i className="danger">启用互斥</i>}{mod.flags.duplicateModId && <i className="danger">重复 ID</i>}{mod.flags.unresolved && <i>未解析</i>}{mod.flags.hasBinaryCode && <i className="code">代码</i>}{editingLoadout && <button className={`mod-plan-toggle ${isModActive(mod) ? 'active' : ''}`} disabled={!mod.modId || mod.flags.duplicateModId || mod.flags.unresolved} aria-label={`${isModActive(mod) ? '停用' : '启用'} ${mod.name}`} onClick={(event) => { event.stopPropagation(); togglePlannedMod(mod) }}>{isModActive(mod) ? <CheckCircle2 /> : <span />}</button>}</span></article>)}{!filtered.length && <div className="mod-center-no-results"><Search /><b>没有符合条件的 MOD</b><span>调整搜索内容或筛选条件。</span></div>}</div>
+          ] as Array<[ModCenterFilter, string]>).map(([id, label]) => <button className={filter === id ? 'active' : ''} key={id} onClick={() => setFilter(id)}><span>{label}</span><b>{filterCounts[id]}</b></button>)}</div></div>
+          <div className="mod-center-result-count"><span>显示 {filtered.length} / {snapshot.mods.length} 个 MOD</span><small>↑ ↓ 选择 · Enter 查看</small></div>
+          <div className="mod-center-list">{filtered.map((mod, index) => <article className={`mod-center-row ${selected?.catalogId === mod.catalogId ? 'selected' : ''}`} data-mod-index={index} key={mod.catalogId} role="button" tabIndex={selected?.catalogId === mod.catalogId ? 0 : -1} aria-current={selected?.catalogId === mod.catalogId ? 'true' : undefined} onClick={() => setSelectedId(mod.catalogId)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelectedId(mod.catalogId) } else if (event.key === 'ArrowDown') { event.preventDefault(); selectAdjacentMod(mod.catalogId, 1) } else if (event.key === 'ArrowUp') { event.preventDefault(); selectAdjacentMod(mod.catalogId, -1) } }}><span className={`mod-center-state ${isModActive(mod) ? 'active' : ''}`} /><div><b>{mod.name}</b><code>{mod.modId ?? '未声明 Mod ID'}</code><small>{mod.source === 'Workshop' ? `Workshop ${mod.workshopId ?? '未知'}` : '本地 MOD'} · {mod.content.totalFiles} 文件</small></div><span className="mod-center-flags">{mod.dependencies.missingRequired.length > 0 && <i className="danger">缺依赖</i>}{mod.dependencies.activeIncompatible.length > 0 && <i className="danger">启用互斥</i>}{mod.flags.duplicateModId && <i className="danger">重复 ID</i>}{mod.flags.unresolved && <i>未解析</i>}{mod.flags.hasBinaryCode && <i className="code">代码</i>}{editingLoadout && <button className={`mod-plan-toggle ${isModActive(mod) ? 'active' : ''}`} disabled={!mod.modId || mod.flags.duplicateModId || mod.flags.unresolved} aria-label={`${isModActive(mod) ? '停用' : '启用'} ${mod.name}`} onClick={(event) => { event.stopPropagation(); togglePlannedMod(mod) }}>{isModActive(mod) ? <CheckCircle2 /> : <span />}</button>}</span></article>)}{!filtered.length && <div className="mod-center-no-results"><Search /><b>没有符合条件的 MOD</b><span>调整搜索内容或筛选条件。</span><button className="secondary-button" onClick={() => { setQuery(''); setFilter('all') }}>清除筛选</button></div>}</div>
         </div>
-        <aside className="mod-center-detail">{selected ? <>
+        <aside className="mod-center-detail" ref={detailRef}>{selected ? <>
           <header><div><span className="eyebrow">MOD EVIDENCE</span><h2>{selected.name}</h2><p>{selected.modId ?? '未声明 Mod ID'}</p></div><span className={`mod-detail-active ${selectedActive ? 'active' : ''}`}>{editingLoadout ? selectedActive ? '计划启用' : '计划停用' : selectedActive ? '当前启用' : '当前未启用'}</span></header>
+          <div className={`mod-detail-verdict ${selectedVerdict}`}><span>{selectedVerdict === 'pass' ? <CheckCircle2 /> : selectedVerdict === 'blocker' ? <ShieldAlert /> : <CircleAlert />}</span><div><b>{selectedVerdict === 'pass' ? '当前静态证据未发现明确问题' : selectedVerdict === 'blocker' ? '存在需要先处理的明确问题' : '部分证据需要进一步核对'}</b><small>{selectedVerdict === 'pass' ? '仍需结合完整组合的兼容性报告判断。' : selectedVerdict === 'blocker' ? '查看下方红色证据，修复后重新建立数据库。' : '这不是失败结论，请结合提示与运行日志验证。'}</small></div></div>
+          <div className="mod-evidence-map"><div className={selected.version.resolutionIssue ? 'warning' : 'pass'}><span>版本层</span><b>{selected.version.selected ?? '未解析'}</b></div><div className={selected.dependencies.missingRequired.length || selected.dependencies.activeIncompatible.length ? 'blocker' : 'pass'}><span>依赖关系</span><b>{selected.dependencies.missingRequired.length + selected.dependencies.activeIncompatible.length ? `${selected.dependencies.missingRequired.length + selected.dependencies.activeIncompatible.length} 项异常` : '已解析'}</b></div><div className={selected.flags.hasBinaryCode ? 'info' : 'pass'}><span>可执行代码</span><b>{selected.flags.hasBinaryCode ? `${selected.content.jars} JAR · ${selected.content.nativeBinaries} Native` : '未发现'}</b></div><div className={selected.flags.incompleteEvidence ? 'warning' : 'pass'}><span>文件证据</span><b>{selected.flags.incompleteEvidence ? '不完整' : `${selected.content.totalFiles} 项`}</b></div></div>
           {(hasModCenterIssue(selected) || selected.flags.hasBinaryCode) && <div className="mod-detail-alerts">{selected.dependencies.missingRequired.length > 0 && <div className="danger"><ShieldAlert /><span><b>缺少必需依赖</b><small>{selected.dependencies.missingRequired.join('、')}</small></span></div>}{selected.dependencies.activeIncompatible.length > 0 && <div className="danger"><ShieldAlert /><span><b>声明的互斥 MOD 当前同时启用</b><small>{selected.dependencies.activeIncompatible.join('、')}</small></span></div>}{selected.flags.duplicateModId && <div className="danger"><CircleAlert /><span><b>Mod ID 存在重复来源</b><small>兼容性报告会列出所有实际目录。</small></span></div>}{selected.flags.unresolved && <div><CircleAlert /><span><b>B42 版本层未完整解析</b><small>{selected.version.resolutionIssue ?? '没有可用 Mod ID。'}</small></span></div>}{selected.flags.incompleteEvidence && <div><CircleAlert /><span><b>内容证据不完整</b><small>{selected.content.unreadable} 项不可读，{selected.content.skippedLinks} 个目录链接被跳过。</small></span></div>}{selected.flags.hasBinaryCode && <div className="code"><FileCode2 /><span><b>包含可执行代码证据</b><small>JAR {selected.content.jars} · Class {selected.content.classes} · 本地二进制 {selected.content.nativeBinaries}；这里只登记，不执行。</small></span></div>}</div>}
           <section className="mod-detail-section"><h3>B42 版本解析</h3><dl><div><dt>目标游戏</dt><dd>{selected.version.target}</dd></div><div><dt>选中变体</dt><dd>{selected.version.selected ?? '未解析'}</dd></div><div><dt>可见变体</dt><dd>{selected.version.variants.join('、') || '仅 common'}</dd></div><div><dt>生效层</dt><dd>{selected.version.layers.length}</dd></div></dl><div className="mod-layer-list">{selected.version.layers.map((layer, index) => <span key={layer}><i>{index + 1}</i><code>{layer}</code></span>)}</div></section>
           <section className="mod-detail-section"><h3><GitBranch />依赖与顺序</h3><div className="mod-relations"><div><span>必需依赖</span><p>{selected.dependencies.require.join('、') || '无'}</p></div><div><span>依赖此 MOD</span><p>{selected.dependencies.requiredBy.map((mod) => mod.modId ?? mod.name).join('、') || '无'}</p></div><div><span>互斥项</span><p>{selected.dependencies.incompatible.join('、') || '无'}{selected.dependencies.activeIncompatible.length ? `（当前同时启用：${selected.dependencies.activeIncompatible.join('、')}）` : ''}</p></div><div><span>应后加载</span><p>{selected.dependencies.loadAfter.join('、') || '无'}</p></div><div><span>应前加载</span><p>{selected.dependencies.loadBefore.join('、') || '无'}</p></div></div></section>

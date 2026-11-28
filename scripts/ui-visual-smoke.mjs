@@ -97,6 +97,19 @@ const main = async () => {
   await waitFor(window, "document.querySelector('[data-visual-target=\"true\"]')?.getAttribute('aria-pressed') === 'true'", 'radar selection change')
   captures.push(await captureFrame('versions-selected'))
 
+  await window.loadURL(`${baseUrl}?view=mods`)
+  await waitFor(window, "document.querySelectorAll('.mod-center-row').length > 2", 'MOD center rows')
+  await window.webContents.executeJavaScript(`(() => {
+    const selected = document.querySelector('.mod-center-row.selected')
+    selected?.focus()
+    selected?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })()`)
+  await waitFor(window, "document.querySelector('.mod-center-row[data-mod-index=\"1\"]')?.classList.contains('selected') === true", 'MOD keyboard selection')
+  captures.push(await captureFrame('mods-keyboard-selection'))
+  await window.webContents.executeJavaScript("document.querySelectorAll('.mod-center-summary button')[4]?.click()")
+  await waitFor(window, "document.querySelectorAll('.mod-center-row').length === 1 && document.querySelectorAll('.mod-center-filters button')[4]?.classList.contains('active') === true", 'MOD binary filter')
+  captures.push(await captureFrame('mods-binary-filter'))
+
   await window.loadURL(`${baseUrl}?view=maintenance`)
   await waitFor(window, "Boolean(document.querySelector('.migration-workflow input'))", 'migration workflow')
   await window.webContents.executeJavaScript(`(() => {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Made MOD Center summary cards actionable, added live filter counts, one-click search clearing and keyboard list navigation.
+- Added per-MOD verdict guidance and a compact evidence map for version layers, dependencies, executable code and file coverage.
+- Expanded visual interaction coverage for keyboard selection and summary-driven MOD filtering.
+
 ## 0.9.1 - 2026-11-28
 
 - Added a workspace-aware visual system with distinct accent colors, ambient depth, page transitions and clearer interactive states across all primary views.
