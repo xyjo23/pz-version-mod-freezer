@@ -2,6 +2,9 @@ node_modules/
 out/
 release/
 .release-smoke/
+/.qa/
+/PZ-Vault-*.exe
+/PZ-Vault-*-SHA256.txt
 *.log
 *.tmp
 .DS_Store

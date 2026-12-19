@@ -30,11 +30,11 @@
 
 ## 开发
 
-需要 Node.js 22 与 pnpm 9：
+本次在 Windows x64 上使用 Node.js 24 和 pnpm 11 验证。请按锁文件安装依赖。
 
 ```powershell
 pnpm install --frozen-lockfile
-pnpm typecheck
+pnpm test:qa
 pnpm dev
 ```
 
@@ -44,7 +44,11 @@ pnpm dev
 pnpm dist:win
 ```
 
-产物位于 `release/`。
+产物按版本存放在 `release/<版本号>/`。请使用 [0.9.2 或更新版本](https://github.com/xyjo23/pz-version-mod-freezer/releases/latest)。0.9.1 的安装版和便携版误收了三个游戏类文件和三个测试脚本。
+
+打包时只收录主进程、预加载入口、渲染页面及其静态资源、应用图标和生产依赖。`afterPack` 会检查应用包内容，发现额外的测试产物、游戏文件或入口缺失就停止。构建结束后会分别解开 Setup 和 Portable，核对内嵌应用包并生成 SHA-256 清单。可用 `pnpm verify:win` 复查已有产物。
+
+本机测试报告放在 `.qa/<版本号>/`，游戏和存档副本请放在仓库外独立目录。不要把测试资料写入 `out/` 或 `release/`。真实游戏的验收方法见 [运行验收计划](docs/qa/QA_092_RUNTIME_PLAN.md)。
 
 ## 当前边界
 

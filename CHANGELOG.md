@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.9.2 - 2026-12-19
+
+- Restricted Windows packages to production entry points and assets. Removed three game class files and test scripts inadvertently bundled in 0.9.1.
+- Added a build-time ASAR check and verified both Windows installers against the packaged application before writing checksums.
+- Separated release versions and local test outputs, and made the help screen follow the application version.
 - Made the terminal drawer click-only: pointer hover no longer opens or closes it, while the launcher button, close button and Escape provide explicit symmetric control.
 - Made MOD Center summary cards actionable, added live filter counts, one-click search clearing and keyboard list navigation.
 - Added per-MOD verdict guidance and a compact evidence map for version layers, dependencies, executable code and file coverage.
