@@ -4,7 +4,7 @@ import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 
 import { batches, directory, eligible, fileInfo, identity, type FileInfo } from './dedup-files'
-import { assertSegment, inspectPath } from './incremental-files'
+import { assertSegment, baselineRoots, inspectPath, readRegularFile } from './incremental-files'
 import { atomicWriteFileIfChanged, atomicWriteJsonIfChanged } from './safe-write'
 
 export type MigrationSnapshot = {
@@ -32,6 +32,26 @@ async function verify(file: string, expected: FileInfo) {
   const current = await fileInfo(file)
   if (signature(current) !== signature(expected)) throw new Error('文件已变化，请重新预览迁移。' + file)
   return current
+}
+
+// A receipt only authorizes omitting additions to a frozen game. Never drop
+// anything the game's own manifest requires, or rewrite that manifest.
+export async function checkExcludedGameFiles(manifests: string, names: readonly string[]) {
+  if (!names.length || !await directory(manifests, true)) return
+  const manifest = path.join(manifests, 'game.sha256.csv')
+  if (!await inspectPath(manifest)) return
+  const contents = await readRegularFile(manifest)
+  let roots: Set<string>
+  try {
+    // Both baseline formats use the same SHA-256 CSV schema. The dedup
+    // resource map is unsuitable because it omits JARs and zero-byte entries.
+    roots = baselineRoots(contents)
+  } catch {
+    throw new Error('无法确认游戏基线中的原生插件文件，请先检查 game.sha256.csv。')
+  }
+  for (const name of names) if (roots.has(name.toLowerCase())) {
+    throw new Error('游戏基线已登记 ' + name + '，与独立原生插件安装冲突。请先核对原始版本和基线，再重新迁移。')
+  }
 }
 
 // Bytes and speed describe the current phase only. A reference created with
@@ -277,9 +297,17 @@ export class MigrationProgress {
     return rows.filter(row => !reused.has(row.file))
   }
 
-  async copyTree(source: string, target: string, label: string, options?: { ignore?: string[]; oldGame?: string }) {
+  async copyTree(source: string, target: string, label: string, options?: { ignore?: string[]; oldGame?: string; excludeRootFiles?: readonly string[] }) {
     await this.begin('扫描' + label)
-    const { rows, dirs } = await this.inventory(source, options?.ignore)
+    const { rows: scanned, dirs } = await this.inventory(source, options?.ignore)
+    // Inventory first to keep excluded files under pause/resume checks, but
+    // remove them before recovery so an old staging DLL cannot return either.
+    const excluded = new Set(options?.excludeRootFiles?.map(name => {
+      assertSegment(name)
+      return name.toLowerCase()
+    }))
+    const rows = excluded.size ? scanned.filter(row => !excluded.has(row.relative.toLowerCase())) : scanned
+    if (scanned.length - rows.length !== excluded.size) throw new Error('来源根目录中的原生插件文件已变化，请重新预检。')
     for (const relative of dirs) {
       await this.checkpoint()
       const dir = path.join(target, relative)

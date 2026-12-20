@@ -2,9 +2,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { app } from 'electron'
 
 import type { ActionResult, FreezeConfig, LauncherAction, MigrationPreview, MigrationRequest, SteamInstallation } from '../shared/types'
 import { readGameIdentity } from './game-identity'
+import { managedNativeExclusions } from './experimental-agents'
 import { analyzeQuickMigration, materializeQuickMigration } from './quick-migration-service'
 import { frozenLaunchArguments } from './launch-arguments'
 import { assertPathWithin, atomicWriteJsonIfChanged, isPathWithin } from './safe-write'
@@ -16,7 +18,7 @@ import { batches, directory, fileInfo, identity, location, readReceipt } from '.
 import { assertPackagesSettled, inspectPath, readRegularFile } from './incremental-files'
 import { activateVersion, getSnapshot, listVersions } from './vault-service'
 
-import { MigrationProgress, type MigrationControl } from './migration-progress'
+import { checkExcludedGameFiles, MigrationProgress, type MigrationControl } from './migration-progress'
 export type { MigrationControl, MigrationSnapshot } from './migration-progress'
 
 const safeName = (value: string): string => value.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_').replace(/^\.+|\.+$/g, '').slice(0, 80)
@@ -133,7 +135,9 @@ const readFrozenConfig = async (freezeRoot: string): Promise<FreezeConfig> => {
   return JSON.parse(raw.replace(/^\uFEFF/, '')) as FreezeConfig
 }
 
-const resolveFrozenSource = async (sourceId?: string): Promise<{ root: string; config: FreezeConfig } | null> => {
+type FrozenSource = { root: string; config: FreezeConfig; excludeRootFiles: string[] }
+
+const resolveFrozenSource = async ({ sourceId, mode }: MigrationRequest): Promise<FrozenSource | null> => {
   if (!sourceId) return null
   const version = (await listVersions()).find((candidate) => candidate.id === sourceId)
   if (!version?.isHealthy || version.shareInstallStatus === 'Quarantined') return null
@@ -151,7 +155,11 @@ const resolveFrozenSource = async (sourceId?: string): Promise<{ root: string; c
     await Promise.all([directory(root), directory(config.GamePath), directory(config.CachePath), directory(config.ManifestPath, true)])
     await assertServerSettled(config)
   }
-  return { root, config }
+  const excludeRootFiles = mode !== 'FastLink' && config.StorageMode !== 'ThinReference'
+    ? await managedNativeExclusions(app.getPath('userData'), config)
+    : []
+  await checkExcludedGameFiles(path.join(root, 'manifests'), excludeRootFiles)
+  return { root, config, excludeRootFiles }
 }
 
 const migrationSteps = (request: MigrationRequest): string[] => request.mode === 'Deduplicate'
@@ -230,11 +238,14 @@ const inspectMigration = async (request: MigrationRequest): Promise<MigrationPre
     }
   }
 
-  const source = await resolveFrozenSource(request.sourceId)
+  const source = await resolveFrozenSource(request)
   if (!source) {
     return { canRun: false, sourceLabel: '冻结版本', sourcePath: null, targetPath: null, mode: request.mode, warnings: ['所选冻结版本缺失、已隔离或不可用。请先检查版本健康状态。'], steps: migrationSteps(request) }
   }
   await validateLibrary(snapshot.managerRoot, source.root)
+  if (source.excludeRootFiles.length) {
+    warnings.push('仅本版本授权的 ZombieBuddy 原生加载器不会复制。新版本保留 MOD 缓存，如需使用请在实验功能中重新安装。')
+  }
   if (source.config.StorageMode === 'ThinReference') {
     warnings.push('当前来源本身是薄版本。为避免形成依赖链，请选择它所依赖的完整冻结版。')
   }
@@ -393,9 +404,7 @@ async function restoreCopiedModes(sourceRoot: string, destination: string, progr
   }
 }
 
-const migrateFromFrozen = async (request: MigrationRequest, workingRoot: string, targetRoot: string, managerRoot: string, progress: MigrationProgress, oldGame?: string): Promise<string> => {
-  const source = await resolveFrozenSource(request.sourceId)
-  if (!source) throw new Error('所选冻结版本不存在。')
+const migrateFromFrozen = async (request: MigrationRequest, source: FrozenSource, workingRoot: string, targetRoot: string, managerRoot: string, progress: MigrationProgress, oldGame?: string): Promise<string> => {
   if (source.config.StorageMode === 'ThinReference') throw new Error('薄版本不能作为迁移来源。')
   await validateLibrary(managerRoot, source.root)
   await progress.watchFile(path.join(source.root, 'metadata', 'freeze.json'))
@@ -407,7 +416,9 @@ const migrateFromFrozen = async (request: MigrationRequest, workingRoot: string,
     : null
   await fs.mkdir(workingRoot, { recursive: true })
   if (request.mode !== 'FastLink') {
-    await progress.copyTree(source.config.GamePath, path.join(workingRoot, 'game'), '游戏文件', { oldGame })
+    await progress.copyTree(source.config.GamePath, path.join(workingRoot, 'game'), '游戏文件', {
+      oldGame, excludeRootFiles: source.excludeRootFiles
+    })
     if (source.config.StorageMode === 'Deduplicated') await restoreCopiedModes(source.root, path.join(workingRoot, 'game'), progress)
     await progress.copyTree(sourceCachePath, path.join(workingRoot, 'cache'), '缓存、MOD 与存档')
     if (existsSync(path.join(source.root, 'manifests'))) await progress.copyTree(path.join(source.root, 'manifests'), path.join(workingRoot, 'manifests'), '校验清单')
@@ -632,9 +643,14 @@ export const executeMigration = async (request: MigrationRequest, control?: Migr
     await progress.watchDirectory(workingRoot, false, true)
     await writeTransaction(workingRoot, preview.targetPath, resumeKey, 'copying')
     await progress.watchFile(path.join(workingRoot, '.pzvault-migration.json'))
-    let output = request.sourceType === 'Steam'
-      ? await migrateFromSteam(request, await detectSteamInstallation(), workingRoot, preview.targetPath, managerRoot, progress, oldGame)
-      : await migrateFromFrozen(request, workingRoot, preview.targetPath, managerRoot, progress, oldGame)
+    const frozen = request.sourceType === 'Steam' ? null : await resolveFrozenSource(request)
+    if (request.sourceType !== 'Steam' && (!frozen || frozen.root !== preview.sourcePath)) {
+      throw new Error('原始冻结版本已变化，请重新预检。')
+    }
+    let output = frozen
+      ? await migrateFromFrozen(request, frozen, workingRoot, preview.targetPath, managerRoot, progress, oldGame)
+      : await migrateFromSteam(request, await detectSteamInstallation(), workingRoot, preview.targetPath, managerRoot, progress, oldGame)
+    if (frozen?.excludeRootFiles.length) output += '\n未复制原版本授权的 ZombieBuddy 原生加载器。'
     if (progress.reusedFiles) output += '\n已核验并复用上次中断前复制的游戏资源 ' + progress.reusedFiles + ' 个，共 ' + formatBytes(progress.reusedBytes) + '。'
     await progress.begin('提交前复核')
     progress.seal('提交完整版本')
@@ -644,6 +660,16 @@ export const executeMigration = async (request: MigrationRequest, control?: Migr
     await fs.mkdir(path.dirname(preview.targetPath), { recursive: true })
     await assertGameIdle()
     await checkStage(workingRoot)
+    if (frozen && request.mode !== 'FastLink') {
+      const names = await managedNativeExclusions(app.getPath('userData'), frozen.config)
+      if (names.length !== frozen.excludeRootFiles.length || names.some(name => !frozen.excludeRootFiles.includes(name))) {
+        throw new Error('迁移期间原生插件登记已变化，请重新预检。')
+      }
+      await checkExcludedGameFiles(path.join(workingRoot, 'manifests'), names)
+      for (const name of names) if (await inspectPath(path.join(workingRoot, 'game', name))) {
+        throw new Error('暂存目录出现未授权的原生插件文件，已停止提交。')
+      }
+    }
     const marker = path.join(workingRoot, '.pzvault-migration.json')
     const tx = JSON.parse((await readRegularFile(marker)).toString('utf8'))
     if (tx.resumeKey !== resumeKey || tx.phase !== 'ready' || tx.targetRoot !== preview.targetPath) throw new Error('迁移登记已变化。')

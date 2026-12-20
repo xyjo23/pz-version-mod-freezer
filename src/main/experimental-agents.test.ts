@@ -5,7 +5,7 @@ import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 
 import type { FreezeConfig } from '../shared/types'
-import { agentEnvironment, agentLaunch, createExperimentalAgents } from './experimental-agents'
+import { agentArguments, agentEnvironment, agentLaunch, createExperimentalAgents } from './experimental-agents'
 import { zombiePremain } from './experimental-agent-inspect'
 
 const fixtures = import(new URL('../../scripts/agent-packaged-fixture.mjs', import.meta.url).href) as Promise<{
@@ -75,7 +75,12 @@ test('isolated Agent requires two opt-ins, survives restart, and never modifies 
   const { JAVA_TOOL_OPTIONS, PATH } = process.env
   const env = agentEnvironment(first)
   assert.deepEqual(first.names, [path.basename(jar)])
-  assert.equal(env.JAVA_TOOL_OPTIONS, '"-javaagent:' + copy + '"')
+  assert.equal(env.JAVA_TOOL_OPTIONS, undefined)
+  assert.deepEqual(agentArguments(first, ['-cachedir=a b']), ['-javaagent:' + copy, '--', '-cachedir=a b'])
+  const native = { ...first, options: ['-agentpath:C:\\QA path\\zbNative.dll', ...first.options] }
+  assert.deepEqual(agentArguments(native, ['-Dtest=1', '--', '-cachedir=a b']),
+    ['-agentpath:C:\\QA path\\zbNative.dll', '-javaagent:' + copy, '-Dtest=1', '--', '-cachedir=a b'])
+  assert.equal(agentEnvironment(native).JAVA_TOOL_OPTIONS, undefined)
   assert.ok(env[Object.keys(env).find(k => k.toLowerCase() === 'path')!]?.startsWith(bin))
   assert.equal(process.env.JAVA_TOOL_OPTIONS, JAVA_TOOL_OPTIONS)
   assert.equal(process.env.PATH, PATH)

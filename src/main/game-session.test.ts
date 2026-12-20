@@ -43,6 +43,20 @@ const fixture = async (t: TestContext) => {
   return { root, cache, directory, log, session, options, steam, history, until }
 }
 
+test('the verified ZombieBuddy Lua menu event counts as menu evidence, agent startup alone does not', async t => {
+  const { cache, log, options, history } = await fixture(t)
+  const startup = new GameSessionTracker(options, await snapshotConsole(cache), 401)
+  await fs.writeFile(log, '[ZB] activating ZombieBuddy v2.3.4\nWaiting for Java mods approval…\n')
+  await startup.finish('exit', 0)
+  assert.equal((await history())[0].menuSeen, false)
+  const menu = new GameSessionTracker(options, await snapshotConsole(cache), 402)
+  await fs.appendFile(log, 'LOG  : Lua          f:0> [ZombieBuddy] ZombieBuddy.getVersion() = 2.3.4\r\n')
+  await menu.finish('exit', 0)
+  const result = (await history()).find(row => row.pid === 402)!
+  assert.equal(result.menuSeen, true)
+  assert.equal(result.worldSeen, false)
+})
+
 test('native process remains observed beyond launch, reports stages, links only known MOD IDs and masks sensitive data', async t => {
   const { cache, directory, log, options, until } = await fixture(t)
   await fs.writeFile(log, 'FATAL: stale crash\nSTATE: exit zombie.gameStates.MainScreenState\n')
@@ -110,6 +124,45 @@ test('Lua errors take priority over dependency warnings and only suggest a MOD w
     assert.equal(row.evidence[1].modId, linked ? 'Tool' : null)
     assert.match(row.suggestion, linked ? /核对关联 MOD/ : /未定位到关联 MOD/)
   }
+})
+
+test('Viewpoint collector failure, Lua errors and texture pressure remain distinct without a selected save', async t => {
+  const { options, cache, log, history } = await fixture(t)
+  const session = { directory: options.session.directory, modIds: [], installedIds: ['Viewpoint', 'Other', '99999999999999999'] }
+  const tracker = new GameSessionTracker({ ...options, session }, await snapshotConsole(cache), 115)
+  await fs.writeFile(log, [
+    "LOG  : General f:0> [Viewpoint] collector: the game's Java does not start with [-XX:+UseShenandoahGC]: exit 1: Picked up JAVA_TOOL_OPTIONS: private",
+    'FATAL ERROR in native method: processing of -javaagent failed, processJavaStart failed',
+    'LOG  : General f:0> [Viewpoint] video memory: 27 evictions (164 MiB) in 0.5 s, 371 MiB of 4096 free',
+    "LOG  : General f:0> [Viewpoint] setup: first person waits for the game's Texture compression",
+    'ERROR: General f:0> Lua((MOD:viewpoint)).start> Exception thrown',
+    'ERROR: Lua [Other] failed',
+    'ERROR: Lua((MOD:99999999999999999)).start> Exception thrown',
+    'LOG  : General f:0> GameThread exited.', ''
+  ].join('\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.equal(row.status, 'normal')
+  assert.deepEqual(row.modIds, [])
+  assert.match(row.suggestion, /纹理压缩.*Lua/)
+  assert.equal(row.evidence.filter(e => e.kind === 'graphics').length, 2)
+  assert.ok(row.evidence.some(e => e.kind === 'java' && e.message.includes('子进程')))
+  assert.ok(row.evidence.some(e => e.kind === 'lua' && e.modId === 'Viewpoint'))
+  assert.doesNotMatch(JSON.stringify(row), /private|Other|99999999999999999/)
+})
+
+test('agent aborts outside the Viewpoint child log remain severe', async t => {
+  const { options, cache, log, history } = await fixture(t)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 116)
+  await fs.writeFile(log, [
+    "LOG  : General f:0> [Viewpoint] collector: the game's Java does not start with [x]: exit 1: Picked up JAVA_TOOL_OPTIONS:",
+    'LOG  : General f:0> resumed',
+    'FATAL ERROR in native method: processing of -javaagent failed, processJavaStart failed', ''
+  ].join('\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.equal(row.status, 'unknown')
+  assert.ok(row.evidence.some(e => e.kind === 'fatal'))
 })
 
 test('history compares only the same source and selected context against its most recent normal exit', async t => {

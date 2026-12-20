@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.13.0-preview.2 - 2026-12-20
+
+- Install the verified ZombieBuddy 2.3.4 Windows x64 JAR and native loader from a managed MOD cache. Keep activation opt-in and recheck both files at launch.
+- Track the installed files per version, preserve replacements during removal and exclude managed native files from new full or deduplicated copies.
+- Detect menu arrival from ZombieBuddy's Lua message. Restore the timer window's topmost state and support a secondary display with single-screen fallback. Exclusive fullscreen can still obscure desktop windows.
+- Pass JVM options directly to the game launcher so Java helpers do not inherit agents. Distinguish Viewpoint's collector probe failure, texture compression prompt and video memory warnings in session diagnostics.
+
 ## 0.13.0-preview.1 - 2026-12-20
 
 - Added a task center with local history, migration and download controls, phase progress, transfer rates and estimated time remaining.

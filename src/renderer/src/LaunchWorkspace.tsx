@@ -14,7 +14,7 @@ const statusLabels: Record<SessionStatus, string> = {
   'launch-failed': '启动失败', unknown: '退出原因未明', interrupted: '监控中断'
 }
 const logLabels: Record<SessionEvidence['kind'], string> = {
-  memory: '内存', native: '原生进程', java: 'Java', lua: 'Lua', fatal: '严重错误', error: '错误'
+  memory: '内存', graphics: '显存与画质', native: '原生进程', java: 'Java', lua: 'Lua', fatal: '严重错误', error: '错误'
 }
 
 type Nav = { back: () => void; sessions: () => void; mods: () => void; analysis: () => void }

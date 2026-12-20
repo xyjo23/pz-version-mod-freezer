@@ -48,7 +48,7 @@ const valid = (item: Stored, id: string): boolean => {
     ['starting', 'running', 'normal', 'early-exit', 'launch-failed', 'crash', 'unknown', 'interrupted'].includes(s.status) &&
     [s.modIds, s.limitations].every(items => Array.isArray(items) && items.every(v => typeof v === 'string')) &&
     Array.isArray(s.evidence) && s.evidence.every(e => typeof e.message === 'string' && typeof e.count === 'number' &&
-      ['memory', 'native', 'lua', 'java', 'fatal', 'error'].includes(e.kind) && (e.modId === null || typeof e.modId === 'string')) &&
+      ['memory', 'graphics', 'native', 'lua', 'java', 'fatal', 'error'].includes(e.kind) && (e.modId === null || typeof e.modId === 'string')) &&
     (s.comparison === null || (typeof s.comparison.version === 'string' && typeof s.comparison.buildId === 'string' &&
       Number.isFinite(Date.parse(s.comparison.startedAt)) && [s.comparison.added, s.comparison.removed].every(ids =>
         Array.isArray(ids) && ids.every(v => typeof v === 'string'))))
@@ -144,9 +144,12 @@ function describe(session: GameSession, log: SessionLog, outcome?: Completion, j
   if (session.evidence.length) addLimit(session, '仅汇总本次新增日志中的线索。关联 MOD 来自同一行的已知 ID，不能据此认定责任。')
   if (has('memory')) session.suggestion = '优先核对 JVM 可用内存、系统剩余内存和崩溃报告。'
   else if (has('native') || (code !== null && (code >>> 0) === 0xc0000005)) session.suggestion = '检查 JVM 崩溃报告、显卡驱动与原生扩展。'
+  else if (log.needsTextureCompression && session.status === 'normal') session.suggestion = 'Viewpoint 正在等待游戏开启纹理压缩。请先在测试副本开启该选项，重启后再试低画质。' +
+    (log.luaFailure ? '请另行核对 Lua 错误。' : '')
   else if (has('java')) session.suggestion = '对照游戏版本、Java 扩展和缺失类日志。'
   else if (log.luaFailure === 'linked') session.suggestion = '结合 Lua 调用栈核对关联 MOD 的版本和依赖，使用副本复现。'
   else if (log.luaFailure) session.suggestion = '请结合 Lua 调用栈核对出错的脚本和依赖，当前未定位到关联 MOD。'
+  else if (has('graphics')) session.suggestion = '检查游戏纹理压缩、显示分辨率、画质和显存占用。'
   else if (has('lua')) session.suggestion = 'Lua 依赖加载警告不一定影响运行。如有异常，请核对同一时段的其他错误记录。'
   else if (session.status === 'normal' && !session.evidence.length) session.suggestion = '未捕获明确异常。'
   else session.suggestion = '对照本次日志和最近的版本、MOD 变化，使用存档副本复现。'
@@ -198,7 +201,7 @@ export class GameSessionTracker {
     this.directory = options.session.directory
     const session = this.row.session
     session.pid = pid
-    this.log = new SessionLog(before, session)
+    this.log = new SessionLog(before, session, options.session.installedIds)
     this.since = before.capturedAt ?? Date.parse(session.startedAt)
     this.crashRoots = [options.cachePath]
     if (options.executable && path.isAbsolute(options.executable)) this.crashRoots.push(path.dirname(options.executable))

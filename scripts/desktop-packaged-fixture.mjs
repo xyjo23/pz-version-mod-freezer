@@ -6,6 +6,10 @@ import { setTimeout as wait } from 'node:timers/promises'
 export async function desktopChecks({ js, click, until, capture, root, target, write, overlay }) {
   assert.equal(target, path.join(root, 'frozen', 'home'))
   assert.equal(await js('document.querySelector("[data-option=auto-update]").getAttribute("aria-checked")'), 'false')
+  const secondary = 'document.querySelector("[data-option=overlay-secondary]").getAttribute("aria-checked")'
+  assert.equal(await js(secondary), 'false')
+  await click('[data-option=overlay-secondary]')
+  await until(secondary + "==='true'")
   await click('[data-experiment=preview]')
   for (let i = 0; i < 150 && !overlay(); i++) await wait(70)
   const sample = overlay()
@@ -21,6 +25,8 @@ export async function desktopChecks({ js, click, until, capture, root, target, w
   write(path.join(root, 'overlay-sample.png'), (await sample.capturePage()).toPNG())
   for (let i = 0; i < 90 && !sample.isDestroyed(); i++) await wait(70)
   assert.ok(sample.isDestroyed(), '浮窗应在预览结束后自行关闭')
+  await click('[data-option=overlay-secondary]')
+  await until(secondary + "==='false'")
   await click('[data-option=quick]')
   await click('[data-option=overlay]')
   await click('[data-option=overlay]')

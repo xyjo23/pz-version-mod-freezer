@@ -9,6 +9,7 @@ import { assertSegment, checkedDirectory, inspectPath, sha } from './incremental
 import { replace, resolveTarget } from './incremental-service'
 import { readJavaRuntimeEvidence } from './java-archive-analysis'
 import { classPattern, discoverZombieBuddy, readPremain, snapshotFile, zombiePremain } from './experimental-agent-inspect'
+import { checkedNative, installNative, nativeDestination, nativeSource, removeNative, validateNative, type NativeReceipt } from './zombiebuddy-native'
 
 type Options = {
   base: string
@@ -16,7 +17,7 @@ type Options = {
   check(): Promise<void>
   pickJar(): Promise<string | null>
 }
-type Entry = AgentIdentity & { id: string; enabled: boolean }
+type Entry = AgentIdentity & { id: string; enabled: boolean; owned?: NativeReceipt }
 type Scope = { config: FreezeConfig; key: string; dir: string; ledger: string; mods: string }
 type Ticket = {
   scope: string; file: string; source: AgentSource; token: string
@@ -46,8 +47,12 @@ function validateIdentity(row: Entry) {
       !Number.isInteger(row.classMajor) || row.classMajor < 45 || row.classMajor > 144 ||
       typeof row.premain !== 'string' || !classPattern.test(row.premain) || row.premain.length > 256 ||
       row.name.length > 255 || !/\.jar$/i.test(row.name) || /[\u202a-\u202e\u2066-\u2069]/.test(row.name) ||
-      !['jar', 'zombiebuddy'].includes(row.source) ||
-      (row.source === 'zombiebuddy') !== (row.premain === zombiePremain)) throw new Error('插件登记内容无效。')
+      !['jar', 'zombiebuddy', 'zombiebuddy-native'].includes(row.source) ||
+      (row.source !== 'jar') !== (row.premain === zombiePremain)) throw new Error('插件登记内容无效。')
+  if (row.source === 'zombiebuddy-native') {
+    validateNative(row)
+    if (!row.owned || typeof row.owned !== 'object' || Array.isArray(row.owned)) throw new Error('原生安装记录无效。')
+  } else if (row.native || row.owned) throw new Error('插件登记与加载方式不符。')
 }
 
 async function registry(scope: Scope) {
@@ -75,7 +80,7 @@ async function readRuntime(config: FreezeConfig) {
 }
 
 async function review(scope: Scope, source: AgentSource, picked: string) {
-  const file = source === 'zombiebuddy'
+  const file = source !== 'jar'
     ? await discoverZombieBuddy(scope.mods, scope.config.Version!)
     : picked
   if (!/\.jar$/i.test(file) || /(?:^|[\\/])(?:saves|workshop|steamapps)[\\/]/i.test(file)) {
@@ -83,15 +88,23 @@ async function review(scope: Scope, source: AgentSource, picked: string) {
   }
   const { bytes, identity, digest: sha256 } = await snapshotFile(file)
   const { classMajor, premain } = await readPremain(bytes)
-  if (source === 'zombiebuddy' && premain !== zombiePremain) throw new Error('入口类与 ZombieBuddy 不符。')
+  if (source !== 'jar' && premain !== zombiePremain) throw new Error('入口类与 ZombieBuddy 不符。')
   if (source === 'jar' && premain === zombiePremain) throw new Error('请通过自动查找 ZombieBuddy 核对当前版本的 MOD 来源。')
   const runtime = await readRuntime(scope.config)
   if (classMajor > runtime.classMajor) throw new Error('此插件需要 Java ' + (classMajor - 44) + ' 或更新版本，游戏为 ' + runtime.version + '。')
   const info: AgentIdentity = { source, premain, classMajor, name: path.basename(file), bytes: bytes.length, sha256 }
-  return { info, file, bytes, runtime: runtime.version, state: sha(JSON.stringify([identity, file, info, runtime])) }
+  const dll = source === 'zombiebuddy-native' ? await nativeSource(file, info) : undefined
+  if (dll) await nativeDestination(scope.config.GamePath, scope.config.LaunchArguments)
+  return { info, file, bytes, dll: dll?.bytes, runtime: runtime.version, state: sha(JSON.stringify([identity, file, info, runtime, dll?.identity])) }
 }
 
 async function checkedCopy(scope: Scope, row: Entry) {
+  if (row.source === 'zombiebuddy-native') {
+    const source = await discoverZombieBuddy(scope.mods, scope.config.Version!)
+    const jar = await snapshotFile(source)
+    await nativeSource(source, { ...row, sha256: jar.digest })
+    return checkedNative(scope.config.GamePath, row.owned!)
+  }
   const file = binary(scope, row.id)
   const { bytes, digest } = await snapshotFile(file)
   if (digest !== row.sha256 || bytes.length !== row.bytes) throw new Error('已安装插件内容变化，请停用并核对该文件。')
@@ -129,17 +142,28 @@ async function launchPlan(scope: Scope, rows: Entry[]): Promise<AgentLaunch | nu
   if (/-(?:javaagent|agentlib|agentpath):/i.test(current + '\n' + (scope.config.LaunchArguments ?? []).join('\n'))) {
     throw new Error('游戏已配置外部 Java 或原生 Agent，请先避免重复加载。')
   }
-  const parts: string[] = []
+  const options: string[] = []
   for (const row of enabled) {
     if (row.classMajor > runtime.classMajor) throw new Error(row.name + ' 与当前 Java 版本不匹配。')
     const file = await checkedCopy(scope, row)
     if (/[="'\r\n]/.test(file)) throw new Error('插件路径不能包含引号或等号。')
-    parts.push('"-javaagent:' + file + '"')
+    // The native loader starts the JAR itself. Use its verified absolute path.
+    options.push((row.native ? '-agentpath:' : '-javaagent:') + file)
   }
-  const options = parts.join(' ')
-  if (Buffer.byteLength(options) > 8000) throw new Error('插件启动选项过长，请减少启用的插件。')
+  if (Buffer.byteLength(options.join(' ')) > 8000) throw new Error('插件启动选项过长，请减少启用的插件。')
   const digest = sha(JSON.stringify([scope.key, enabled, options, bin, runtime]))
-  return { names: enabled.map(e => e.name), options, bin, digest }
+  return { names: enabled.map(e => e.native ? 'ZombieBuddy ' + e.native.version + ' · zbNative.dll' : e.name), options, bin, digest }
+}
+
+// A new build has its own identity. Carry over the MOD sources, never
+// orphan a pair installed by this launcher in an unrelated game directory.
+export async function managedNativeExclusions(base: string, config: FreezeConfig): Promise<string[]> {
+  const scope = storage(base, config)
+  if (!await checkedDirectory(scope.dir, true)) return []
+  const entry = (await registry(scope)).entries.find(row => row.source === 'zombiebuddy-native')
+  if (!entry) return []
+  await checkedNative(config.GamePath, entry.owned!)
+  return ['ZombieBuddy.jar', 'zbNative.dll']
 }
 
 // This entry point belongs exclusively to the main-process launch guard.
@@ -155,15 +179,18 @@ export async function agentLaunch(base: string, config: FreezeConfig): Promise<A
   return launchPlan(scope, entries)
 }
 
-// The environment is constructed for the checked child only. No registry,
-// Steam launch option, global environment or game JSON is ever changed.
+// pzexe accepts VM options before "--". JAVA_TOOL_OPTIONS would also load
+// the agent in Java subprocesses such as Viewpoint's collector probe.
+export function agentArguments(launch: AgentLaunch, args: string[]) {
+  return args.includes('--') ? [...launch.options, ...args] : [...launch.options, '--', ...args]
+}
+
 export function agentEnvironment(launch: AgentLaunch): NodeJS.ProcessEnv {
   checkEnvironment()
   const env = { ...process.env }
   for (const name of Object.keys(env)) if (name.toUpperCase() === 'JAVA_TOOL_OPTIONS') delete env[name]
   const key = Object.keys(env).find(name => name.toLowerCase() === 'path') ?? 'PATH'
   env[key] = launch.bin + (env[key] ? path.delimiter + env[key] : '')
-  env.JAVA_TOOL_OPTIONS = launch.options
   return env
 }
 
@@ -192,13 +219,14 @@ export function createExperimentalAgents(options: Options): AgentApi {
         let issue = null
         try { await checkedCopy(scope, row) }
         catch (error) { issue = error instanceof Error ? error.message : String(error) }
-        output.push({ ...row, issue })
+        const { owned: _receipt, ...identity } = row
+        output.push({ ...identity, issue })
       }
       return { entries: output }
     },
     async preview(expected, source) {
       ticket = null
-      if (source !== 'jar' && source !== 'zombiebuddy') throw new Error('未知插件来源。')
+      if (source !== 'jar' && source !== 'zombiebuddy' && source !== 'zombiebuddy-native') throw new Error('未知插件来源。')
       const scope = await selected(expected)
       const picked = source === 'jar' ? await options.pickJar() : ''
       if (picked === null) return null
@@ -210,7 +238,7 @@ export function createExperimentalAgents(options: Options): AgentApi {
       }
       const token = randomUUID()
       ticket = { token, file, source, scope: scope.key, state, before, expires: Date.now() + 600_000 }
-      return { ...info, token, path: file, runtime }
+      return { ...info, token, path: file, runtime, gameDirectory: info.native ? scope.config.GamePath : undefined }
     },
     async install(expected, token, trusted) {
       const previous = ticket
@@ -221,13 +249,23 @@ export function createExperimentalAgents(options: Options): AgentApi {
       const scope = await selected(expected)
       const { entries, before } = await registry(scope)
       if (scope.key !== previous.scope || before !== previous.before) throw new Error('版本或登记有变化，请重新预览。')
-      const { state, info, bytes } = await review(scope, previous.source, previous.file)
+      const { state, info, bytes, dll } = await review(scope, previous.source, previous.file)
       if (state !== previous.state) throw new Error('来源在预览后已变化，请重新预览。')
-      const row = { ...info, id: randomUUID(), enabled: false }
+      const row: Entry = { ...info, id: randomUUID(), enabled: false }
+      if (dll) row.owned = {}
       validateIdentity(row)
       await options.check()
       await fs.mkdir(scope.dir, { recursive: true, mode: 0o700 })
       await checkedDirectory(scope.dir)
+      if (dll && row.owned) {
+        const rows = [...entries, row]
+        let digest = before
+        await installNative(scope.config.GamePath, bytes, dll, row.owned, async () => {
+          await save(expected, scope, rows, digest)
+          digest = sha(saved(scope.key, rows))
+        })
+        return '已在当前游戏副本安装 ZombieBuddy.jar 和 zbNative.dll，默认停用。'
+      }
       const file = binary(scope, row.id)
       await fs.writeFile(file, bytes, { flag: 'wx', mode: 0o600 })
       try {
@@ -246,6 +284,12 @@ export function createExperimentalAgents(options: Options): AgentApi {
       if (!row || !['enable', 'disable', 'remove'].includes(action)) throw new Error('插件或操作无效。')
       if (action === 'remove') {
         if (row.enabled || trusted !== true) throw new Error('请先停用插件并确认移除。')
+        if (row.native) {
+          await options.check()
+          const kept = await removeNative(scope.config.GamePath, row.owned!)
+          await save(expected, scope, entries.filter(e => e !== row), before)
+          return kept.length ? '已取消登记。无法确认归属，已保留 ' + kept.join('、') : '已移除本启动器安装的原生文件。'
+        }
         await save(expected, scope, entries.filter(e => e !== row), before)
         const file = binary(scope, row.id)
         try {

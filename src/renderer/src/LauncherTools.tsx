@@ -67,7 +67,8 @@ function Preference({ label, hint, value, toggle, name }: { label: string; hint:
   </button>
 }
 
-export function LauncherTools({ target, label, quick, toggleQuick, overlay, toggleOverlay, updates }: {
+export function LauncherTools({ target, label, quick, toggleQuick, overlay, toggleOverlay, secondary, toggleSecondary, updates }: {
+  secondary: boolean; toggleSecondary(): void
   target: string; label: string; quick: boolean; toggleQuick(): void; overlay: boolean; toggleOverlay(): void; updates: ReturnType<typeof useUpdates>
 }) {
   const [showAgents, setShowAgents] = useState(false)
@@ -78,8 +79,10 @@ export function LauncherTools({ target, label, quick, toggleQuick, overlay, togg
       <div className="settings-heading"><div className="settings-icon amber"><FlaskConical /></div><div><h2>实验功能</h2><p>按需开启。启用前请核对当前版本和来源。</p></div></div>
       <Preference label="极速启动" hint="点击启动后，无风险项时自动进入复检和启动。出现警告、插件或待验证项时仍需手动确认。"
         name="quick" value={quick} toggle={toggleQuick} />
-      <Preference label="游戏会话浮窗" hint="在主屏幕右上角显示游戏阶段和会话计时。浮窗不接收鼠标，切换窗口时仍可见，独占全屏可能遮挡它。"
+      <Preference label="游戏会话浮窗" hint="在屏幕右上角显示阶段和计时，不接收鼠标。独占全屏可能遮挡浮窗，可改用无边框模式或副屏。"
         name="overlay" value={overlay} toggle={toggleOverlay} />
+      <Preference label="浮窗优先显示在副屏" hint="使用第一块非主屏幕。未连接副屏时自动回到主屏幕。"
+        name="overlay-secondary" value={secondary} toggle={toggleSecondary} />
       <div className="tc-actions"><button data-experiment="preview" onClick={() => {
         setError('')
         void window.vault.overlay.preview().catch(e => setError(explain(e)))

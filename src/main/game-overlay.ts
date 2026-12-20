@@ -2,8 +2,9 @@ import { BrowserWindow, screen } from 'electron'
 import { liveSession } from './game-session'
 
 // A click-through desktop window. No access to game memory, input or graphics APIs.
-export function createGameOverlay() {
+export function createGameOverlay(sessionNow = liveSession) {
   let enabled = false
+  let preferSecondary = false
   let previewId = 0
   let previewTimer: ReturnType<typeof setTimeout> | undefined
   let window: BrowserWindow | null = null
@@ -20,7 +21,7 @@ export function createGameOverlay() {
     previous = ''
   }
   function tick() {
-    const session = enabled ? liveSession() : undefined
+    const session = enabled ? sessionNow() : undefined
     if (session) clearPreview()
     const preview = !session && !!previewId
     if (!session && !preview) {
@@ -30,19 +31,28 @@ export function createGameOverlay() {
     }
     const stage = !session ? '浮窗预览' : session.worldSeen ? '已进入世界' : session.menuSeen ? '已到达菜单' :
       session.status === 'starting' ? '正在启动' : '游戏运行中'
-    const key = [stage, session?.id, previewId].join('/')
-    if (window && !window.isDestroyed() && previous === key) return
+    const primary = screen.getPrimaryDisplay()
+    const display = preferSecondary ? screen.getAllDisplays().find(d => d.id !== primary.id) ?? primary : primary
+    const { x, y, width } = display.workArea
+    const key = [stage, session?.id, previewId, display.id, x, y, width].join('/')
+    if (window && !window.isDestroyed() && previous === key) {
+      // Windows can clear topmost when an inactive window is first shown,
+      // or on a display mode transition. Restore it without stealing focus.
+      if (window.isVisible() && !window.isAlwaysOnTop()) window.setAlwaysOnTop(true, 'pop-up-menu')
+      return
+    }
     if (!window || window.isDestroyed()) {
-      const { x, y, width } = screen.getPrimaryDisplay().workArea
       window = new BrowserWindow({
         width: 244, height: 54, x: x + width - 264, y: y + 22, frame: false, focusable: false, show: false,
         alwaysOnTop: true, skipTaskbar: true, resizable: false, movable: false, backgroundColor: '#111913', opacity: 0.94,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
       })
       window.setIgnoreMouseEvents(true)
-      window.setAlwaysOnTop(true, 'floating')
+      window.setAlwaysOnTop(true, 'pop-up-menu')
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       window.webContents.on('will-navigate', event => event.preventDefault())
+    } else {
+      window.setPosition(x + width - 264, y + 22)
     }
     const start = session ? Date.parse(session.startedAt) : Date.now() - 625000
     const markup = '<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'">' +
@@ -54,6 +64,8 @@ export function createGameOverlay() {
     void current.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(markup)).then(() => {
       if (window !== current || previous !== key || current.isDestroyed()) return
       current.showInactive()
+      if (!current.isAlwaysOnTop()) current.setAlwaysOnTop(true, 'pop-up-menu')
+      current.moveTop()
       // Start the five seconds only once the preview is ready to display.
       if (preview) previewTimer = setTimeout(() => { clearPreview(); tick() }, 5000)
     }).catch(() => {
@@ -68,8 +80,9 @@ export function createGameOverlay() {
     tick()
   }
   return {
-    configure(value: boolean) {
+    configure(value: boolean, secondary = false) {
       enabled = value === true
+      preferSecondary = secondary === true
       clearPreview()
       start()
     },

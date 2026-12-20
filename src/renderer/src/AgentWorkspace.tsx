@@ -10,6 +10,8 @@ function Identity({ row }: { row: AgentIdentity }) {
   return <div className="agent-info">
     <p>{row.premain} · Java {row.classMajor - 44} 起 · {row.bytes.toLocaleString()} 字节</p>
     <code>SHA-256　{row.sha256}</code>
+    {row.native && <><p>zbNative.dll · Windows x64 · {row.native.bytes.toLocaleString()} 字节</p>
+      <code>SHA-256　{row.native.sha256}</code></>}
   </div>
 }
 
@@ -56,10 +58,9 @@ export function AgentWorkspace({ target, label }: { target: string; label: strin
     const row = await api.preview(target, kind)
     if (row) setPreview(row)
   })
-  const install = (row: AgentPreview) => run('正在复核来源并复制到启动器目录…', async () => {
-    const message = await api.install(target, row.token, trusted)
-    await load()
-    return message
+  const install = (row: AgentPreview) => run('正在复核来源并安装独立副本…', async () => {
+    try { return await api.install(target, row.token, trusted) }
+    finally { await load() }
   })
   const apply = (row: InstalledAgent, action: AgentAction) => run('正在核对插件状态…', async () => {
     const message = await api.change(target, row.id, action, action === 'enable' ? trusted : action === 'remove')
@@ -70,13 +71,14 @@ export function AgentWorkspace({ target, label }: { target: string; label: strin
   return <section className="settings-panel agent-workspace enter" data-workspace="agents">
     <div className="settings-heading">
       <div className="settings-icon amber"><FlaskConical /></div>
-      <div><h2>实验插件 · Java Agent</h2><p>{label} · 各版本独立管理，导入后默认停用。</p></div>
+    <div><h2>实验插件 · ZombieBuddy 与 Java Agent</h2><p>{label} · 各版本独立管理，安装后默认停用。</p></div>
     </div>
     {!available ? <p>请先切换到本库受管的完整或去重冻结版。</p> : <>
       <p className="agent-warning"><ShieldAlert />Java 插件拥有与游戏相同的文件及网络权限。静态检查不能证明插件安全或运行兼容。</p>
-      <p>自动查找仅扫描当前冻结版的 MOD 缓存。ZombieBuddy 使用实验性 JAR 启动方式，不安装官方原生加载器。启用后仍需在启动守卫中确认。</p>
+      <p>原生安装仅从当前冻结版的 MOD 缓存读取 ZombieBuddy 2.3.4（工坊 3619862853）。安装不会更改 Steam 选项或订阅。请在 MOD 中心另行核对启用清单。</p>
       <div className="agent-actions">
-        <button className="secondary-button" data-agent="discover" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy')}><FolderSearch />查找 ZombieBuddy</button>
+        <button className="secondary-button" data-agent="native" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy-native')}><FolderSearch />安装 ZombieBuddy 原生加载器</button>
+        <button className="secondary-button" data-agent="discover" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy')}>仅导入 JAR（旧方式）</button>
         <button className="secondary-button" data-agent="pick" disabled={!!busy || !entries} onClick={() => void inspect('jar')}><Import />选择本地 JAR</button>
         <button className="secondary-button" data-agent="refresh" disabled={!!busy} onClick={refresh}><RefreshCw />复核</button>
       </div>
@@ -86,21 +88,22 @@ export function AgentWorkspace({ target, label }: { target: string; label: strin
         <h3>{preview.name} · 预览</h3>
         <p>{preview.path} · 当前 Java {preview.runtime}</p>
         <Identity row={preview} />
+        {preview.native && <p>已匹配 {preview.native.version} 版文件指纹。将在以下目录新增 ZombieBuddy.jar 和 zbNative.dll，不覆盖已有文件。启用后会执行原生代码，每次启动仍需确认。<code>{preview.gameDirectory}</code></p>}
         <label><input type="checkbox" data-agent="trust" checked={trusted} onChange={e => setTrusted(e.target.checked)} />已核对来源和文件指纹，信任此插件并导入独立副本</label>
         <div className="agent-actions">
-          <button data-agent="install" className="secondary-button" disabled={!trusted} onClick={() => void install(preview)}>确认导入</button>
+          <button data-agent="install" className="secondary-button" disabled={!trusted} onClick={() => void install(preview)}>{preview.native ? '确认安装两个文件' : '确认导入'}</button>
           <button className="secondary-button" onClick={reset}>取消</button>
         </div>
       </article>}
       {!!entries && !entries.length && !preview && !busy && <p>此版本尚未导入启动插件。</p>}
       {entries?.map(row => <article key={row.id} data-agent="entry">
-        <h3>{row.name}<span>{row.issue ? '复核失败' : row.enabled ? '已启用' : '已停用'}</span></h3>
+          <h3>{row.native ? 'ZombieBuddy ' + row.native.version + ' · 原生' : row.name}<span>{row.issue ? '复核失败' : row.enabled ? '已启用' : '已停用'}</span></h3>
         <Identity row={row} />
         {row.issue && <p role="alert">{row.issue}</p>}
         {decision?.id === row.id ? <>
           {decision.action === 'enable'
             ? <label><input type="checkbox" data-agent="ack-enable" checked={trusted} onChange={e => setTrusted(e.target.checked)} />允许此插件随当前冻结版执行，直至停用。我已核对来源并了解风险。</label>
-            : <p>仅移除启动器登记和匹配的独立副本。原始 JAR、MOD 和订阅保持不变。</p>}
+            : <p>{row.native ? '将移除本版游戏目录内登记且未变化的 ZombieBuddy.jar 与 zbNative.dll。' : '仅移除启动器登记和匹配的独立副本。'}原始 MOD 和订阅保持不变。</p>}
           <div className="agent-actions">
             <button className="secondary-button" data-agent={'confirm-' + decision.action} disabled={decision.action === 'enable' && !trusted} onClick={() => void apply(row, decision.action)}>
               {decision.action === 'enable' ? '确认启用' : '确认移除'}

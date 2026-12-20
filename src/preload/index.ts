@@ -4,7 +4,7 @@ import type { VaultApi } from '../shared/types'
 
 const api: VaultApi = {
   overlay: {
-    configure: enabled => ipcRenderer.invoke('overlay:configure', enabled),
+    configure: (enabled, secondary) => ipcRenderer.invoke('overlay:configure', enabled, secondary),
     preview: () => ipcRenderer.invoke('overlay:preview')
   },
   updates: {

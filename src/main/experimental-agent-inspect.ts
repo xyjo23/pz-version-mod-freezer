@@ -112,7 +112,9 @@ function mainAttributes(raw: Buffer) {
 export async function readPremain(data: Buffer) {
   const { zip, entries, manifest } = await entriesOf(data)
   try {
-    const premain = mainAttributes(await readEntry(zip, manifest, 512 * 1024))
+    // Signed JARs include a separate digest section for every class. The
+    // official ZombieBuddy 2.3.4 manifest is 1,140,461 bytes before compression.
+    const premain = mainAttributes(await readEntry(zip, manifest, 4 * 1024 * 1024))
     const cls = premain.replaceAll('.', '/')
     const entry = entries.get(cls + '.class')
     if (!entry) throw new Error('找不到声明的 Java Agent 入口类。')

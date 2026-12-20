@@ -10,7 +10,7 @@ import type { ActionResult, FreezeConfig, FreezeVersionSummary, LauncherAction, 
 import type { GameSessionContext } from '../shared/game-session'
 import { recordLaunchFailure } from './game-session'
 import type { AgentLaunch } from '../shared/experimental-agents'
-import { agentEnvironment } from './experimental-agents'
+import { agentArguments, agentEnvironment } from './experimental-agents'
 import { assertDedupSettled } from './dedup-service'
 import { readGameIdentity } from './game-identity'
 import { discoverLocalMods, discoverWorkshopMods, toModSummaries } from './mod-resolver'
@@ -571,7 +571,7 @@ export const dispatchCheckedLaunch = async (target: CheckedLaunch, beforeStart: 
     // A cold start or user login leaves time for Steam to update referenced files.
     await beforeStart(readiness.waited)
     const before = await snapshotConsole(cachePath)
-    const child = spawn(executable, args, {
+    const child = spawn(executable, target.agents ? agentArguments(target.agents, args) : args, {
       cwd: path.dirname(executable), detached: true, stdio: 'ignore', windowsHide: false,
       env: target.agents ? agentEnvironment(target.agents) : process.env
     })

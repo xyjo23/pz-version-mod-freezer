@@ -3,6 +3,8 @@ export type GameSessionContext = {
   directory: string
   /** Ordered IDs from preflight. An unselected (inventory-only) scope has no enabled ID claims. */
   modIds: string[]
+  /** Inventory evidence for explicit Lua MOD labels only. Never an activation list. */
+  installedIds?: string[]
   context?: 'save' | 'server' | 'installed'
   /** Used to scope comparisons; the absolute path is never written into session records. */
   contextPath?: string
@@ -10,7 +12,7 @@ export type GameSessionContext = {
 
 export type SessionStatus = 'starting' | 'running' | 'normal' | 'crash' | 'early-exit' | 'launch-failed' | 'unknown' | 'interrupted'
 export type SessionEvidence = {
-  kind: 'memory' | 'native' | 'java' | 'lua' | 'fatal' | 'error'
+  kind: 'memory' | 'graphics' | 'native' | 'java' | 'lua' | 'fatal' | 'error'
   message: string
   modId: string | null
   count: number

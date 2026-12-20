@@ -797,7 +797,7 @@ export type CompatibilityReport = {
 
 export type VaultApi = {
   agents: import('./experimental-agents').AgentApi
-  overlay: { configure(enabled: boolean): Promise<void>; preview(): Promise<void> }
+  overlay: { configure(enabled: boolean, secondary?: boolean): Promise<void>; preview(): Promise<void> }
   updates: import('./launcher-update').LauncherUpdateApi
   tasks: import('./task-center').TaskApi
   preservation: import('./preservation').PreservationApi

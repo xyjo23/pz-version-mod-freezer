@@ -161,7 +161,11 @@ const inspect = async (runtime: Runtime, contextPath?: string) => {
     agents, source, executable, steamPath: steam.steamPath, expectedVersion: version, expectedBuildId: buildId,
     cachePath, args: config ? frozenLaunchArguments(config.LaunchArguments, cachePath) : [],
     reportRoot: config ? path.join(config.ReportPath, 'launch') : path.join(snapshot.managerRoot ?? app.getPath('userData'), 'reports', 'launch'),
-    session: { directory: path.join(app.getPath('userData'), 'game-sessions'), context: context?.kind ?? 'installed', contextPath: context?.path, modIds: context?.modIds ?? [] }
+    session: {
+      directory: path.join(app.getPath('userData'), 'game-sessions'), context: context?.kind ?? 'installed',
+      contextPath: context?.path, modIds: context?.modIds ?? [],
+      installedIds: report.mods.flatMap(mod => mod.modId ? [mod.modId] : [])
+    }
   }
   const target: Target = { launch, identity, contextDigest: digest, jarSha256 }
   // Exclude timestamps, diagnostic log tails and report locations. The logical

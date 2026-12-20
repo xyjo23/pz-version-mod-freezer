@@ -6,7 +6,7 @@ import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { MigrationProgress, type MigrationControl, type MigrationSnapshot } from './migration-progress'
+import { checkExcludedGameFiles, MigrationProgress, type MigrationControl, type MigrationSnapshot } from './migration-progress'
 
 const block = Buffer.alloc(4 * 1024 * 1024 + 273, 12)
 const hash = (data: Buffer) => createHash('sha256').update(data).digest('hex').toUpperCase()
@@ -170,6 +170,68 @@ test('interrupted copies only reuse independently verified static resources', as
   assert.equal(await fs.readFile(path.join(prior, 'media', 'mods', 'player.png'), 'utf8'), 'same')
   assert.equal((await fs.stat(path.join(dest, 'media', 'shared.png'))).nlink, 1)
   assert.equal((await fs.stat(path.join(root, 'not-ours'))).nlink, 2)
+})
+
+test('only receipted game-root files are omitted, including when an interrupted copy offers the same DLL', async t => {
+  const { root, source, dest, file } = await fixture(t)
+  const prior = path.join(root, 'old-game')
+  const normal = path.join(root, 'normal')
+  const names = ['ZombieBuddy.jar', 'zbNative.dll']
+  await fs.mkdir(prior)
+  await fs.mkdir(path.join(source, 'nested'))
+  for (const name of names) {
+    await fs.writeFile(path.join(prior, name), 'inert data')
+    await fs.writeFile(path.join(source, name), 'inert data')
+    await fs.writeFile(path.join(source, 'nested', name), 'nested file')
+  }
+  const transfer = new MigrationProgress()
+  await transfer.copyTree(source, dest, '游戏', { oldGame: prior, excludeRootFiles: names.map(n => n.toUpperCase()) })
+  assert.equal(transfer.reusedFiles, 0)
+  assert.deepEqual(await fs.readFile(path.join(dest, file)), block)
+  await transfer.copyTree(source, normal, '游戏', { excludeRootFiles: [] })
+  for (const name of names) {
+    await assert.rejects(fs.stat(path.join(dest, name)), { code: 'ENOENT' })
+    assert.equal(await fs.readFile(path.join(dest, 'nested', name), 'utf8'), 'nested file')
+    for (const dir of [source, prior, normal]) assert.equal(await fs.readFile(path.join(dir, name), 'utf8'), 'inert data')
+  }
+})
+
+test('root exclusions remain watched and a missing file cannot be replaced by a nested namesake', async t => {
+  const { root, source, dest } = await fixture(t)
+  const excludeRootFiles = ['ZombieBuddy.jar', 'zbNative.dll']
+  await fs.mkdir(path.join(source, 'nested'))
+  await fs.writeFile(path.join(source, 'ZombieBuddy.jar'), 'placeholder')
+  await fs.writeFile(path.join(source, 'nested', 'zbNative.dll'), 'nested')
+  const transfer = new MigrationProgress()
+  await assert.rejects(transfer.copyTree(source, dest, '游戏', { excludeRootFiles }), /根目录/)
+  await assert.rejects(transfer.copyTree(source, path.join(root, 'unsafe'), '游戏', {
+    excludeRootFiles: ['nested/zbNative.dll']
+  }), /无效/)
+  const file = path.join(source, 'zbNative.dll')
+  await fs.writeFile(file, 'placeholder')
+  const run = interrupt(async () => fs.appendFile(file, 'changed'))
+  await assert.rejects(run.progress.copyTree(source, dest, '游戏', { excludeRootFiles }), /暂停期间文件发生变化/)
+})
+
+test('native exclusions conflict with either required root file, including a zero-byte or mixed-case entry', async t => {
+  const { manifest } = await fixture(t)
+  const dir = path.dirname(manifest)
+  const names = ['ZombieBuddy.jar', 'zbNative.dll']
+  const baseline = (relative: string) => '\uFEFF"RelativePath","Length","SHA256"\r\n"' + relative + '","0","' + hash(Buffer.alloc(0)) + '"\r\n'
+  await checkExcludedGameFiles(dir, names)
+  await fs.mkdir(dir)
+  await checkExcludedGameFiles(dir, names)
+  for (const name of names) {
+    await fs.writeFile(manifest, baseline(name.toUpperCase()))
+    await checkExcludedGameFiles(dir, [])
+    await assert.rejects(checkExcludedGameFiles(dir, names), /游戏基线已登记/)
+    for (const separator of ['/', '\\']) {
+      await fs.writeFile(manifest, baseline('nested' + separator + name))
+      await checkExcludedGameFiles(dir, names)
+    }
+  }
+  await fs.writeFile(manifest, 'invalid')
+  await assert.rejects(checkExcludedGameFiles(dir, names), /游戏基线/)
 })
 
 test('tree copy refuses directory redirection and never overwrites a pre-existing target', async t => {

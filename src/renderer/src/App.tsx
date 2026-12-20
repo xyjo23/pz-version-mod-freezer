@@ -853,9 +853,10 @@ export const App = (): React.JSX.Element => {
   const [quickRequested, requestQuick] = useState(false)
   const updates = useUpdates()
   const [overlay, setOverlay] = useState(() => localStorage.getItem('vault-game-overlay') === 'true')
+  const [secondary, setSecondary] = useState(() => localStorage.getItem('vault-overlay-secondary') === 'true')
   useEffect(() => {
-    void window.vault.overlay.configure(overlay).catch(() => setNotice({ kind: 'error', text: '无法设置游戏浮窗。' }))
-  }, [overlay])
+    void window.vault.overlay.configure(overlay, secondary).catch(() => setNotice({ kind: 'error', text: '无法设置游戏浮窗。' }))
+  }, [overlay, secondary])
   useEffect(() => {
     if (updates.release?.ready && updates.automatic) setNotice({ kind: 'success', text: '新版启动器校验通过，请在设置中查看。' })
   }, [updates.release?.ready, updates.automatic])
@@ -1520,6 +1521,7 @@ export const App = (): React.JSX.Element => {
               <section className="page-heading enter"><div><span className="eyebrow">LAUNCHER PREFERENCES</span><h1>设置</h1><p>调整控制台显示内容和启动器使用偏好。</p></div></section>
               <AppearanceSettings {...appearance} />
               <LauncherTools target={workspaceTarget} label={currentDisplayName} updates={updates} quick={quickStart} overlay={overlay}
+                secondary={secondary} toggleSecondary={() => { localStorage.setItem('vault-overlay-secondary', String(!secondary)); setSecondary(!secondary) }}
                 toggleQuick={() => { localStorage.setItem('pz-quick-start', String(!quickStart)); setQuickStart(!quickStart) }}
                 toggleOverlay={() => { localStorage.setItem('vault-game-overlay', String(!overlay)); setOverlay(!overlay) }} />
               <section className="settings-panel enter delay-1"><div className="settings-heading"><div className="settings-icon"><SlidersHorizontal /></div><div><h2>界面模块</h2><p>选择启动器中需要显示的附加信息。</p></div></div><button className={`setting-row ${showVersionRadar ? 'enabled' : ''}`} role="switch" aria-checked={showVersionRadar} onClick={toggleVersionRadar}><div><b>版本管理使用雷达</b><span>开启时显示相对版本雷达；关闭后改用单列版本清单。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><button className={`setting-row ${showTerminal ? 'enabled' : ''}`} role="switch" aria-checked={showTerminal} onClick={toggleTerminal}><div><b>启用“终端”抽屉</b><span>开启后，左侧会出现终端入口；点击入口打开或关闭，不会因鼠标经过而弹出。</span></div><span className="toggle" aria-hidden="true"><i /></span></button></section>

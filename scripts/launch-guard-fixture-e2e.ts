@@ -151,7 +151,10 @@ const run = async () => {
   await guard.launch(fixed.token, true)
   await assert.rejects(guard.launch(fixed.token, true), /失效/)
   assert.deepEqual(starts[0].args, ['-cachedir=' + cache])
-  assert.deepEqual(starts[0].session, { directory: path.join(userData, 'game-sessions'), context: 'save', contextPath: save, modIds: ['Library', 'Addon'] })
+  assert.deepEqual(starts[0].session, {
+    directory: path.join(userData, 'game-sessions'), context: 'save', contextPath: save,
+    modIds: ['Library', 'Addon'], installedIds: ['Addon', 'Library']
+  })
   assert(result.operationId)
   await assert.rejects(undoModProfile('different-operation', runtime.processes), /拒绝撤销/)
   busy = true

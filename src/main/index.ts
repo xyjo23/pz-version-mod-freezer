@@ -142,7 +142,7 @@ app.whenReady().then(() => {
   })
   const tasks = createTaskCenter(base, downloads)
   const overlay = createGameOverlay()
-  ipcMain.handle('overlay:configure', (_, enabled) => overlay.configure(enabled))
+  ipcMain.handle('overlay:configure', (_, enabled, secondary) => overlay.configure(enabled, secondary))
   ipcMain.handle('overlay:preview', () => overlay.preview())
   const portable = !!process.env.PORTABLE_EXECUTABLE_FILE || !app.isPackaged
   const updates = createLauncherUpdate({

@@ -87,8 +87,13 @@ export const addLimit = (session: GameSession, text: string): void => {
 
 type Finding = Pick<SessionEvidence, 'kind' | 'message'> & { dependencyWarning?: boolean }
 const vanillaLua = /\bat\s+Lua\(Vanilla\)\./i
+const waitForCompression = /^LOG\s*:\s*General\s+f:\d+>\s*\[Viewpoint\] setup: first person waits for the game's Texture compression\s*$/
 
 const identify = (line: string): Finding | undefined => {
+  if (waitForCompression.test(line)) return { kind: 'graphics', message: 'Viewpoint 第一人称模式需要游戏开启纹理压缩' }
+  if (/^LOG\s*:\s*General\s+f:\d+>\s*\[Viewpoint\] video memory: [1-9]\d* evictions? .* \d+ MiB of \d+ free\s*$/.test(line)) {
+    return { kind: 'graphics', message: 'Viewpoint 记录到显存资源被换出。频繁换出时请检查显存占用与纹理设置。' }
+  }
   if (/\b(?:OutOfMemory(?:Error)?|Java heap space|GC overhead limit exceeded|unable to create native thread|insufficient memory for the Java Runtime|native memory allocation .*failed)\b/i.test(line)) {
     return { kind: 'memory', message: '内存耗尽或 JVM 分配内存失败' }
   }
@@ -122,21 +127,29 @@ export class SessionLog {
   private partial = ''
   private loaded = false
   private readonly ids: Map<string, string>
+  private readonly inventory: Map<string, string>
+  private collectorLines = 0
+  needsTextureCompression = false
   private cursor: ConsoleSnapshot
   private readonly session: GameSession
   cleanExit = false
   observed = false
   luaFailure: 'linked' | 'unattributed' | null = null
 
-  constructor(before: ConsoleSnapshot, session: GameSession) {
+  constructor(before: ConsoleSnapshot, session: GameSession, installedIds: string[] = []) {
     this.cursor = before
     this.session = session
     this.ids = new Map(session.modIds.map(id => [id.toLowerCase(), id]))
+    this.inventory = new Map(installedIds.filter(id => /^[\p{L}\p{N}_. -]{1,160}$/u.test(id) && !/\d{16,}/.test(id))
+      .map(id => [id.toLowerCase(), id]))
   }
 
   private line(text: string): void {
     const line = text.slice(0, 8192)
-    if (/\bSTATE:\s*(?:enter|exit)\s+(?:zombie\.gameStates\.)?MainScreenState\b|\btriggerEvent\s+OnMainMenuEnter\b/i.test(line)) {
+    // 42.21 can reach the menu without logging a MainScreenState transition.
+    // ZombieBuddy 2.3.4 emits this exact Lua message in OnMainMenuEnter.
+    if (/\bSTATE:\s*(?:enter|exit)\s+(?:zombie\.gameStates\.)?MainScreenState\b|\btriggerEvent\s+OnMainMenuEnter\b/i.test(line) ||
+        /^LOG\s*:\s*Lua\s+f:\d+>\s*\[ZombieBuddy\] ZombieBuddy\.getVersion\(\) = 2\.3\.4\s*$/.test(line)) {
       this.session.menuSeen = true
       this.loaded = false
     }
@@ -145,10 +158,23 @@ export class SessionLog {
         (this.loaded && /\b[1-9]\d* players? found\b/i.test(line))) this.session.worldSeen = true
     if (/\bGameThread exited\.?\s*$/i.test(line)) this.cleanExit = true
 
-    const diagnosis = identify(line)
+    // Viewpoint prints the exit and multiline stderr of its collector test
+    // inside console.txt. Its child can abort while the game keeps running.
+    if (/^(?:LOG|WARN|ERROR|DEBUG)\s*:/i.test(line)) this.collectorLines = 0
+    if (/^LOG\s*:\s*General\s+f:\d+>\s*\[Viewpoint\] collector: the game's Java does not start with \[.*\]: exit 1: Picked up JAVA_TOOL_OPTIONS:/.test(line)) {
+      this.collectorLines = 40
+    }
+    const childFailure = this.collectorLines > 0 && /^FATAL ERROR in native method: processing of -javaagent failed, processJavaStart failed\s*$/.test(line)
+    if (this.collectorLines > 0) this.collectorLines = childFailure ? 0 : this.collectorLines - 1
+    if (waitForCompression.test(line)) this.needsTextureCompression = true
+    const diagnosis: Finding | undefined = childFailure
+      ? { kind: 'java', message: 'Viewpoint 的 Java 垃圾回收器检测子进程加载 Agent 失败' } : identify(line)
     if (!diagnosis) return
     const { dependencyWarning, ...finding } = diagnosis
-    const modId = vanillaLua.test(line) ? null : Array.from(line.matchAll(/\[([^\]\r\n]{1,160})\]|\bMOD\s*[:=]\s*([^\r\n,;)\]]{1,160})|[\\/]mods[\\/]([^\\/\r\n]{1,160})[\\/]/gi),
+    const label = finding.kind === 'lua' ? line.match(/\bLua\(\(MOD:([^)\r\n]{1,160})\)\)\./i)?.[1].trim().toLowerCase() : undefined
+    const explicitId = label ? this.inventory.get(label) : undefined
+    const tokens = line.matchAll(/\[([^\]\r\n]{1,160})\]|\bMOD\s*[:=]\s*([^\r\n,;)\]]{1,160})|[\\/]mods[\\/]([^\\/\r\n]{1,160})[\\/]/gi)
+    const modId = vanillaLua.test(line) ? null : explicitId ?? Array.from(tokens,
       match => this.ids.get((match[1] ?? match[2] ?? match[3]).trim().toLowerCase())).find(Boolean) ?? null
     if (finding.kind === 'lua' && !dependencyWarning && this.luaFailure !== 'linked') {
       this.luaFailure = modId ? 'linked' : 'unattributed'
@@ -175,6 +201,7 @@ export class SessionLog {
       this.partial = ''
       this.loaded = false
       this.cleanExit = false
+      this.collectorLines = 0
       if (delta.rotated) addLimit(this.session, '检测到日志替换或重写，切换期间可能有遗漏。')
       if (delta.truncated) addLimit(this.session, '单次日志增长超过 4 MiB，该次仅检查末尾。')
     }

@@ -1,4 +1,4 @@
-export type AgentSource = 'jar' | 'zombiebuddy'
+export type AgentSource = 'jar' | 'zombiebuddy' | 'zombiebuddy-native'
 export type AgentAction = 'enable' | 'disable' | 'remove'
 
 export type AgentIdentity = {
@@ -8,12 +8,14 @@ export type AgentIdentity = {
   bytes: number
   premain: string
   classMajor: number
+  native?: { version: string; sha256: string; bytes: number }
 }
 
 export type AgentPreview = AgentIdentity & {
   path: string
   token: string
   runtime: string
+  gameDirectory?: string
 }
 export type InstalledAgent = AgentIdentity & {
   id: string
@@ -32,6 +34,6 @@ export type AgentApi = {
 export type AgentLaunch = {
   names: string[]
   digest: string
-  options: string
+  options: string[]
   bin: string
 }
