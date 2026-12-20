@@ -1,6 +1,8 @@
 // Run with pnpm exec electron scripts/preservation-packaged-smoke.mjs after dist:win.
 // Use the release ASAR, including its preload and IPC. Supply only synthetic
-// local versions. Disable live Steam discovery for this test process.
+// local versions. Disable automatic Steam discovery for this test process.
+// --public checks fixed public sample IDs and downloads a GitHub ZIP, without
+// starting Steam or importing that ZIP. --workshop reads local metadata only.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -158,6 +160,56 @@ const packageSmoke = async () => {
   assert.ok(await js("!document.querySelector('[data-workspace=sessions] [role=alert]')"))
   await capture('sessions')
 }
+async function publicSources() {
+  await click('[data-nav=downloads]')
+  const lookup = async (platform, text) => {
+    await click('[data-source=' + platform + ']')
+    await until("!!document.querySelector('[data-source=" + platform + "][aria-pressed=true]')")
+    await js(`(() => {
+      const input = document.querySelector('.dl-form input[type=search]')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(text)})
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`)
+    await click('[data-download=search]')
+    await until("!!document.querySelector('.dl-result') && !document.querySelector('[data-download=search]').disabled")
+  }
+  assert.equal(await js('window.vault.downloads.nexusStatus()'), 'unconfigured')
+  await lookup('Nexus', '535')
+  await until("document.querySelector('.dl-result').innerText.includes('1163')")
+  assert(!await js("!!document.querySelector('[data-download=start]')"))
+  await capture('public-nexus')
+  await lookup('Steam', '2169435993')
+  await until("document.querySelector('.dl-result').innerText.includes('Mod Options')")
+  assert(!await js("!!document.querySelector('[data-download=start]')"))
+  await capture('public-steam')
+  await lookup('GitHub', 'codyduong/PlumbingFixed')
+  await click('[data-download=start]')
+  await until("Array.from(document.querySelectorAll('.dl-record')).some(row => row.innerText.includes('PlumbingFixed') && row.querySelector('.dl-status.completed'))")
+  const tasks = await js('window.vault.downloads.list()')
+  const mod = tasks.find(task => task.repository === 'codyduong/PlumbingFixed')
+  assert.ok(mod && mod.status === 'completed' && mod.source === 'GitHub')
+  const bytes = fs.readFileSync(path.join(user, 'mod-downloads', mod.id, 'package.zip'))
+  const record = JSON.parse(fs.readFileSync(path.join(user, 'mod-downloads', mod.id, 'task.json'), 'utf8'))
+  assert.equal(record.expected, createHash('sha256').update(bytes).digest('hex').toUpperCase())
+  await capture('public-download')
+  console.log('PACKAGED_PUBLIC_PASS', JSON.stringify({ steamDetail: true, nexusFile: '1163', version: mod.version, bytes: bytes.length, digest: record.expected }))
+}
+
+async function workshopPreview() {
+  await click('[data-nav=downloads]')
+  await click('[data-source=Steam]')
+  await click('[data-download=workshop]')
+  await until("!!document.querySelector('[data-download=migrate-workshop]:enabled')")
+  const count = await js("document.querySelectorAll('.dl-result').length")
+  await click('[data-download=migrate-workshop]')
+  await until("document.querySelector('.pv-source select')?.value.startsWith('Workshop:') && !!document.querySelector('.mod-transfer .pv-choice input')")
+  const checked = await js("document.querySelectorAll('.mod-transfer .pv-choice input:checked').length")
+  const mismatched = await js("Array.from(document.querySelectorAll('.mod-transfer .pv-choice')).filter(row => !row.innerText.includes(document.querySelector('.pv-source select').value.split(':')[1])).length")
+  assert.equal(checked, 0)
+  assert.equal(mismatched, 0)
+  console.log('PACKAGED_WORKSHOP_PASS', JSON.stringify({ count, checked, mismatched }))
+}
+
 const run = async () => {
   await import(pathToFileURL(path.join(archive, 'out', 'main', 'index.js')).href)
   for (let i = 0; i < 150 && !win; i++) await wait(100)
@@ -209,6 +261,10 @@ const run = async () => {
   assert.equal(fs.readFileSync(path.join(target, 'manifests', 'mods.sha256.csv'), 'utf8'), csv)
   assert.equal(fs.readFileSync(player, 'utf8'), 'original')
   await packageSmoke()
+  if (process.argv.includes('--public')) await publicSources()
+  if (process.argv.includes('--workshop')) await workshopPreview()
+  assert.equal(fs.readFileSync(player, 'utf8'), 'original')
+  assert.equal(fs.readFileSync(path.join(target, 'manifests', 'mods.sha256.csv'), 'utf8'), csv)
   const rawFiles = createRequire(import.meta.url)('original-fs')
   const hash = createHash('sha256').update(rawFiles.readFileSync(archive)).digest('hex')
   console.log('PACKAGED_PRESERVATION_PASS', JSON.stringify({

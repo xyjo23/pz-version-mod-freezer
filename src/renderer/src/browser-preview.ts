@@ -76,7 +76,7 @@ export const installBrowserPreviewApi = (): void => {
       previewIncrement: async (_, source) => ({
         token: source ? 'demo' : '', last: null,
         items: source ? ['野外工具', '营地补给', '地图笔记'].map((name, i) => ({
-          name, id: String(i), modId: 'SampleMod' + i, workshopId: null, destination: 'SampleMod' + i, files: 24, bytes: 1400000,
+          name, id: String(i), modId: 'SampleMod' + i, workshopId: source.startsWith('Workshop:') ? source.slice('Workshop:'.length) : null, destination: 'SampleMod' + i, files: 24, bytes: 1400000,
           blocker: i === 2 ? '目标已有同名 MOD' : null, requires: i === 1 ? ['SampleMod0'] : [], incompatible: []
         })) : []
       }),
@@ -85,6 +85,8 @@ export const installBrowserPreviewApi = (): void => {
     getSnapshot: async () => previewSnapshot,
     detectSteam: async () => ({ detected: true, issue: null, steamPath: 'E:\\apps\\games', libraryPath: 'E:\\apps\\games', manifestPath: 'E:\\apps\\games\\steamapps\\appmanifest_108600.acf', gamePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid', executablePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid\\ProjectZomboid64.exe', workshopPath: 'E:\\apps\\games\\steamapps\\workshop\\content\\108600', cachePath: 'C:\\Users\\victor\\Zomboid', version: '42.22.2', fullVersion: '42.22.2 3d39148846', revision: '3d39148846', gameJarSha256: 'PREVIEW', identityStatus: 'verified', cachedVersion: '42.22.2', cachedRevision: '3d39148846', buildId: '26486631', installedAt: new Date(Date.now() - 86400000 * 4).toISOString(), workshopProjectCount: 154 }),
     downloads: {
+      workshop: async () => [{ id: 'demoWorkshop', title: '河畔镇工具包', source: 'Steam', detail: '本机清单和 MOD 目录匹配', page: '', canDownload: false, workshopId: '1234567', workshopState: 'installed', modIds: ['RiversideTools'] }],
+      nexusStatus: async () => 'unconfigured', connectNexus: previewOnly, disconnectNexus: previewOnly, nexusLink: previewOnly,
       search: async () => [], open: previewOnly, start: previewOnly, importZip: previewOnly, control: previewOnly, list: async () => [task]
     },
     packages: {

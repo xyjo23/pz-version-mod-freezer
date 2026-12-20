@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { DownloadApi, DownloadCommand, DownloadTask } from '../shared/mod-download'
+import { installedWorkshop } from './mod-download-steam'
+import { clearNexusAuthorizations, findNexusDownloads, nexusAccess, openNexusAsset } from './mod-download-nexus'
+import type { DownloadApi, DownloadCommand, DownloadTask, NexusAccess } from '../shared/mod-download'
 import { checkedDirectory, inspectPath, readRegularFile } from './incremental-files'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { DownloadError, findDownloads, maxPackageBytes, openAsset, repoPattern, type Asset, type Request, type Result } from './mod-download-sources'
@@ -12,6 +14,7 @@ type Options = {
   steam: () => Promise<SteamLocations>
   openExternal: (url: string) => Promise<void>
   pickZip: () => Promise<string | null>
+  readNxm?: () => string
   request?: Request
 }
 type Job = { task: DownloadTask; expected: string | null }
@@ -25,10 +28,10 @@ const validName = (name: unknown): name is string => typeof name === 'string' &&
 
 function assetFor(job: Job): Asset {
   const { repository, repositoryId, assetId, version, total, name } = job.task
-  if (typeof repository !== 'string' || !repoPattern.test(repository) || typeof repositoryId !== 'string' ||
+  if (typeof repository !== 'string' || (job.task.source === 'Nexus' ? repository !== 'projectzomboid' : !repoPattern.test(repository)) || typeof repositoryId !== 'string' ||
       typeof assetId !== 'string' || !/^\d+$/.test(repositoryId) || !/^\d+$/.test(assetId) ||
       typeof version !== 'string' || !version || !total) throw new DownloadError('下载元数据无效。')
-  return { repository, repositoryId, assetId, version, bytes: total, name, expected: job.expected }
+  return { source: job.task.source === 'Nexus' ? 'Nexus' : 'GitHub', repository, repositoryId, assetId, version, bytes: total, name, expected: job.expected }
 }
 
 async function regular(file: string) {
@@ -57,7 +60,7 @@ async function verify(file: string, size: number, expected: string | null): Prom
 
 function decodeJob(raw: Buffer, id: string): Job {
   const { task, expected } = JSON.parse(raw.toString('utf8')) as Job
-  if (!task || task.id !== id || !validName(task.name) || !['GitHub', 'Local'].includes(task.source) ||
+  if (!task || task.id !== id || !validName(task.name) || !['GitHub', 'Nexus', 'Local'].includes(task.source) ||
       !['queued','downloading','paused','failed','cancelled','verifying','completed'].includes(task.status) ||
       typeof task.createdAt !== 'string' || !Number.isFinite(Date.parse(task.createdAt)) ||
       !task.total || !Number.isSafeInteger(task.total) || task.total < 1 || task.total > maxPackageBytes ||
@@ -66,7 +69,7 @@ function decodeJob(raw: Buffer, id: string): Job {
       (task.status === 'completed' && (typeof task.sha256 !== 'string' || !digestPattern.test(task.sha256) || (expected && task.sha256 !== expected)))) {
     throw new DownloadError('下载记录不完整。')
   }
-  if (task.source === 'GitHub') assetFor({ task, expected })
+  if (task.source !== 'Local') assetFor({ task, expected })
   return { task, expected }
 }
 
@@ -80,6 +83,8 @@ export function createModDownloads(options: Options) {
   const folder = ({ task }: Job) => path.join(root, task.id)
   const finished = (job: Job) => path.join(folder(job), 'package.zip')
   const partial = (job: Job) => path.join(folder(job), 'package.part')
+  let nexusKey: string | undefined
+  let access: NexusAccess = 'unconfigured'
   let initialized: Promise<void> | undefined
   let current: Worker | undefined
   let actions = Promise.resolve()
@@ -126,8 +131,8 @@ export function createModDownloads(options: Options) {
               task.status = 'completed'
             } catch { task.status = 'failed'; task.error = '中断后校验失败。' }
           } else if (['queued', 'downloading', 'verifying'].includes(task.status)) {
-            task.status = task.source === 'GitHub' ? 'paused' : 'failed'
-            task.error = task.source === 'GitHub' ? '上次任务中断，可继续下载。' : '请重新选择本地 ZIP。'
+            task.status = task.source !== 'Local' ? 'paused' : 'failed'
+            task.error = task.source !== 'Local' ? '上次任务中断，继续前请确认授权有效。' : '请重新选择本地 ZIP。'
           }
         }
         jobs.set(task.id, job)
@@ -157,7 +162,7 @@ export function createModDownloads(options: Options) {
     }
     const job: Job = {
       task: {
-        id: randomUUID(), source: asset ? 'GitHub' : 'Local', name, version: asset?.version,
+        id: randomUUID(), source: asset ? asset.source ?? 'GitHub' : 'Local', name, version: asset?.version,
         repository: asset?.repository, repositoryId: asset?.repositoryId, assetId: asset?.assetId,
         createdAt: new Date().toISOString(), total: size, received: 0, status: asset ? 'queued' : 'verifying',
         error: null, sha256: null
@@ -206,7 +211,9 @@ export function createModDownloads(options: Options) {
     const space = await fs.statfs(folder(job), { bigint: true })
     if (space.bsize * space.bavail < BigInt(asset.bytes - offset + 1_048_576)) throw new DownloadError('下载目录可用空间不足。')
     if (offset === asset.bytes) return
-    const response = await openAsset(request, asset, signal, offset)
+    const response = asset.source === 'Nexus'
+      ? await openNexusAsset(request, asset, signal, offset, nexusKey)
+      : await openAsset(request, asset, signal, offset)
     const reader = response.body?.getReader()
     if (!reader) throw new DownloadError('没有收到下载内容。')
     try {
@@ -280,7 +287,7 @@ export function createModDownloads(options: Options) {
     await ready()
     const job = findJob(id)
     const { task } = job
-    if (task.source !== 'GitHub') throw new DownloadError('本地包请从本机重新选择。')
+    if (task.source === 'Local') throw new DownloadError('本地包请从本机重新选择。')
     if ((command === 'pause' && ['queued', 'downloading'].includes(task.status)) ||
         (command === 'cancel' && ['queued', 'downloading', 'paused', 'failed'].includes(task.status))) {
       if (current?.job === job) {
@@ -300,16 +307,60 @@ export function createModDownloads(options: Options) {
     return { ...task }
   }
 
+  function remember(rows: Result[]) {
+    for (const row of rows) results.set(row.item.id, row)
+    const limit = Math.max(1500, rows.length)
+    while (results.size > limit) results.delete(results.keys().next().value!)
+    return rows.map(row => ({ ...row.item }))
+  }
+
+  // Keep credentials and signed NXM grants out of the durable task store.
+  // Serialize authorization changes with lookups so old results cannot start a new download.
+  function forgetNexus() {
+    nexusKey = undefined
+    access = 'unconfigured'
+    clearNexusAuthorizations()
+    for (const [id, result] of results) if (result.item.source === 'Nexus') results.delete(id)
+  }
   const api: DownloadApi = {
-    async search(source, query) {
-      try {
-        const rows = await findDownloads(source, query, request, options.steam)
-        for (const row of rows) results.set(row.item.id, row)
-        while (results.size > 300) results.delete(results.keys().next().value!)
-        return rows.map(row => ({ ...row.item }))
-      } catch (error) {
-        throw new DownloadError(error instanceof DownloadError ? error.message : '无法读取来源，请检查链接、网络和来源状态。')
+    async workshop() { return remember(await installedWorkshop(options.steam)) },
+    async nexusStatus() { return access },
+    connectNexus: key => serial(async () => {
+      if (typeof key !== 'string' || !/^[!-~]{12,1024}$/.test(key)) throw new DownloadError('请输入有效的 Nexus API Key。')
+      if (access !== 'unconfigured') throw new DownloadError('请先断开当前 Nexus 账号。')
+      let verified: NexusAccess
+      try { verified = await nexusAccess(request, key) }
+      catch { throw new DownloadError('无法验证 Nexus 授权。请核对密钥、网络和 API 限额。') }
+      if (verified === 'unconfigured') throw new DownloadError('Nexus 授权无效。')
+      forgetNexus()
+      nexusKey = key
+      access = verified
+      return access
+    }),
+    disconnectNexus: () => serial(async () => {
+      forgetNexus()
+      // Pause waiting tasks first so finishing an abort cannot activate the next one.
+      for (const job of jobs.values()) {
+        if (job.task.source === 'Nexus' && job.task.status === 'queued') await change(job.task.id, 'pause')
       }
+      if (current?.job.task.source === 'Nexus' && current.job.task.status === 'downloading') await change(current.job.task.id, 'pause')
+    }),
+    nexusLink: () => serial(async () => {
+      if (!nexusKey) throw new DownloadError('请先连接 Nexus 账号。')
+      try {
+        const link = options.readNxm?.().trim()
+        if (!link || link.length > 2048 || !/^nxm:\/\/projectzomboid\/mods\/\d+\/files\/\d+\?/i.test(link)) throw new Error()
+        return remember(await findNexusDownloads(link, request, nexusKey))
+      } catch { throw new DownloadError('请从官网复制有效的 Project Zomboid 专用 NXM 下载链接，并确认账号与授权时间。') }
+    }),
+    async search(source, query) {
+      const search = async () => {
+        try { return remember(await findDownloads(source, query, request, options.steam, nexusKey)) }
+        catch (error) {
+          throw new DownloadError(error instanceof DownloadError ? error.message : '无法读取来源，请检查链接、网络和来源状态。')
+        }
+      }
+      return source === 'Nexus' ? serial(search) : search()
     },
     async open(entryId) {
       const { item } = lookup(entryId)
@@ -322,7 +373,7 @@ export function createModDownloads(options: Options) {
       const { asset } = lookup(entryId)
       if (!asset) throw new DownloadError('该项目需通过官方页面操作。')
       await ready()
-      const duplicate = [...jobs.values()].find(({ task }) => task.assetId === asset.assetId &&
+      const duplicate = [...jobs.values()].find(({ task }) => task.source === (asset.source ?? 'GitHub') && task.assetId === asset.assetId &&
         task.repositoryId === asset.repositoryId && ['queued','downloading','verifying','paused'].includes(task.status))
       if (duplicate) return { ...duplicate.task }
       const job = await create(asset.name, asset.bytes, asset)

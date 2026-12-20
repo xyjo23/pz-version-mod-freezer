@@ -37,3 +37,9 @@
   .dl-actions { gap: 6px 10px; }
   .dl-context { gap: 8px; }
 }
+
+.dl-form input { flex: 1; min-width: 0; }
+.dl-form button { flex: 0 0 auto; }
+.dl-nexus { margin-top: 12px; background: #0b120f; border-radius: 10px; padding: 12px 16px; font-size: 13px; }
+.dl-nexus summary { color: var(--view-accent); cursor: pointer; }
+.dl-nexus input { color: #edf4f1; background: #101915; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.11.0-preview.2 - 2026-12-20
+
+- Verified Steam Workshop project ownership and indexed installed MODs across local libraries. A scoped migration preview follows the selected project and rechecks its source before copying.
+- Added public Nexus Mods search and file listings, temporary API authorization for local previews, user-confirmed NXM grants and downloads of eligible ZIP files.
+- Distinguished vanilla Lua dependency warnings from script errors after an offline tutorial session. Added isolated JVM startup failure, abnormal exit and historical crash replay checks.
+- Added opt-in public download and packaged interface smoke tests.
+
 ## 0.11.0-preview.1 - 2026-12-20
 
 - Routed launch actions through scoped preflight checks with explicit risk acknowledgement, reviewed loadout repairs, guarded undo and revalidation after Steam startup.

@@ -6,7 +6,8 @@ import type { IncrementalItem, IncrementalPreview, IncrementalReceipt, Increment
 import type { CompatibilityModRecord } from '../shared/types'
 import { assertPackagesSettled, assertSegment, baselineRoots, checkedDirectory, extendBaseline, fingerprintTree, inspectPath, readRegularFile, sha, stageTree, verifyLayout, type Tree } from './incremental-files'
 import { planModLoadout } from './mod-loadout-planner'
-import { discoverLocalMods, discoverWorkshopMods, gameVersionKey, normalizeModId } from './mod-resolver'
+import { discoverLocalMods, discoverProjectMods, discoverWorkshopMods, gameVersionKey, normalizeModId } from './mod-resolver'
+import { validWorkshopId } from './mod-download-workshop'
 import { groupModCandidates } from './mod-sources'
 import { isPathWithin } from './safe-write'
 
@@ -116,11 +117,14 @@ const scan = async (target: Target, source: IncrementalSource) => {
     await verifyLayout(target.mods)
     for (const entry of await fs.readdir(target.mods)) used.add(entry.toLowerCase())
   }
-  await verifyLayout(sourcePath)
+  const project = source.kind === 'Workshop' ? source.project : undefined
+  if (project && (!validWorkshopId(project.id) || !validWorkshopId(project.manifest))) throw new Error('工坊项目信息无效。')
+  const selectedPath = project && path.join(sourcePath, project.id)
+  await verifyLayout(selectedPath ? path.join(selectedPath, 'mods') : sourcePath)
   const installed = (await discoverLocalMods(target.mods, target.version)).map((mod) => mod.record)
-  const incoming = (source.kind === 'Workshop'
-    ? await discoverWorkshopMods(sourcePath, target.version)
-    : await discoverLocalMods(sourcePath, target.version)).map((mod) => mod.record)
+  const incoming = (project && selectedPath ? await discoverProjectMods(selectedPath, project.id, target.version)
+    : source.kind === 'Workshop' ? await discoverWorkshopMods(sourcePath, target.version)
+      : await discoverLocalMods(sourcePath, target.version)).map((mod) => mod.record)
   const existing = groupModCandidates(installed)
   const available = groupModCandidates(incoming)
   const destinations = new Map<string, number>()

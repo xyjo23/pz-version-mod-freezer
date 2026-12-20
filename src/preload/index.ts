@@ -15,6 +15,11 @@ const api: VaultApi = {
   getSnapshot: () => ipcRenderer.invoke('vault:get-snapshot'),
   detectSteam: () => ipcRenderer.invoke('vault:detect-steam'),
   downloads: {
+    workshop: () => ipcRenderer.invoke('downloads:workshop'),
+    nexusStatus: () => ipcRenderer.invoke('downloads:nexusStatus'),
+    connectNexus: key => ipcRenderer.invoke('downloads:connectNexus', key),
+    disconnectNexus: () => ipcRenderer.invoke('downloads:disconnectNexus'),
+    nexusLink: () => ipcRenderer.invoke('downloads:nexusLink'),
     search: (...args) => ipcRenderer.invoke('downloads:search', ...args),
     open: (...args) => ipcRenderer.invoke('downloads:open', ...args),
     start: (...args) => ipcRenderer.invoke('downloads:start', ...args),

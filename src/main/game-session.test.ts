@@ -71,6 +71,47 @@ test('native process remains observed beyond launch, reports stages, links only 
   assert.equal(ended.evidence[0].count, 2)
 })
 
+test('Build 42 vanilla require warnings do not imply a MOD failure even beside other ERROR lines', async t => {
+  const { options, cache, log, history } = await fixture(t)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 101)
+  await fs.writeFile(log, [
+    'ERROR: General f:0 at AngelCodeFont.parseFnt > texture unavailable',
+    'WARN : Lua f:0 at Lua(Vanilla).example > require("mods/Tool/private") failed',
+    'WARN : Lua f:0 at Lua(Vanilla).other > require("[Library]") failed',
+    'LOG  : Lua f:0 at Lua(Vanilla).example > optional.lua',
+    'LOG  : General f:100> GameThread exited.'
+  ].join('\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.equal(row.status, 'normal')
+  assert.deepEqual(row.evidence.map(e => [e.kind, e.count, e.modId]), [['error', 1, null], ['lua', 2, null]])
+  assert.match(row.evidence[1].message, /原版 Lua.*警告.*WARN/)
+  assert.match(row.suggestion, /依赖加载警告/)
+  assert.doesNotMatch(row.suggestion, /MOD/)
+  assert.doesNotMatch(JSON.stringify(row), /private|dependencyWarning/)
+})
+
+test('Lua errors take priority over dependency warnings and only suggest a MOD when the error is linked', async t => {
+  const { options, cache, log, history } = await fixture(t)
+  for (const linked of [false, true]) {
+    const tracker = new GameSessionTracker(options, await snapshotConsole(cache), linked ? 102 : 103)
+    await fs.appendFile(log, [
+      'WARN : Lua f:0 at Lua(Script).init > require("missing") failed [Library]',
+      'ERROR: Lua f:1> require("missing") failed' + (linked ? ' [Tool]' : ''),
+      'WARN : Lua f:2 at Lua(Vanilla).init > require("optional") failed',
+      ''
+    ].join('\n'))
+    await tracker.finish('exit', 7)
+    const row = (await history()).find(s => s.pid === (linked ? 102 : 103))!
+    assert.equal(row.status, 'crash')
+    assert.equal(row.evidence.length, 3)
+    assert.match(row.evidence[0].message, /WARN/)
+    assert.doesNotMatch(row.evidence[1].message, /WARN/)
+    assert.equal(row.evidence[1].modId, linked ? 'Tool' : null)
+    assert.match(row.suggestion, linked ? /核对关联 MOD/ : /未定位到关联 MOD/)
+  }
+})
+
 test('history compares only the same source and selected context against its most recent normal exit', async t => {
   const { options, cache, session, history } = await fixture(t)
   const before = await snapshotConsole(cache)

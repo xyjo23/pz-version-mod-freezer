@@ -130,32 +130,39 @@ export function SaveWorkspace({ target, label, changed, cache, legacy }: Common 
   </section>
 }
 
-export function IncrementWorkspace({ target, label, changed, versions, workshop }: Common & { versions: FreezeVersionSummary[]; workshop: boolean }) {
+export function IncrementWorkspace({ target, label, changed, versions, workshop, workshopId }: Common & {
+  versions: FreezeVersionSummary[]; workshop: boolean; workshopId?: string
+}) {
   const sources = versions.filter(v => v.isHealthy && !v.isActive && v.storageMode !== 'ThinReference')
   const valid = versions.some(v => v.isActive && v.origin === 'Managed' && v.isHealthy && v.storageMode !== 'ThinReference')
-  const [source, setSource] = useState(workshop ? 'Workshop' : sources[0]?.id ?? '')
+  const project = workshopId ? 'Workshop:' + workshopId : null
+  const [source, setSource] = useState(project ?? (workshop ? 'Workshop' : sources[0]?.id ?? ''))
   const [plan, setPlan] = useState<IncrementalPreview>()
   const [chosen, setChosen] = useState<string[]>([])
-  const [search, setSearch] = useState('')
-  const [showBlocked, setShowBlocked] = useState(false)
+  const [search, setSearch] = useState(workshopId ?? '')
+  const [showBlocked, setShowBlocked] = useState(!!project)
   const [undo, setUndo] = useState(false)
   const [readingHistory, setReadingHistory] = useState(true)
   const { busy: taskBusy, run, status } = useOperation()
   const busy = readingHistory || taskBusy
-  const reset = () => { setChosen([]); setUndo(false); setSearch(''); setShowBlocked(false) }
+  const reset = (id?: string | null) => {
+    const scoped = !!project && project === id
+    setChosen([]); setUndo(false); setSearch(scoped ? workshopId ?? '' : ''); setShowBlocked(scoped)
+  }
   const scan = (id: string | null) => run(id ? '正在检查版本层、MOD 来源和文件指纹…' : '正在读取迁移记录…', async () => {
-    reset()
+    reset(id)
     setPlan(undefined)
     setPlan(await window.vault.preservation.previewIncrement(target, id))
   })
   useEffect(() => {
     if (!valid) return
-    // Finish the initial receipt lookup before enabling a user scan, so a
-    // delayed history response cannot replace a freshly loaded MOD list.
+    // A deep link previews only its selected project. Both preview and history
+    // leave every MOD unchecked until the user explicitly selects one.
     setReadingHistory(true)
-    const timer = window.setTimeout(() => void scan(null).finally(() => setReadingHistory(false)), 0)
+    if (project) setSource(project)
+    const timer = window.setTimeout(() => void scan(project).finally(() => setReadingHistory(false)), 0)
     return () => window.clearTimeout(timer)
-  }, [valid, target])
+  }, [valid, target, project])
   const last = plan?.last
   const incomplete = last?.status === 'Prepared' || last?.status === 'RollingBack'
   const available = plan?.items.filter(i => !i.blocker).length ?? 0
@@ -190,10 +197,13 @@ export function IncrementWorkspace({ target, label, changed, versions, workshop 
         </> : <button className="pv-link warning" disabled={busy} onClick={() => setUndo(true)}><RotateCcw />{incomplete ? '检查中断的迁移' : '预览撤销'}</button>)}
       </article>}
       {!incomplete && <>
-        <div className="pv-source"><select aria-label="增量 MOD 来源" disabled={busy} value={source} onChange={e => { setSource(e.target.value); reset(); setPlan({ last: last ?? null, token: '', items: [] }) }}>
-          <option value="">选择本机来源</option>{workshop && <option value="Workshop">Steam 工坊 · 已安装项目</option>}{sources.map(s => <option key={s.id} value={s.id}>{s.name} · {s.version}</option>)}
+        <div className="pv-source"><select aria-label="增量 MOD 来源" disabled={busy} value={source} onChange={e => { setSource(e.target.value); reset(e.target.value); setPlan({ last: last ?? null, token: '', items: [] }) }}>
+          <option value="">选择本机来源</option>
+          {project && <option value={project}>Steam 工坊 · 项目 {workshopId}</option>}
+          {workshop && <option value="Workshop">Steam 工坊 · 已安装项目</option>}{sources.map(s => <option key={s.id} value={s.id}>{s.name} · {s.version}</option>)}
         </select><button className="pv-primary" disabled={busy || !source} onClick={() => scan(source)}>扫描可迁入项</button></div>
         <p>只复制本机已有 MOD，保留目标原文件。不会下载、订阅、启用 MOD 或写入存档。</p>
+        {project === source && <p>仅检查工坊项目 {workshopId}。若缺少其他项目的依赖，请先迁入依赖，再重新扫描。</p>}
         {plan?.token && <div className="pv-columns mod-transfer">
           <article><h3>来源清单 <small>{available} 可迁入</small></h3>
             <Filter label="搜索名称、Mod ID 或工坊号" value={search} update={setSearch} />

@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { createModDownloads } from './mod-download-service'
 import { createPackageManager } from './mod-package-service'
 import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, isVaultTaskActive, preservation } from './preservation-service'
@@ -75,7 +75,7 @@ app.whenReady().then(() => {
   app.setAppUserModelId('com.pzvault.launcher')
   const base = app.getPath('userData')
   const { api: downloads, packageFor } = createModDownloads({
-    root: base, steam: detectSteamInstallation, openExternal: url => shell.openExternal(url),
+    root: base, steam: detectSteamInstallation, readNxm: () => clipboard.readText(), openExternal: url => shell.openExternal(url),
     pickZip: async () => {
       const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'MOD ZIP', extensions: ['zip'] }] })
       return result.canceled ? null : result.filePaths[0] ?? null
@@ -84,6 +84,11 @@ app.whenReady().then(() => {
   const packages = createPackageManager({
     base, packageFor, target: fullTarget, check: checkGameStopped, checkThin: assertNoThinReferences, after: refreshModCount
   })
+  ipcMain.handle('downloads:workshop', () => downloads.workshop())
+  ipcMain.handle('downloads:nexusStatus', () => downloads.nexusStatus())
+  ipcMain.handle('downloads:connectNexus', (_, key) => downloads.connectNexus(key))
+  ipcMain.handle('downloads:disconnectNexus', () => downloads.disconnectNexus())
+  ipcMain.handle('downloads:nexusLink', () => downloads.nexusLink())
   ipcMain.handle('downloads:search', (_, source, query) => downloads.search(source, query))
   ipcMain.handle('downloads:open', (_, id) => downloads.open(id))
   ipcMain.handle('downloads:start', (_, id) => downloads.start(id))

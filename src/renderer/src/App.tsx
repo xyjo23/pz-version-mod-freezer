@@ -158,7 +158,7 @@ const helpTutorials: HelpTutorial[] = [
     prerequisites: ['已切换到要检查的版本', 'Workshop 与本地 MOD 文件可访问', '如需对照存档或服务器，相关配置必须位于当前版本缓存中'],
     sections: [
       { title: '找回缺失 MOD', intro: '在 MOD 下载页核对项目、作者、游戏版本和必要依赖。', steps: [
-        { title: '选择来源', detail: 'GitHub 支持公开 Release ZIP。工坊使用 Steam 页面确认，已安装的项目可走增量迁移。Nexus Mods 请在官网手动获取 ZIP 后导入。' },
+        { title: '选择来源', detail: 'GitHub 支持公开 Release ZIP。工坊可查本机项目和公开详情，订阅由 Steam 确认。Nexus 可查项目和文件，授权下载符合条件的 ZIP，或在官网获取后导入。' },
         { title: '安装与回滚', detail: '切换到受管完整冻结版，退出游戏后预览安装。含 Lua 时先确认可信来源。安装后单独启用。可在受管安装中检查新版、回滚或卸载，若有引用或文件被改动，请先核对。' }
       ] },
       { title: '运行分析', intro: '分析器按游戏实际目录规则选择 MOD 版本，不会只看 Workshop 标题。', steps: [
@@ -822,6 +822,7 @@ export const App = (): React.JSX.Element => {
   const [notice, setNotice] = useState<Notice>(null)
   const previewMode = import.meta.env.DEV ? new URLSearchParams(window.location.search) : null
   const previewView = previewMode?.get('view')
+  const [workshopId, setWorkshopId] = useState<string>()
   const [missingMod, setMissingMod] = useState('')
   const [activeView, setActiveView] = useState<AppView>(['downloads', 'guard', 'sessions', 'mods', 'versions', 'maintenance', 'help', 'settings'].includes(previewView ?? '') ? previewView as AppView : 'console')
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
@@ -1278,6 +1279,7 @@ export const App = (): React.JSX.Element => {
     ? navigationCommands.filter((command) => `${command.label} ${command.detail} ${command.view}`.toLocaleLowerCase('zh-CN').includes(normalizedCommandQuery))
     : navigationCommands
   const navigateTo = (view: AppView, query = ''): void => {
+    setWorkshopId(undefined)
     setMissingMod(query)
     setActiveView(view)
     setCommandPaletteOpen(false)
@@ -1360,7 +1362,7 @@ export const App = (): React.JSX.Element => {
             </>
           ) : activeView === 'downloads' ? (
             <DownloadWorkspace missingMod={missingMod} target={workspaceTarget} label={currentDisplayName} versions={versions} changed={refreshPreservation}
-              onMods={() => navigateTo('mods')} onIncrement={() => { setMaintenanceSection('increment'); navigateTo('maintenance') }} />
+              onMods={() => navigateTo('mods')} onIncrement={id => { setMaintenanceSection('increment'); navigateTo('maintenance'); setWorkshopId(id) }} />
           ) : activeView === 'guard' ? (
             <GuardWorkspace search={id => navigateTo('downloads', id)} label={currentDisplayName} back={() => navigateTo('console')} sessions={() => navigateTo('sessions')}
               mods={() => navigateTo('mods')} analysis={() => { setMaintenanceSection('integrity'); navigateTo('maintenance') }}
@@ -1389,7 +1391,7 @@ export const App = (): React.JSX.Element => {
               {maintenanceSection === 'saves' ? (
                 <SaveWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} cache={isSteamCurrent ? steam?.cachePath ?? undefined : snapshot?.config?.CachePath} legacy={snapshot?.config?.BackupPath} />
               ) : maintenanceSection === 'increment' ? (
-                <IncrementWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} versions={versions} workshop={!!steam?.workshopPath} />
+                <IncrementWorkspace workshopId={workshopId} key={workspaceTarget + (workshopId ?? '')} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} versions={versions} workshop={!!steam?.workshopPath} />
               ) : maintenanceSection === 'version-control' ? <section className="migration-workflow enter delay-2">
                 <div className="workflow-header"><div><span className="eyebrow">NEW MANAGED VERSION</span><h2>创建受管版本</h2><p>明确选择来源、迁移模式和目标库。每次执行都会创建新的版本目录，不要求目标中预先存在文件。</p></div><div className={`workflow-ready ${migrationPreview?.canRun ? 'ready' : ''}`}><span />{migrationPreview?.canRun ? '可以执行' : '等待配置'}</div></div>
                 <div className="workflow-progress" aria-label="迁移配置进度"><div className={migrationStepClass(1)}><span>{migrationSourceReady ? <CheckCircle2 /> : '1'}</span><p><b>选择来源</b><small>{migrationSourceReady ? '来源已识别' : '等待选择'}</small></p></div><i /><div className={migrationStepClass(2)}><span>{migrationSourceReady ? <CheckCircle2 /> : '2'}</span><p><b>选择模式</b><small>{migrationMode === 'SafeCopy' ? '完整复制' : '快速薄版本'}</small></p></div><i /><div className={migrationStepClass(3)}><span>{migrationCanRun ? <CheckCircle2 /> : '3'}</span><p><b>确认执行</b><small>{migrationCanRun ? '预检已通过' : migrationDestinationReady ? '检查迁移条件' : '填写名称与目录'}</small></p></div></div>

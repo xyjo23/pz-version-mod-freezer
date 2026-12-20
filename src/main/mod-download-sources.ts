@@ -1,15 +1,18 @@
+import { DownloadError, maxPackageBytes } from './mod-download-error'
 import { randomUUID } from 'node:crypto'
-import type { DownloadEntry, DownloadSource, WorkshopState } from '../shared/mod-download'
-import { workshopState, type SteamLocations } from './mod-download-workshop'
+import type { DownloadEntry, DownloadSource } from '../shared/mod-download'
+import { steamEntries } from './mod-download-steam'
+import { findNexusDownloads } from './mod-download-nexus'
+import type { SteamLocations } from './mod-download-workshop'
 
 export type Asset = {
+  source?: 'GitHub' | 'Nexus'
   repository: string; repositoryId: string; version: string; assetId: string
   bytes: number; name: string; expected: string | null
 }
 export type Result = { item: DownloadEntry; asset?: Asset }
 export type Request = (url: string, init: RequestInit) => Promise<Response>
-export const maxPackageBytes = 512 * 1024 * 1024
-export class DownloadError extends Error {}
+export { DownloadError, maxPackageBytes } from './mod-download-error'
 export const repoPattern = /^[a-z0-9][a-z0-9-]{0,38}\/(?!\.{1,2}$)[a-z0-9._-]{1,100}$/i
 const api = 'https://api.github.com'
 const allowedHosts = new Set(['api.github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com'])
@@ -156,39 +159,14 @@ async function github(request: Request, query: string): Promise<Result[]> {
   return output.length ? output : [{ item: entry('GitHub', slug, '这个 Release 中没有匹配的 ZIP 附件。', page) }]
 }
 
-const workshopLabels: Record<WorkshopState, string> = {
-  'not-found': '本机清单中未找到该项目',
-  downloading: '本机已有详情，可能仍在下载',
-  installed: '本机清单与 MOD 目录已匹配',
-  'needs-update': '本机与最新清单版本不同',
-  unknown: '无法确认本机状态'
-}
-
-export async function findDownloads(source: DownloadSource, value: string, request: Request, steam: () => Promise<SteamLocations>): Promise<Result[]> {
+export async function findDownloads(source: DownloadSource, value: string, request: Request, steam: () => Promise<SteamLocations>, nexusKey?: string): Promise<Result[]> {
   if (typeof value !== 'string' || value.length > 512 || /[\x00-\x1f]/.test(value)) throw new DownloadError('请输入有效查询。')
   const query = value.trim()
   if (source === 'GitHub') return github(request, query)
-  const url = pageURL(query)
-  const numeric = /^[1-9]\d{0,19}$/
-  if (source === 'Steam') {
-    const workshopId = url ? url.searchParams.get('id') : numeric.test(query) ? query : null
-    if (url && (url.hostname !== 'steamcommunity.com' || !/^\/(sharedfiles|workshop)\/filedetails\/?$/.test(url.pathname) ||
-        !workshopId || !numeric.test(workshopId))) throw new DownloadError('请输入创意工坊项目号或详情页链接。')
-    if (workshopId) {
-      const state = await workshopState(await steam(), workshopId)
-      const item = entry('Steam', '工坊项目 ' + workshopId, workshopLabels[state] + '。订阅状态与操作请在 Steam 内确认。',
-        'https://steamcommunity.com/sharedfiles/filedetails/?id=' + workshopId)
-      return [{ item: { ...item, workshopState: state } }]
-    }
-    return [{ item: entry('Steam', query || 'Project Zomboid 创意工坊', '在 Steam 打开官方搜索页，不会自动订阅。',
-      'https://steamcommunity.com/workshop/browse/?appid=108600&searchtext=' + encodeURIComponent(query)) }]
+  if (source === 'Steam') return steamEntries(query, request, steam)
+  if (source === 'Nexus') {
+    if (/^nxm:/i.test(query)) throw new DownloadError('请使用专用的 NXM 导入按钮。')
+    return findNexusDownloads(query, request, nexusKey)
   }
-  if (source !== 'Nexus') throw new DownloadError('未知的 MOD 来源。')
-  const nexusId = url ? /^\/(?:games\/)?projectzomboid\/mods\/([1-9]\d{0,19})\/?$/i.exec(url.pathname)?.[1] : numeric.test(query) ? query : undefined
-  if (url && (!['www.nexusmods.com', 'nexusmods.com'].includes(url.hostname) || !nexusId)) {
-    throw new DownloadError('请输入 Nexus Mods 的 Project Zomboid 项目号或 MOD 页面链接。')
-  }
-  const page = nexusId ? 'https://www.nexusmods.com/projectzomboid/mods/' + nexusId + '?tab=files'
-    : 'https://www.nexusmods.com/games/projectzomboid/mods?keyword=' + encodeURIComponent(query)
-  return [{ item: entry('Nexus', nexusId ? 'Nexus Mods · ' + nexusId : query || 'Project Zomboid 模组', '在官网确认并下载 ZIP，然后从本地导入。', page) }]
+  throw new DownloadError('未知的 MOD 来源。')
 }

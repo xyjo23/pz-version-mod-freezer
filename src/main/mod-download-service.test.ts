@@ -287,7 +287,7 @@ test('仓库身份漂移不下载，恶意重定向、范围异常、哈希不�
   assert.equal((await waitFor(api, task.id, 'completed')).sha256, digest.toUpperCase())
 })
 
-test('只允许对应平台页面，工坊交给客户端，Nexus 只打开公开页面，不订阅或写入任务', async (t) => {
+test('只允许对应平台页面，工坊交给客户端，未授权 Nexus 只打开公开页面，不订阅或写入任务', async (t) => {
   const { api, opened } = await fixture(t)
   for (const value of ['http://github.com/dev/demo', 'https://fake.invalid/x/y', 'https://h:pass@github.com/dev/demo',
     'https://github.com:771/dev/demo', 'https://github.com/dev/demo?token=test']) {
@@ -330,6 +330,8 @@ test('工坊多库 ACF、下载中、已安装、更新、损坏和缺失目录�
   await fs.writeFile(manifest, complete)
   assert.equal(await state(), 'unknown')
   await fs.mkdir(path.join(other, 'content', '108600', '456', 'mods', 'Demo'), { recursive: true })
+  assert.equal(await state(), 'unknown')
+  await fs.writeFile(path.join(other, 'content', '108600', '456', 'mods', 'Demo', 'mod.info'), 'id=Demo')
   assert.equal(await state(), 'installed')
   assert.equal(await fs.readFile(manifest, 'utf8'), complete)
   await fs.writeFile(manifest, complete.replace('4321', '4320'))

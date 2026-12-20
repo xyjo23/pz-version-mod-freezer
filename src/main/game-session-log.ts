@@ -85,7 +85,10 @@ export const addLimit = (session: GameSession, text: string): void => {
   if (!session.limitations.includes(text)) session.limitations.push(text)
 }
 
-const identify = (line: string): Pick<SessionEvidence, 'kind' | 'message'> | undefined => {
+type Finding = Pick<SessionEvidence, 'kind' | 'message'> & { dependencyWarning?: boolean }
+const vanillaLua = /\bat\s+Lua\(Vanilla\)\./i
+
+const identify = (line: string): Finding | undefined => {
   if (/\b(?:OutOfMemory(?:Error)?|Java heap space|GC overhead limit exceeded|unable to create native thread|insufficient memory for the Java Runtime|native memory allocation .*failed)\b/i.test(line)) {
     return { kind: 'memory', message: '内存耗尽或 JVM 分配内存失败' }
   }
@@ -93,6 +96,11 @@ const identify = (line: string): Pick<SessionEvidence, 'kind' | 'message'> | und
     return { kind: 'native', message: 'JVM 或原生模块崩溃信号' }
   }
   if (/\bFATAL\b/i.test(line)) return { kind: 'fatal', message: '日志含 FATAL 记录' }
+  // Build 42 logs failed requires as WARN even with no external MODs.
+  // Keep the warning visible, but separate it from a failed Lua execution.
+  if (/^\s*WARN\s*:\s*Lua\b/i.test(line) && /\brequire\s*\(.*\)\s*failed\b/i.test(line)) {
+    return { kind: 'lua', message: vanillaLua.test(line) ? '原版 Lua 依赖加载警告（WARN）' : 'Lua 依赖加载警告（WARN）', dependencyWarning: true }
+  }
   const error = /\b(?:ERROR|Exception|ExceptionLogger)\b/i.test(line)
   if ((error && /\b(?:Lua|Kahlua|LuaManager)\b|\.lua\b/i.test(line)) ||
       /\b(?:LuaException|KahluaException|Lua error|attempt to (?:index|call) .*nil|require\s*\(.*\)\s*failed)\b/i.test(line)) {
@@ -118,6 +126,7 @@ export class SessionLog {
   private readonly session: GameSession
   cleanExit = false
   observed = false
+  luaFailure: 'linked' | 'unattributed' | null = null
 
   constructor(before: ConsoleSnapshot, session: GameSession) {
     this.cursor = before
@@ -136,10 +145,14 @@ export class SessionLog {
         (this.loaded && /\b[1-9]\d* players? found\b/i.test(line))) this.session.worldSeen = true
     if (/\bGameThread exited\.?\s*$/i.test(line)) this.cleanExit = true
 
-    const finding = identify(line)
-    if (!finding) return
-    const modId = Array.from(line.matchAll(/\[([^\]\r\n]{1,160})\]|\bMOD\s*[:=]\s*([^\r\n,;)\]]{1,160})|[\\/]mods[\\/]([^\\/\r\n]{1,160})[\\/]/gi),
+    const diagnosis = identify(line)
+    if (!diagnosis) return
+    const { dependencyWarning, ...finding } = diagnosis
+    const modId = vanillaLua.test(line) ? null : Array.from(line.matchAll(/\[([^\]\r\n]{1,160})\]|\bMOD\s*[:=]\s*([^\r\n,;)\]]{1,160})|[\\/]mods[\\/]([^\\/\r\n]{1,160})[\\/]/gi),
       match => this.ids.get((match[1] ?? match[2] ?? match[3]).trim().toLowerCase())).find(Boolean) ?? null
+    if (finding.kind === 'lua' && !dependencyWarning && this.luaFailure !== 'linked') {
+      this.luaFailure = modId ? 'linked' : 'unattributed'
+    }
     const existing = this.session.evidence.find(row => row.message === finding.message && row.modId === modId)
     if (existing) { existing.count++; return }
     const rows = this.session.evidence

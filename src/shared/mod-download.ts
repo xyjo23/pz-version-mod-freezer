@@ -1,4 +1,5 @@
 export type DownloadSource = 'GitHub' | 'Steam' | 'Nexus'
+export type NexusAccess = 'unconfigured' | 'standard' | 'premium'
 export type WorkshopState = 'not-found' | 'downloading' | 'installed' | 'needs-update' | 'unknown'
 export type DownloadEntry = {
   id: string
@@ -14,13 +15,16 @@ export type DownloadEntry = {
   version?: string
   repositoryId?: string
   assetId?: string
+  workshopId?: string
+  workshopVerified?: boolean
+  modIds?: string[]
   workshopState?: WorkshopState
 }
 export type DownloadStatus = 'queued' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'failed' | 'cancelled'
 export type DownloadCommand = 'pause' | 'resume' | 'retry' | 'cancel'
 export type DownloadTask = {
   id: string
-  source: 'GitHub' | 'Local'
+  source: 'GitHub' | 'Nexus' | 'Local'
   name: string
   version?: string
   repository?: string
@@ -34,6 +38,11 @@ export type DownloadTask = {
   createdAt: string
 }
 export type DownloadApi = {
+  workshop(): Promise<DownloadEntry[]>
+  nexusStatus(): Promise<NexusAccess>
+  connectNexus(key: string): Promise<NexusAccess>
+  disconnectNexus(): Promise<void>
+  nexusLink(): Promise<DownloadEntry[]>
   search(source: DownloadSource, query: string): Promise<DownloadEntry[]>
   open(entryId: string): Promise<void>
   start(entryId: string): Promise<DownloadTask>

@@ -8,6 +8,7 @@ import type { IncrementalSource, IncrementalTarget, IncrementalReceipt } from '.
 import { applyIncremental, previewIncremental, rollbackIncremental } from './incremental-service'
 import { assertGameIdle } from './launch-guard-process'
 import { discoverLocalMods } from './mod-resolver'
+import { resolveWorkshopSource } from './mod-download-workshop'
 import { applySaveRestore, createSaveBackup, listSaveCenter, previewSaveRestore } from './save-center'
 import { detectSteamInstallation } from './steam-service'
 import { getSnapshot, listVersions, updateActiveManagedVersionConfig } from './vault-service'
@@ -76,6 +77,8 @@ export async function fullTarget(expected: string) {
 }
 
 async function resolveSource(sourceId: string): Promise<IncrementalSource> {
+  if (typeof sourceId !== 'string') throw new Error('无效的增量来源。')
+  if (sourceId.startsWith('Workshop:')) return resolveWorkshopSource(sourceId.slice('Workshop:'.length), detectSteamInstallation)
   if (sourceId === 'Workshop') {
     const steam = await detectSteamInstallation()
     if (!steam.detected || !steam.workshopPath) throw new Error('没有找到本机 Steam 工坊。')
@@ -125,7 +128,17 @@ export const preservation: PreservationApi = {
   previewIncrement: (target, source) => exclusiveTask(async () => previewIncremental(await fullTarget(target), source === null ? null : await resolveSource(source))),
   applyIncrement: (target, source, ids, token) => stoppedGame(async () => {
     const active = await fullTarget(target)
-    return refreshCount(active, await applyIncremental(active, await resolveSource(source), ids, token, checkGameStopped))
+    const selected = await resolveSource(source)
+    const recheck = async () => {
+      if (selected.kind === 'Workshop' && selected.project) {
+        const current = await resolveWorkshopSource(selected.project.id, detectSteamInstallation)
+        if (!same(current.modsPath, selected.modsPath) || current.project?.manifest !== selected.project.manifest) {
+          throw new Error('工坊安装位置或清单已变化，请重新扫描。')
+        }
+      }
+      await checkGameStopped()
+    }
+    return refreshCount(active, await applyIncremental(active, selected, ids, token, recheck))
   }),
   rollbackIncrement: (target, id) => stoppedGame(async () => {
     const active = await fullTarget(target)

@@ -170,7 +170,7 @@ const resolveModRoot = async (
   }
 }
 
-const discoverProjectMods = async (projectPath: string, workshopId: string, targetVersion: string): Promise<ResolvedMod[]> => {
+export const discoverProjectMods = async (projectPath: string, workshopId: string, targetVersion: string): Promise<ResolvedMod[]> => {
   const modsPath = path.join(projectPath, 'mods')
   if (!existsSync(modsPath)) return []
   const entries = await fs.readdir(modsPath, { withFileTypes: true })
