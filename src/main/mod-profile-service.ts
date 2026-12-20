@@ -24,6 +24,8 @@ import { canonicalizeShareValue } from './share-package-format'
 import { digestModProfile, MOD_PROFILE_ID, MOD_PROFILE_SHA256, rewriteSaveMods, rewriteServerLoadout, validateModProfile, validateModProfileName } from './mod-profile-format'
 import { assertPathWithin, atomicWriteFileIfChanged, atomicWriteJsonIfChanged, isPathWithin, normalizeRoot } from './safe-write'
 import { detectSteamInstallation } from './steam-service'
+import { assertServerSettled } from './server-management'
+import { assertDedupSettled } from './dedup-service'
 import { getSnapshot } from './vault-service'
 
 const PROFILE_MAX_BYTES = 1024 * 1024
@@ -131,6 +133,8 @@ const currentCacheRoot = async (): Promise<string> => {
   const snapshot = await getSnapshot()
   if (snapshot.activeSource === 'Frozen') {
     if (!snapshot.config?.CachePath) throw new Error('当前冻结版本没有可用缓存目录。')
+    await assertDedupSettled(snapshot.config.FreezeRoot)
+    await assertServerSettled(snapshot.config)
     return snapshot.config.CachePath
   }
   const steam = await detectSteamInstallation()

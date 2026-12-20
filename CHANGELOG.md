@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.12.0-preview.1 - 2026-12-20
+
+- Added offline server INI and static sandbox editing, ordered loadouts, local port and firewall checks, protected backups and interrupted-write recovery.
+- Added signed .pzshare v2 configuration exchange, per-key trust, game and MOD fingerprint comparisons, map ordering, profile copies and reversible server synchronization.
+- Added deduplicated migration, in-place conversion and detachment, SHA-256 object audits, affected-version tracing and confirmed reclamation.
+- Blocked migration from quarantined or redirected sources, discarded stale metadata paths and guarded activation during incomplete storage changes.
+- Added packaged Windows tests for the new screens, OS-protected signing keys and hard-link permission handling.
+
 ## 0.11.0-preview.2 - 2026-12-20
 
 - Verified Steam Workshop project ownership and indexed installed MODs across local libraries. A scoped migration preview follows the selected project and rechecks its source before copying.

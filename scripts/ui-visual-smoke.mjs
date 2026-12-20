@@ -170,6 +170,13 @@ const main = async () => {
   await window.setContentSize(980, 640)
   await finishFiniteAnimations(window)
   captures.push(await captureFrame('increment-compact'))
+
+  for (const [key, selector] of [['servers', '[data-workspace=servers]'], ['shareV2', '[data-library=share]'], ['dedup', '[data-library=dedup]']]) {
+    await window.webContents.executeJavaScript("document.querySelector('[data-utility=" + key + "]').click()")
+    await waitFor(window, "Boolean(document.querySelector('" + selector + "'))", key)
+    await scrollToSelector(window, selector, 150)
+    captures.push(await captureFrame('library-' + key))
+  }
   await window.setContentSize(1440, 900)
 
   const captureAnalysis = async (mode) => {

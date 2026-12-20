@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { createWriteStream, mkdirSync, promises as fs } from 'node:fs'
+import { mkdirSync, promises as fs } from 'node:fs'
 import path from 'node:path'
-import { pipeline } from 'node:stream/promises'
 
 import { app } from 'electron'
-import { ZipFile } from 'yazl'
+import { fixtureIdentity } from './fixture-identity.mjs'
 
 import { analyzeLaunchCompatibility } from '../src/main/compatibility-service'
 import { analyzeIntegrity } from '../src/main/integrity-service'
@@ -40,28 +39,6 @@ const write = async (file: string, data: string) => {
   await fs.writeFile(file, data)
 }
 
-// Synthetic class metadata and initializer for the version parser. No game,
-// JVM, Steam installation, Workshop content or external input is needed.
-const writeIdentity = async () => {
-  const u2 = (value: number) => Buffer.from([value >> 8, value & 255])
-  const utf = (value: string) => Buffer.concat([Buffer.from([1]), u2(value.length), Buffer.from(value)])
-  const ref = (tag: number, ...ids: number[]) => Buffer.concat([Buffer.from([tag]), ...ids.map(u2)])
-  const code = Buffer.from([0xbb, 0, 6, 0x59, 0x10, 42, 0x10, 21, 0xb7, 0, 10, 0x57, 0xb1])
-  const bytes = Buffer.concat([
-    Buffer.from('cafebabe', 'hex'), u2(0), u2(61), u2(14),
-    utf('zombie/core/Core'), ref(7, 1), utf('java/lang/Object'), ref(7, 3),
-    utf('zombie/core/GameVersion'), ref(7, 5), utf('<init>'), utf('(II)V'), ref(12, 7, 8), ref(10, 6, 9),
-    utf('<clinit>'), utf('()V'), utf('Code'),
-    u2(33), u2(2), u2(4), u2(0), u2(0), u2(1),
-    u2(8), u2(11), u2(12), u2(1), u2(13), u2(0), u2(12 + code.length),
-    u2(4), u2(0), u2(0), u2(code.length), code, u2(0), u2(0), u2(0)
-  ])
-  const zip = new ZipFile()
-  zip.addBuffer(bytes, 'zombie/core/Core.class')
-  zip.end()
-  await pipeline(zip.outputStream, createWriteStream(jar))
-}
-
 const manifest = async (dir: string, file: string) => {
   const lines = ['\uFEFF"RelativePath","Length","SHA256"']
   for (const entry of await fs.readdir(dir, { recursive: true, withFileTypes: true })) {
@@ -75,7 +52,7 @@ const manifest = async (dir: string, file: string) => {
 
 const arrange = async () => {
   await write(exe, 'plain text, cannot run')
-  await writeIdentity()
+  await fs.writeFile(jar, await fixtureIdentity())
   const config = {
     ManagerRoot: root, FreezeRoot: freeze, GamePath: game, CachePath: cache, StorageMode: 'FullCopy',
     ManifestPath: path.join(freeze, 'manifests'), ReportPath: path.join(freeze, 'reports'), BackupPath: path.join(freeze, 'backups'),
@@ -135,6 +112,12 @@ const run = async () => {
   assert(!interrupted.canLaunch)
   assert.match(interrupted.findings[0].title, /安装状态/)
   await fs.unlink(pending)
+  const unsettled = path.join(freeze, 'metadata', 'dedup-pending.json')
+  await write(unsettled, '{}')
+  const paused = await guard.inspect()
+  assert(!paused.canLaunch)
+  assert.match(paused.findings[0].title, /去重/)
+  await fs.unlink(unsettled)
   const latest = await guard.inspect()
   assert.equal(latest.context?.path, other)
   assert.equal(latest.contexts.length, 3)

@@ -10,6 +10,11 @@ import { analyzeQuickMigration, materializeQuickMigration } from './quick-migrat
 import { frozenLaunchArguments } from './launch-arguments'
 import { assertPathWithin, atomicWriteFileIfChanged, atomicWriteJsonIfChanged, isPathWithin } from './safe-write'
 import { detectSteamInstallation } from './steam-service'
+import { assertGameIdle } from './launch-guard-process'
+import { assertServerSettled } from './server-management'
+import { assertDedupSettled, deduplicateNewCopy } from './dedup-service'
+import { batches, directory, fileInfo, location, readReceipt } from './dedup-files'
+import { assertPackagesSettled, readRegularFile } from './incremental-files'
 import { activateVersion, getSnapshot, listVersions } from './vault-service'
 
 type ProcessResult = { code: number; output: string }
@@ -133,24 +138,68 @@ const buildTargetPath = (managerRoot: string, version: string, buildId: string, 
 }
 
 const readFrozenConfig = async (freezeRoot: string): Promise<FreezeConfig> => {
-  const raw = await fs.readFile(path.join(freezeRoot, 'metadata', 'freeze.json'), 'utf8')
+  const raw = (await readRegularFile(path.join(freezeRoot, 'metadata', 'freeze.json'))).toString('utf8')
   return JSON.parse(raw.replace(/^\uFEFF/, '')) as FreezeConfig
 }
 
 const resolveFrozenSource = async (sourceId?: string): Promise<{ root: string; config: FreezeConfig } | null> => {
   if (!sourceId) return null
   const version = (await listVersions()).find((candidate) => candidate.id === sourceId)
-  if (!version) return null
-  return { root: version.freezeRoot, config: await readFrozenConfig(version.freezeRoot) }
+  if (!version?.isHealthy || version.shareInstallStatus === 'Quarantined') return null
+  const root = version.freezeRoot
+  const config = await readFrozenConfig(root)
+  if (config.ShareInstallStatus === 'Quarantined') return null
+  await assertDedupSettled(root)
+  await assertPackagesSettled(root)
+  if (config.StorageMode !== 'ThinReference') {
+    // Match the launcher's registered locations, including after an external copy was moved.
+    config.FreezeRoot = root
+    config.GamePath = path.join(root, 'game')
+    config.CachePath = path.join(root, 'cache')
+    config.ManifestPath = path.join(root, 'manifests')
+    await Promise.all([directory(root), directory(config.GamePath), directory(config.CachePath), directory(config.ManifestPath, true)])
+    await assertServerSettled(config)
+  }
+  return { root, config }
 }
 
-const migrationSteps = (request: MigrationRequest): string[] => request.mode === 'SafeCopy'
-  ? ['验证来源、目标空间与版本元数据', '完整复制游戏、独立缓存与本地 MOD', '登记新版本并写入隔离配置']
-  : ['分析存档、服务器配置、MOD 依赖和文件体积', '引用不可变游戏核心与启用 MOD，仅复制存档和配置', '写入基础版本依赖并执行身份复核']
+const migrationSteps = (request: MigrationRequest): string[] => request.mode === 'Deduplicate'
+  ? ['按完整复制检查峰值空间', '复制游戏并隔离缓存、存档和 MOD', '按基线校验游戏资源，接入本库只读对象仓后再切换']
+  : request.mode === 'SafeCopy'
+    ? ['验证来源、目标空间与版本元数据', '完整复制游戏、独立缓存与本地 MOD', '登记新版本并写入隔离配置']
+    : ['分析存档、服务器配置、MOD 依赖和文件体积', '引用不可变游戏核心与启用 MOD，仅复制存档和配置', '写入基础版本依赖并执行身份复核']
+
+async function validateLibrary(root: string, ...sources: Array<string | undefined | null>) {
+  await directory(root)
+  for (const name of ['frozen', '.staging', 'incomplete', 'save-backups']) {
+    await directory(path.join(root, name), true)
+  }
+  for (const dir of sources) {
+    if (!dir) continue
+    const actual = existsSync(dir) ? await fs.realpath(dir) : dir
+    const relative = path.relative(actual, root)
+    if (!relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))) {
+      throw new Error('版本库不能位于游戏、缓存或工坊来源目录内。')
+    }
+  }
+}
 
 export const previewMigration = async (request: MigrationRequest): Promise<MigrationPreview> => {
+  try {
+    return await inspectMigration(request)
+  } catch (error) {
+    return {
+      canRun: false, mode: request.mode, sourceLabel: '迁移受阻', sourcePath: null, targetPath: null,
+      warnings: [error instanceof Error ? error.message : String(error)], steps: migrationSteps(request)
+    }
+  }
+}
+
+const inspectMigration = async (request: MigrationRequest): Promise<MigrationPreview> => {
+  if (!['SafeCopy', 'FastLink', 'Deduplicate'].includes(request.mode)) throw new Error('无法识别的迁移模式。')
   const snapshot = await getSnapshot()
   const warnings: string[] = []
+  if (request.mode === 'Deduplicate') warnings.push('先完整复制，再共享相同的只读游戏资源。请保留完整副本所需空间，勿直接修改共享文件。')
   if (!request.label?.trim()) warnings.push('请为新版本填写一个便于识别的名称；版本号只作为技术信息显示。')
   if (!snapshot.managerRoot) {
     return { canRun: false, sourceLabel: '未选择来源', sourcePath: null, targetPath: null, mode: request.mode, warnings: ['请先选择版本管理目录。'], steps: migrationSteps(request) }
@@ -161,6 +210,7 @@ export const previewMigration = async (request: MigrationRequest): Promise<Migra
     if (!steam.detected || !steam.gamePath) {
       return { canRun: false, sourceLabel: 'Steam 原版', sourcePath: steam.gamePath, targetPath: null, mode: request.mode, warnings: [steam.issue ?? '未检测到 Steam 原版。'], steps: migrationSteps(request) }
     }
+    await validateLibrary(snapshot.managerRoot, steam.gamePath, steam.cachePath, steam.workshopPath)
     if (request.mode === 'FastLink') warnings.push('Steam 原版会自动更新，不能作为薄版本的稳定基础；请先创建完整冻结版。')
     if (request.protectSaves) warnings.push('存档保护已开启：Saves、配置和运行时缓存始终使用独立复制。')
     const targetPath = buildTargetPath(snapshot.managerRoot, steam.version, steam.buildId, request.label)
@@ -176,7 +226,7 @@ export const previewMigration = async (request: MigrationRequest): Promise<Migra
       }
     }
     return {
-      canRun: request.mode === 'SafeCopy' && Boolean(request.label?.trim()) && !existsSync(targetPath) && isAsciiPath(targetPath) && space?.sufficient === true,
+      canRun: request.mode !== 'FastLink' && Boolean(request.label?.trim()) && !existsSync(targetPath) && isAsciiPath(targetPath) && space?.sufficient === true,
       sourceLabel: `Steam 原版 ${steam.version}`,
       sourcePath: steam.gamePath,
       targetPath,
@@ -189,8 +239,9 @@ export const previewMigration = async (request: MigrationRequest): Promise<Migra
 
   const source = await resolveFrozenSource(request.sourceId)
   if (!source) {
-    return { canRun: false, sourceLabel: '冻结版本', sourcePath: null, targetPath: null, mode: request.mode, warnings: ['所选冻结版本不存在或元数据不可读。'], steps: migrationSteps(request) }
+    return { canRun: false, sourceLabel: '冻结版本', sourcePath: null, targetPath: null, mode: request.mode, warnings: ['所选冻结版本缺失、已隔离或不可用。请先检查版本健康状态。'], steps: migrationSteps(request) }
   }
+  await validateLibrary(snapshot.managerRoot, source.root)
   if (source.config.StorageMode === 'ThinReference') {
     warnings.push('当前来源本身是薄版本。为避免形成依赖链，请选择它所依赖的完整冻结版。')
   }
@@ -257,9 +308,11 @@ const robocopy = async (source: string, destination: string, extraArgs: string[]
 const backupMutableData = async (managerRoot: string, sourceCache: string, sourceLabel: string): Promise<string | null> => {
   if (!existsSync(sourceCache)) return null
   const backupRoot = path.join(managerRoot, 'save-backups', `${timeStamp()}_${safeName(sourceLabel)}`)
-  await fs.mkdir(backupRoot, { recursive: true })
+  await fs.mkdir(path.dirname(backupRoot), { recursive: true })
+  await directory(path.dirname(backupRoot))
+  await fs.mkdir(backupRoot)
   const saves = path.join(sourceCache, 'Saves')
-  if (existsSync(saves)) await robocopy(saves, path.join(backupRoot, 'Saves'))
+  if (await directory(saves, true)) await robocopy(saves, path.join(backupRoot, 'Saves'))
   const rootFiles = await fs.readdir(sourceCache, { withFileTypes: true })
   for (const entry of rootFiles) {
     if (!entry.isFile() || !PROTECTED_ROOT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue
@@ -355,24 +408,43 @@ const writeRegisteredConfig = async (
   return config
 }
 
+// Robocopy preserves attributes. Only undo the pool's read-only flag on
+// distinct files in staging. A source file that was read-only stays that way.
+async function restoreCopiedModes(sourceRoot: string, destination: string) {
+  const loc = location(path.dirname(path.dirname(sourceRoot)), sourceRoot)
+  const rows = readReceipt(loc, await readRegularFile(loc.refs), await readRegularFile(loc.baseline))
+  await batches(rows, async row => {
+    const file = path.join(destination, row.file)
+    await directory(path.dirname(file))
+    const info = await fileInfo(file)
+    if (info.links !== 1 || info.id === row.object || info.bytes !== row.bytes) {
+      throw new Error('复制后的文件并非独立副本或大小有变化。' + row.file)
+    }
+    if (info.mode !== row.mode) await fs.chmod(file, row.mode)
+  })
+}
+
 const migrateFromFrozen = async (request: MigrationRequest, workingRoot: string, targetRoot: string, managerRoot: string): Promise<string> => {
   const source = await resolveFrozenSource(request.sourceId)
   if (!source) throw new Error('所选冻结版本不存在。')
+  if (source.config.StorageMode === 'ThinReference') throw new Error('薄版本不能作为迁移来源。')
+  await validateLibrary(managerRoot, source.root)
   const sourceCachePath = source.config.CachePath || path.join(source.root, 'cache')
   const saveBackup = request.protectSaves
     ? await backupMutableData(managerRoot, sourceCachePath, `frozen_${source.config.Version ?? request.sourceId ?? 'unknown'}`)
     : null
   await fs.mkdir(workingRoot, { recursive: true })
-  if (request.mode === 'SafeCopy') {
+  if (request.mode !== 'FastLink') {
     await robocopy(source.config.GamePath || path.join(source.root, 'game'), path.join(workingRoot, 'game'))
+    if (source.config.StorageMode === 'Deduplicated') await restoreCopiedModes(source.root, path.join(workingRoot, 'game'))
     await robocopy(sourceCachePath, path.join(workingRoot, 'cache'))
     if (existsSync(path.join(source.root, 'manifests'))) await robocopy(path.join(source.root, 'manifests'), path.join(workingRoot, 'manifests'))
-    if (existsSync(path.join(source.root, 'metadata'))) await robocopy(path.join(source.root, 'metadata'), path.join(workingRoot, 'metadata'))
+    if (existsSync(path.join(source.root, 'metadata'))) await robocopy(path.join(source.root, 'metadata'), path.join(workingRoot, 'metadata'), ['/XF', 'dedup.json', 'dedup-pending.json'])
     await writeRegisteredConfig(managerRoot, workingRoot, targetRoot, source.config, request.mode, request.label!)
-    return `安全完整复制完成；游戏、MOD、配置与存档均为独立文件。${saveBackup ? `\n迁移前存档快照：${saveBackup}` : ''}`
+    const description = request.mode === 'Deduplicate' ? '已复制游戏并隔离 MOD、配置和存档。' : '安全完整复制完成；游戏、MOD、配置与存档均为独立文件。'
+    return `${description}${saveBackup ? `\n迁移前存档快照：${saveBackup}` : ''}`
   }
 
-  if (source.config.StorageMode === 'ThinReference') throw new Error('薄版本不能继续作为基础版本，请选择完整冻结版')
   const plan = await analyzeQuickMigration(source.root, source.config)
   const baseIdentity = await readGameIdentity(plan.sourceGamePath, source.config.BuildID ?? 'unknown', plan.sourceCachePath)
   if (source.config.Revision && baseIdentity.revision !== source.config.Revision) throw new Error(`基础版本 revision 已变化：预期 ${source.config.Revision}，实际 ${baseIdentity.revision ?? 'unknown'}`)
@@ -411,8 +483,9 @@ const migrateFromFrozen = async (request: MigrationRequest, workingRoot: string,
 }
 
 const migrateFromSteam = async (request: MigrationRequest, steam: SteamInstallation, workingRoot: string, targetRoot: string, managerRoot: string): Promise<string> => {
-  if (request.mode !== 'SafeCopy') throw new Error('Steam 原版不能作为薄版本基础，请先创建完整冻结版。')
+  if (request.mode === 'FastLink') throw new Error('Steam 原版不能作为薄版本基础，请先创建完整冻结版。')
   if (!steam.gamePath || !steam.cachePath || !steam.manifestPath) throw new Error('Steam 来源信息不完整。')
+  await validateLibrary(managerRoot, steam.gamePath, steam.cachePath, steam.workshopPath)
   const gameWorking = path.join(workingRoot, 'game')
   const cacheWorking = path.join(workingRoot, 'cache')
   const manifestsWorking = path.join(workingRoot, 'manifests')
@@ -485,7 +558,8 @@ const migrateFromSteam = async (request: MigrationRequest, steam: SteamInstallat
 const stagingRootFor = (managerRoot: string, targetRoot: string): string => path.join(managerRoot, '.staging', `${path.basename(targetRoot)}.pzvault-stage`)
 
 const archiveIncomplete = async (managerRoot: string, workingRoot: string): Promise<string | null> => {
-  if (!existsSync(workingRoot)) return null
+  if (!await directory(workingRoot, true)) return null
+  await directory(path.join(managerRoot, 'incomplete'), true)
   const incompleteRoot = path.join(managerRoot, 'incomplete')
   await fs.mkdir(incompleteRoot, { recursive: true })
   let destination = path.join(incompleteRoot, `${path.basename(workingRoot, '.pzvault-stage')}_${timeStamp()}`)
@@ -521,7 +595,7 @@ const pauseBeforeAtomicCommitForTest = async (): Promise<void> => {
 export const executeMigration = async (request: MigrationRequest): Promise<ActionResult> => {
   const started = Date.now()
   const preview = await previewMigration(request)
-  const action: LauncherAction = request.mode === 'SafeCopy' ? 'MigrateSafe' : 'MigrateFast'
+  const action: LauncherAction = request.mode === 'Deduplicate' ? 'MigrateDedup' : request.mode === 'SafeCopy' ? 'MigrateSafe' : 'MigrateFast'
   if (!preview.canRun || !preview.targetPath) {
     return { ok: false, action, message: '迁移条件未满足。', output: preview.warnings.join('\n'), finishedAt: new Date().toISOString() }
   }
@@ -531,23 +605,51 @@ export const executeMigration = async (request: MigrationRequest): Promise<Actio
   try {
     const snapshot = await getSnapshot()
     if (!snapshot.managerRoot) throw new Error('请先选择版本管理目录。')
+    await assertGameIdle()
     managerRoot = snapshot.managerRoot
     const frozenLibraryRoot = path.join(managerRoot, 'frozen')
     if (!isPathWithin(frozenLibraryRoot, preview.targetPath)) throw new Error('版本管理目录在预览后发生变化，请重新预览迁移。')
     await assertPathWithin(managerRoot, frozenLibraryRoot, '版本库真实路径归属异常，拒绝迁移')
     if (existsSync(preview.targetPath)) throw new Error(`目标目录已经存在：${preview.targetPath}`)
-    workingRoot = stagingRootFor(managerRoot, preview.targetPath)
-    const recovered = await archiveIncomplete(managerRoot, workingRoot)
+    await validateLibrary(managerRoot)
+    const stage = stagingRootFor(managerRoot, preview.targetPath)
+    if (await directory(stage, true)) {
+      const marker = await readRegularFile(path.join(stage, '.pzvault-migration.json'))
+      const tx = JSON.parse(marker.toString('utf8').replace(/^\uFEFF/, ''))
+      if (tx.schemaVersion !== 1 || !['copying', 'ready'].includes(tx.phase) || tx.targetRoot !== preview.targetPath) {
+        throw new Error('暂存目录不属于当前迁移任务，已保留原目录。')
+      }
+    }
+    const recovered = await archiveIncomplete(managerRoot, stage)
+    await fs.mkdir(path.dirname(stage), { recursive: true })
+    await directory(path.dirname(stage))
+    await fs.mkdir(stage)
+    workingRoot = stage
     await writeTransaction(workingRoot, preview.targetPath, 'copying')
-    const output = request.sourceType === 'Steam'
+    let output = request.sourceType === 'Steam'
       ? await migrateFromSteam(request, await detectSteamInstallation(), workingRoot, preview.targetPath, managerRoot)
       : await migrateFromFrozen(request, workingRoot, preview.targetPath, managerRoot)
     await writeTransaction(workingRoot, preview.targetPath, 'ready')
     await pauseBeforeAtomicCommitForTest()
+    await validateLibrary(managerRoot)
+    await directory(workingRoot)
     await fs.rm(path.join(workingRoot, '.pzvault-migration.json'), { force: true })
     await fs.mkdir(path.dirname(preview.targetPath), { recursive: true })
+    await assertGameIdle()
     await fs.rename(workingRoot, preview.targetPath)
     committed = true
+    if (request.mode === 'Deduplicate') {
+      try {
+        await deduplicateNewCopy(managerRoot, preview.targetPath, assertGameIdle)
+        output += '\n已将校验通过的游戏资源接入本库去重仓库。'
+      } catch (error) {
+        return {
+          ok: false, action, message: '复制成功，去重未完成。未自动切换版本。',
+          output: String(error) + '\n副本已保留在 ' + preview.targetPath + '，请在去重仓库检查该版本并恢复或重试。',
+          finishedAt: new Date().toISOString()
+        }
+      }
+    }
     await activateVersion(preview.targetPath)
     return {
       ok: true,

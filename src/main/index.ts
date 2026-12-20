@@ -1,7 +1,10 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell } from 'electron'
+import { createServerManager } from './server-management'
+import { createShareV2 } from './share-v2-service'
+import { createDedupManager } from './dedup-service'
 import { createModDownloads } from './mod-download-service'
 import { createPackageManager } from './mod-package-service'
 import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, isVaultTaskActive, preservation } from './preservation-service'
@@ -74,6 +77,57 @@ if (!hasSingleInstanceLock) {
 app.whenReady().then(() => {
   app.setAppUserModelId('com.pzvault.launcher')
   const base = app.getPath('userData')
+  const servers = createServerManager({ target: fullTarget, check: checkGameStopped })
+  const filters = [{ name: 'PZ Vault 配置共享包 v2', extensions: ['pzshare'] }]
+  const requireProtection = () => {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('系统密钥保护不可用，无法使用本机签名身份。')
+  }
+  const shareV2 = createShareV2({
+    base, servers, target: fullTarget, check: checkGameStopped,
+    protect: value => { requireProtection(); return safeStorage.encryptString(value) },
+    unprotect: data => { requireProtection(); return safeStorage.decryptString(data) },
+    pickOpen: async () => {
+      const result = await dialog.showOpenDialog({ properties: ['openFile'], filters })
+      return result.canceled ? null : result.filePaths[0] ?? null
+    },
+    pickSave: async () => {
+      const result = await dialog.showSaveDialog({ defaultPath: 'PZ-config-v2.pzshare', filters })
+      if (result.canceled || !result.filePath) return null
+      if (!/\.pzshare$/i.test(result.filePath)) throw new Error('请保存为 .pzshare 文件。')
+      return result.filePath
+    }
+  })
+  const dedup = createDedupManager({
+    managerRoot: async () => {
+      const { managerRoot } = await getSnapshot()
+      if (!managerRoot) throw new Error('请先选择版本管理目录。')
+      return managerRoot
+    },
+    check: checkGameStopped
+  })
+  async function managedRoot(target: string) {
+    const registered = (await listVersions()).find(v => v.freezeRoot === target && v.origin === 'Managed')
+    if (!registered || registered.storageMode === 'ThinReference') throw new Error('请选择本库的完整或去重冻结版。')
+    return registered.freezeRoot
+  }
+  ipcMain.handle('dedup:inspect', (_, target) => exclusiveTask(async () => dedup.inspect(await managedRoot(target))))
+  ipcMain.handle('dedup:apply', (_, target, token) => exclusiveTask(async () => dedup.apply(await managedRoot(target), token)))
+  ipcMain.handle('dedup:recover', (_, target, token) => exclusiveTask(async () => dedup.recover(await managedRoot(target), token)))
+  ipcMain.handle('dedup:audit', () => exclusiveTask(() => dedup.audit()))
+  ipcMain.handle('dedup:collect', (_, token) => exclusiveTask(() => dedup.collect(token)))
+  ipcMain.handle('servers:list', (_, target) => exclusiveTask(() => servers.list(target)))
+  ipcMain.handle('servers:read', (_, target, name) => exclusiveTask(() => servers.read(target, name)))
+  ipcMain.handle('servers:preview', (_, target, draft) => exclusiveTask(() => servers.preview(target, draft)))
+  ipcMain.handle('servers:preflight', (_, target, draft) => exclusiveTask(() => servers.preflight(target, draft)))
+  ipcMain.handle('servers:apply', (_, target, token) => exclusiveTask(() => servers.apply(target, token)))
+  ipcMain.handle('servers:undo', (_, target, id) => exclusiveTask(() => servers.undo(target, id)))
+  ipcMain.handle('shareV2:prepare', (_, target, selection) => exclusiveTask(() => shareV2.prepare(target, selection)))
+  ipcMain.handle('shareV2:create', (_, target, token) => exclusiveTask(() => shareV2.create(target, token)))
+  ipcMain.handle('shareV2:inspect', (_, target, selection, previous) => exclusiveTask(() => shareV2.inspect(target, selection, previous)))
+  ipcMain.handle('shareV2:trust', (_, target, token, fingerprint) => exclusiveTask(() => shareV2.trust(target, token, fingerprint)))
+  ipcMain.handle('shareV2:forget', (_, fingerprint) => exclusiveTask(() => shareV2.forget(fingerprint)))
+  ipcMain.handle('shareV2:apply', (_, target, token, action) => exclusiveTask(() => shareV2.apply(target, token, action)))
+  ipcMain.handle('shareV2:undo', (_, target, id) => exclusiveTask(() => shareV2.undo(target, id)))
   const { api: downloads, packageFor } = createModDownloads({
     root: base, steam: detectSteamInstallation, readNxm: () => clipboard.readText(), openExternal: url => shell.openExternal(url),
     pickZip: async () => {

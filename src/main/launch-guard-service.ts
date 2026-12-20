@@ -7,6 +7,8 @@ import { app } from 'electron'
 import type { LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
 import type { CompatibilityContext, CompatibilityReport, LauncherSnapshot, ModLoadoutPlan, SteamInstallation } from '../shared/types'
 import { analyzeLaunchCompatibility } from './compatibility-service'
+import { assertServerSettled } from './server-management'
+import { assertDedupSettled } from './dedup-service'
 import { assertPackagesSettled } from './incremental-files'
 import { analyzeIntegrity } from './integrity-service'
 import { frozenLaunchArguments } from './launch-arguments'
@@ -97,6 +99,12 @@ const inspect = async (runtime: Runtime, contextPath?: string) => {
   if (await isGameRunning(runtime.processes)) return block('游戏已在运行', '检测到已有游戏进程或尚未结束的会话。', '退出游戏并等到保存完成，再重新检查。')
   if (source === 'Frozen' && (!snapshot.isHealthy || !config)) return block('冻结版不可用', snapshot.issue ?? '缺少有效的冻结版配置。', '请检查路径、隔离状态和基础版引用。')
   if (config) {
+    try {
+      await assertDedupSettled(config.FreezeRoot)
+      if (config.StorageMode === 'ThinReference' && config.BaseFreezeRoot) await assertDedupSettled(config.BaseFreezeRoot)
+    } catch (error) { return block('去重状态无法确认', String(error), '请在维护工具的去重仓库检查并恢复对应版本。') }
+    try { await assertServerSettled(config) }
+    catch (error) { return block('服务器配置状态无法确认', String(error), '请在服务器管理中核对并恢复上次变更。') }
     try { await assertPackagesSettled(config.FreezeRoot) }
     catch (error) { return block('MOD 安装状态无法确认', String(error), '先核对上次安装的文件和基线，再重新检查。') }
   }
@@ -162,7 +170,13 @@ const verifyReady = async (runtime: Runtime, target: Target, context: Compatibil
       target.contextDigest !== await contextDigest(target.launch.cachePath, context)) {
     throw new Error('操作前启动目标或清单发生变化，请重新检查。')
   }
-  if (snapshot.activeSource === 'Frozen' && snapshot.config) await assertPackagesSettled(snapshot.config.FreezeRoot)
+  if (snapshot.activeSource === 'Frozen' && snapshot.config) {
+    const { FreezeRoot, StorageMode, BaseFreezeRoot } = snapshot.config
+    await assertDedupSettled(FreezeRoot)
+    if (StorageMode === 'ThinReference' && BaseFreezeRoot) await assertDedupSettled(BaseFreezeRoot)
+    await assertServerSettled(snapshot.config)
+    await assertPackagesSettled(FreezeRoot)
+  }
   await assertGameIdle(runtime.processes)
 }
 

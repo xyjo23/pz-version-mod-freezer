@@ -11,7 +11,7 @@ const date = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12
 const backupKind = { migration: '迁移快照', manual: '手动备份', safety: '恢复前备份', legacy: '旧版压缩包' }
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
-function useOperation() {
+export function useOperation() {
   const [busy, setBusy] = useState('')
   const [result, setResult] = useState<{ error: boolean; message: string } | null>(null)
   const running = useRef(false)

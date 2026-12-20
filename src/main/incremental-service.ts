@@ -36,7 +36,7 @@ export const resolveTarget = async ({ managerRoot, config }: IncrementalTarget):
   if (!same(config.ManagerRoot, managerRoot) || !same(path.dirname(root), path.join(managerRoot, 'frozen')) ||
       !same(config.CachePath, path.join(root, 'cache')) || !same(config.GamePath, path.join(root, 'game')) ||
       !same(config.ManifestPath ?? '', path.join(root, 'manifests')) ||
-      (config.StorageMode && config.StorageMode !== 'FullCopy') || config.ShareInstallStatus === 'Quarantined' ||
+      (config.StorageMode && config.StorageMode !== 'FullCopy' && config.StorageMode !== 'Deduplicated') || config.ShareInstallStatus === 'Quarantined' ||
       gameVersionKey(version) < 0) throw new Error('增量迁移仅支持当前版本库内身份明确且正常的完整冻结版。')
   const mods = path.join(root, 'cache', 'mods')
   const baseline = path.join(root, 'manifests', 'mods.sha256.csv')

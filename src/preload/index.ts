@@ -3,6 +3,30 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { VaultApi } from '../shared/types'
 
 const api: VaultApi = {
+  servers: {
+    list: (...args) => ipcRenderer.invoke('servers:list', ...args),
+    read: (...args) => ipcRenderer.invoke('servers:read', ...args),
+    preview: (...args) => ipcRenderer.invoke('servers:preview', ...args),
+    preflight: (...args) => ipcRenderer.invoke('servers:preflight', ...args),
+    apply: (...args) => ipcRenderer.invoke('servers:apply', ...args),
+    undo: (...args) => ipcRenderer.invoke('servers:undo', ...args)
+  },
+  shareV2: {
+    prepare: (...args) => ipcRenderer.invoke('shareV2:prepare', ...args),
+    create: (...args) => ipcRenderer.invoke('shareV2:create', ...args),
+    inspect: (...args) => ipcRenderer.invoke('shareV2:inspect', ...args),
+    trust: (...args) => ipcRenderer.invoke('shareV2:trust', ...args),
+    forget: (...args) => ipcRenderer.invoke('shareV2:forget', ...args),
+    apply: (...args) => ipcRenderer.invoke('shareV2:apply', ...args),
+    undo: (...args) => ipcRenderer.invoke('shareV2:undo', ...args)
+  },
+  dedup: {
+    inspect: (...args) => ipcRenderer.invoke('dedup:inspect', ...args),
+    apply: (...args) => ipcRenderer.invoke('dedup:apply', ...args),
+    recover: (...args) => ipcRenderer.invoke('dedup:recover', ...args),
+    audit: (...args) => ipcRenderer.invoke('dedup:audit', ...args),
+    collect: (...args) => ipcRenderer.invoke('dedup:collect', ...args)
+  },
   preservation: {
     getSaves: (...args) => ipcRenderer.invoke('preservation:getSaves', ...args),
     backupSave: (...args) => ipcRenderer.invoke('preservation:backupSave', ...args),

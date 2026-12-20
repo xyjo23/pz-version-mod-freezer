@@ -120,7 +120,7 @@ export function DownloadWorkspace(props: Props) {
 
 function DownloadPanel({ missingMod, target, label, versions, changed, onMods, onIncrement }: Props) {
   const canInstall = !!target && target !== 'Steam' && versions.some(version => version.isActive && version.origin === 'Managed' &&
-    version.isHealthy && version.storageMode === 'FullCopy' && rootKey(version.freezeRoot) === rootKey(target))
+    version.isHealthy && (version.storageMode === 'FullCopy' || version.storageMode === 'Deduplicated') && rootKey(version.freezeRoot) === rootKey(target))
   const [source, setSource] = useState<DownloadSource>('GitHub')
   const [access, setAccess] = useState<NexusAccess>('unconfigured')
   const accountRevision = useRef(0)

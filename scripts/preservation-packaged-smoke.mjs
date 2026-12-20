@@ -260,6 +260,10 @@ const run = async () => {
   assert.ok(!fs.existsSync(installed))
   assert.equal(fs.readFileSync(path.join(target, 'manifests', 'mods.sha256.csv'), 'utf8'), csv)
   assert.equal(fs.readFileSync(player, 'utf8'), 'original')
+  if (process.argv.includes('--library')) {
+    const { exerciseLibrary } = await import('./library-packaged-smoke.mjs')
+    await exerciseLibrary({ js, click, until, capture, root, target, player, write })
+  }
   await packageSmoke()
   if (process.argv.includes('--public')) await publicSources()
   if (process.argv.includes('--workshop')) await workshopPreview()

@@ -6,6 +6,7 @@ import type { PreservationApi } from '../shared/preservation'
 import type { SaveContext } from '../shared/save-center'
 import type { IncrementalSource, IncrementalTarget, IncrementalReceipt } from '../shared/incremental'
 import { applyIncremental, previewIncremental, rollbackIncremental } from './incremental-service'
+import { assertDedupSettled } from './dedup-service'
 import { assertGameIdle } from './launch-guard-process'
 import { discoverLocalMods } from './mod-resolver'
 import { resolveWorkshopSource } from './mod-download-workshop'
@@ -66,13 +67,14 @@ async function resolveTarget(expected: string) {
     managerRoot, cachePath: config.CachePath, version: config.Version ?? 'unknown', buildId: config.BuildID ?? 'unknown',
     source: 'Frozen', managed
   }
-  const increment: IncrementalTarget | null = managed && current.storageMode === 'FullCopy' ? { managerRoot, config } : null
+  const increment: IncrementalTarget | null = managed && (current.storageMode === 'FullCopy' || current.storageMode === 'Deduplicated') ? { managerRoot, config } : null
   return { saves, increment }
 }
 
 export async function fullTarget(expected: string) {
   const { increment } = await resolveTarget(expected)
   if (!increment) throw new Error('请先切换到本库受管的完整冻结版。')
+  await assertDedupSettled(increment.config.FreezeRoot)
   return increment
 }
 
@@ -85,7 +87,7 @@ async function resolveSource(sourceId: string): Promise<IncrementalSource> {
     await requireDirectory(steam.workshopPath)
     return { kind: 'Workshop', modsPath: steam.workshopPath }
   }
-  const version = (await listVersions()).find(v => v.id === sourceId && !v.isActive && v.isHealthy && v.storageMode === 'FullCopy')
+  const version = (await listVersions()).find(v => v.id === sourceId && !v.isActive && v.isHealthy && (v.storageMode === 'FullCopy' || v.storageMode === 'Deduplicated'))
   if (!version?.cachePath) throw new Error('请选择另一个健康的完整冻结版作为来源。')
   const modsPath = path.join(version.freezeRoot, 'cache', 'mods')
   await requireDirectory(modsPath)

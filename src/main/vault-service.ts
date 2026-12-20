@@ -9,6 +9,7 @@ import { app, dialog, shell } from 'electron'
 import type { ActionResult, FreezeConfig, FreezeVersionSummary, LauncherAction, LauncherSnapshot, ModSummary, VersionImportResult } from '../shared/types'
 import type { GameSessionContext } from '../shared/game-session'
 import { recordLaunchFailure } from './game-session'
+import { assertDedupSettled } from './dedup-service'
 import { readGameIdentity } from './game-identity'
 import { discoverLocalMods, discoverWorkshopMods, toModSummaries } from './mod-resolver'
 import { frozenLaunchArguments } from './launch-arguments'
@@ -228,6 +229,12 @@ const persistManagedVersionConfig = async (
     throw new Error(`版本登记归属不一致，拒绝改写版本库：${normalizedFreezeRoot} 不属于 ${normalizedManagerRoot}`)
   }
   await assertPathWithin(frozenRoot, normalizedFreezeRoot, '版本真实路径归属不一致，拒绝改写版本库')
+  // Recovery binds both the version metadata and the library's active pointer.
+  await assertDedupSettled(normalizedFreezeRoot)
+  const previous = await legacyActiveRoot(normalizedManagerRoot)
+  if (previous && isPathWithin(frozenRoot, previous) && rootKey(previous) !== rootKey(normalizedFreezeRoot)) {
+    await assertDedupSettled(previous)
+  }
   const nextConfig: FreezeConfig = {
     ...config,
     ManagerRoot: normalizedManagerRoot,

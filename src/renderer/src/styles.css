@@ -498,7 +498,7 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .steam-mark { z-index: 1; width: 92px; height: 92px; display: grid; place-items: center; border: 1px solid rgba(103,190,234,.28); border-radius: 50%; background: radial-gradient(circle, rgba(75,164,209,.18), rgba(75,164,209,.02)); font-size: 27px; font-weight: 900; }
 .steam-source-visual small { z-index: 1; color: #a9b8b0; font-size: 12px; }
 
-.maintenance-mode-tabs { display: grid; grid-template-columns: 1fr 1.25fr .85fr 1fr 1fr; grid-auto-columns: minmax(0,1fr); gap: 7px; margin-bottom: 12px; padding: 6px; border: 1px solid var(--border); border-radius: 13px; background: rgba(13,20,17,.8); }
+.maintenance-mode-tabs { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); grid-auto-columns: minmax(0,1fr); gap: 7px; margin-bottom: 12px; padding: 6px; border: 1px solid var(--border); border-radius: 13px; background: rgba(13,20,17,.8); }
 .maintenance-mode-tabs button { min-width: 0; }
 .maintenance-mode-tabs button { min-height: 46px; display: flex; align-items: center; justify-content: center; gap: 9px; border: 0; border-radius: 9px; color: #a8b4ae; background: transparent; font-size: 13px; font-weight: 650; transition: .18s; }
 .maintenance-mode-tabs button:hover { color: #e6eee9; background: rgba(255,255,255,.025); }
@@ -519,6 +519,11 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .step-body h3 { margin: 4px 0 6px; font-size: 17px; }
 .step-body > p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
 .choice-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
+.choice-grid.mode-choices { grid-template-columns: repeat(3,minmax(0,1fr)); }
+@media (max-width: 1220px) {
+  .choice-grid.mode-choices > button { padding: 12px; grid-template-columns: minmax(0,1fr) 16px; gap: 4px; }
+  .mode-choices .choice-icon { display: none; }
+}
 .choice-grid > button { position: relative; min-height: 86px; display: grid; grid-template-columns: 40px minmax(0,1fr) 18px; align-items: center; gap: 12px; padding: 14px; border: 1px solid var(--border); border-radius: 12px; color: #c7d1cc; background: rgba(255,255,255,.02); text-align: left; transition: .18s; }
 .choice-grid > button:hover:not(:disabled) { border-color: rgba(168,230,63,.22); background: rgba(168,230,63,.035); }
 .choice-grid > button.selected { border-color: rgba(168,230,63,.35); background: rgba(168,230,63,.07); box-shadow: inset 3px 0 0 var(--lime); }

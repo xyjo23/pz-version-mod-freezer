@@ -1,0 +1,50 @@
+.server-space fieldset {
+  padding: 0;
+  margin: 0;
+  border: none;
+  min-width: 0;
+}
+.server-space .la-card { padding: 18px 20px; }
+.server-space .la-head > svg { color: var(--view-accent); }
+.server-space .la-head h2 { font-size: 18px; }
+.server-space .la-head small { margin: 2px 0 0; }
+.server-actions { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+.server-actions > :is(input[type=text], select, h3) { flex: 1 1 190px; }
+.server-actions > :is(button, input, select) { min-height: 40px; font-size: 13px; }
+.server-actions > input[type=search] { flex: 1 1 140px; }
+.server-space .la-card .server-actions input,
+.server-space .la-card select { font-size: 13px; padding: 9px 11px; }
+.server-actions .la-filter { white-space: nowrap; gap: 7px; }
+.la-split + .server-actions { margin-top: 14px; }
+.server-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 222px), 1fr));
+  gap: 15px;
+  margin-top: 16px;
+}
+.server-columns label { color: #d2ded7; min-width: 0; display: flex; flex-direction: column; justify-content: end; gap: 7px; font-size: 13px; }
+.server-columns input, .server-columns select { height: 38px; }
+.server-columns textarea {
+  display: block;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  background: #0a100e;
+  resize: vertical;
+  font: 13px/1.5 Consolas, monospace;
+}
+.server-order { min-width: 0; }
+.server-order ol { max-height: 310px; overflow-y: auto; list-style: none; padding: 0; margin-bottom: 0; }
+.server-order li { display: flex; font-size: 13px; gap: 3px; align-items: center; border-top: 1px solid var(--border); padding: 7px 0; }
+.server-order li[draggable=true] { cursor: grab; }
+.server-order li[draggable=true]:active { cursor: grabbing; }
+.server-order li > svg { color: var(--muted); }
+.server-order li[data-drop=before] { box-shadow: inset 0 2px var(--view-accent); }
+.server-order li[data-drop=after] { box-shadow: inset 0 -2px var(--view-accent); }
+.server-order span { flex: 1; min-width: 0; }
+.server-order button { padding: 4px; color: var(--muted); border: 0; border-radius: 5px; background: transparent; }
+.server-order button:hover:enabled { color: var(--view-accent); background: rgba(var(--view-accent-rgb), .12); }
+.server-diff { max-height: 270px; overflow: auto; margin: 10px 0; }
+.server-diff > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; font-size: 13px; line-height: 1.5; padding: 9px 0; border-top: 1px solid var(--border); }
+.server-diff span { color: var(--muted); }

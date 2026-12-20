@@ -58,6 +58,21 @@ const main = async (): Promise<void> => {
 
   const baseVersion = (await listVersions()).find((version) => path.resolve(version.freezeRoot) === path.resolve(baseRoot))
   assert(baseVersion, 'Fixture base was not registered.')
+  const original = path.join(baseRoot, 'metadata', 'freeze.json')
+  await write(original, JSON.stringify({ ...baseConfig, ShareInstallStatus: 'Quarantined' }))
+  for (const mode of ['SafeCopy', 'FastLink', 'Deduplicate'] as const) {
+    const invalid: MigrationRequest = { sourceType: 'Frozen', sourceId: baseVersion.id, mode, label: 'Reject quarantine', protectSaves: false }
+    assert.equal((await previewMigration(invalid)).canRun, false)
+    assert.equal((await executeMigration(invalid)).ok, false)
+  }
+  await write(original, JSON.stringify(baseConfig, null, 2))
+  const pending = path.join(baseRoot, 'metadata', 'dedup-pending.json')
+  await write(pending, '{}')
+  const before = await fs.readFile(original)
+  await assert.rejects(activateVersion(baseVersion.id), /去重/)
+  assert.deepEqual(await fs.readFile(original), before)
+  await fs.unlink(pending)
+  console.log('Migration rejected all three quarantined modes and pending activation.')
   process.env.PZ_MIGRATION_TEST_AVAILABLE_BYTES = '1'
   const diskFullRequest: MigrationRequest = { sourceType: 'Frozen', sourceId: baseVersion.id, mode: 'SafeCopy', label: 'Round6 Disk Full', protectSaves: false }
   const diskFullPreview = await previewMigration(diskFullRequest)
@@ -68,6 +83,19 @@ const main = async (): Promise<void> => {
   assert(diskFullPreview.targetPath && !existsSync(diskFullPreview.targetPath))
 
   const lockedRequest: MigrationRequest = { sourceType: 'Frozen', sourceId: baseVersion.id, mode: 'SafeCopy', label: 'Round5 Locked Source', protectSaves: false }
+  const outside = path.join(testRoot, 'unrelated-library')
+  await write(path.join(outside, 'marker'), 'untouched')
+  for (const part of ['.staging', 'incomplete', 'save-backups']) {
+    const link = path.join(testRoot, part)
+    await fs.symlink(outside, link, 'junction')
+    try {
+      const result = await executeMigration(lockedRequest)
+      assert.equal(result.ok, false)
+      assert.match(result.output, /联接|重定向|链接/)
+      assert.deepEqual(await fs.readdir(outside), ['marker'])
+    } finally { await fs.unlink(link) }
+  }
+  console.log('Migration rejected redirected staging, archive and backup directories.')
   const lockedPreview = await previewMigration(lockedRequest)
   assert.equal(lockedPreview.canRun, true, lockedPreview.warnings.join(' | '))
   const exclusiveLock = await holdExclusiveFileLock(path.join(baseGame, 'media', 'base.txt'))
@@ -82,6 +110,9 @@ const main = async (): Promise<void> => {
   } finally {
     await exclusiveLock.release()
   }
+  const staleCache = path.join(testRoot, 'unrelated-cache')
+  await write(path.join(staleCache, 'unrelated.txt'), 'must not copy')
+  await write(original, JSON.stringify({ ...baseConfig, CachePath: staleCache, GamePath: staleCache }))
   const safeRequest: MigrationRequest = { sourceType: 'Frozen', sourceId: baseVersion.id, mode: 'SafeCopy', label: 'Round2 Full', protectSaves: true }
   const safePreview = await previewMigration(safeRequest)
   assert.equal(safePreview.canRun, true, safePreview.warnings.join(' | '))
@@ -109,6 +140,9 @@ const main = async (): Promise<void> => {
   const fullVersion = (await listVersions()).find((version) => path.resolve(version.freezeRoot) === path.resolve(fullSnapshot.config!.FreezeRoot))
   assert(fullVersion, 'Full-copy fixture was not registered.')
   await activateVersion(fullVersion.id)
+  assert(!existsSync(path.join(fullVersion.freezeRoot, 'cache', 'unrelated.txt')))
+  assert(existsSync(path.join(fullVersion.freezeRoot, 'game', 'media', 'base.txt')))
+  await write(original, JSON.stringify(baseConfig, null, 2))
   const fastRequest: MigrationRequest = { sourceType: 'Frozen', sourceId: fullVersion.id, mode: 'FastLink', label: 'Round2 Thin', protectSaves: false }
   const fastPreview = await previewMigration(fastRequest)
   assert.equal(fastPreview.canRun, true, fastPreview.warnings.join(' | '))

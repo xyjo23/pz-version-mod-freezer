@@ -60,6 +60,15 @@ export const installBrowserPreviewApi = (): void => {
   }
   const previewOnly = async (): Promise<never> => { throw new Error('界面预览不会写入文件。') }
   const api: VaultApi = {
+    servers: {
+      list: async () => ({ names: [], last: null }),
+      read: previewOnly, preview: previewOnly, preflight: previewOnly, apply: previewOnly, undo: previewOnly
+    },
+    shareV2: {
+      prepare: previewOnly, create: previewOnly, inspect: previewOnly, trust: previewOnly,
+      forget: previewOnly, apply: previewOnly, undo: previewOnly
+    },
+    dedup: { inspect: previewOnly, apply: previewOnly, recover: previewOnly, audit: previewOnly, collect: previewOnly },
     preservation: {
       getSaves: async () => ({
         saves: ['河畔镇', '物流中心', '森林营地'].map((name, i) => ({ id: String(i), name, mode: i === 1 ? 'Survivor' : 'Sandbox', modifiedAt: now })),
@@ -157,7 +166,7 @@ export const installBrowserPreviewApi = (): void => {
           ...(steamFastLink ? ['Steam 原版会自动更新，不能作为薄版本的稳定基础；请先创建完整冻结版。'] : [])
         ],
         steps: ['验证来源与目标', '迁移游戏、MOD 与缓存', '登记新版本'],
-        analysis: request.mode === 'SafeCopy' ? {
+        analysis: request.mode !== 'FastLink' ? {
           strategy: 'FullCopy',
           sourceGameFiles: 18432,
           sourceGameBytes: 23800000000,
@@ -196,13 +205,13 @@ export const installBrowserPreviewApi = (): void => {
           contextPath: 'C:\\Users\\victor\\Zomboid\\Saves\\Sandbox\\save\\mods.txt',
           fallbackToAllMods: false
         },
-        space: { requiredBytes: request.mode === 'SafeCopy' ? 25940000000 : 2140000000, reserveBytes: 5368709120, availableBytes: 82400000000, sufficient: true }
+        space: { requiredBytes: request.mode !== 'FastLink' ? 25940000000 : 2140000000, reserveBytes: 5368709120, availableBytes: 82400000000, sufficient: true }
       }
     },
     executeMigration: async (request) => {
       const hasLabel = Boolean(request.label?.trim())
       const blocked = !hasLabel || (request.sourceType === 'Steam' && request.mode === 'FastLink')
-      return { ok: !blocked, action: request.mode === 'SafeCopy' ? 'MigrateSafe' : 'MigrateFast', message: blocked ? '迁移条件未满足。' : '版本迁移完成。', output: blocked ? '请检查版本名称、来源和迁移模式。' : '[PASS] Browser preview migration completed.', finishedAt: new Date().toISOString() }
+      return { ok: !blocked, action: request.mode === 'Deduplicate' ? 'MigrateDedup' : request.mode !== 'FastLink' ? 'MigrateSafe' : 'MigrateFast', message: blocked ? '迁移条件未满足。' : '版本迁移完成。', output: blocked ? '请检查版本名称、来源和迁移模式。' : '[PASS] Browser preview migration completed.', finishedAt: new Date().toISOString() }
     },
     chooseManagerRoot: async () => previewSnapshot,
     openLogs: async () => true,

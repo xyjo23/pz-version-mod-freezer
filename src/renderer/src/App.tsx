@@ -28,6 +28,7 @@ import {
   RefreshCw,
   ScrollText,
   Search,
+  Server,
   Settings2,
   ShieldCheck,
   ShieldAlert,
@@ -42,6 +43,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { version as launcherVersion } from '../../../package.json'
 import type { ActionResult, AnalysisConfidence, CompatibilityContext, CompatibilityReport, CompatibilitySeverity, FileOverlapClassification, FreezeVersionSummary, IntegrityReport, LauncherAction, LauncherSnapshot, MigrationMode, MigrationPreview, MigrationSourceType, ModCenterEntry, ModCenterSnapshot, ModLoadoutPlan, ModProfile, ModProfileComparison, ModProfileListResult, ModSummary, SharePackageInspection, SteamInstallation } from '../../shared/types'
 import { IncrementWorkspace, SaveWorkspace } from './Preservation'
+import { ServerWorkspace } from './ServerWorkspace'
+import { ShareV2Workspace } from './ShareV2Workspace'
+import { DedupWorkspace } from './DedupWorkspace'
+import './library-tools.css'
 import { DownloadWorkspace } from './DownloadWorkspace'
 import { GuardWorkspace, SessionWorkspace } from './LaunchWorkspace'
 import { VaultMark } from './VaultMark'
@@ -127,12 +132,17 @@ const helpTutorials: HelpTutorial[] = [
   {
     id: 'migration', number: '04', eyebrow: 'MIGRATION & BACKUP', title: '迁移、备份与恢复',
     summary: '创建版本、保护单个世界，或向现有完整冻结版补充 MOD。',
-    prerequisites: ['来源版本健康且游戏已退出', 'Steam 只能创建完整冻结版；快速模式必须选择完整冻结版作为来源', '快速模式的 MOD 硬链接要求来源与目标位于同一个 NTFS 卷', '版本名称必填且目标磁盘空间满足预览要求'],
+    prerequisites: ['来源版本健康且游戏已退出', 'Steam 支持完整复制和去重，薄版本需要已有的独立游戏目录', '快速模式的 MOD 硬链接要求来源与目标位于同一个 NTFS 卷', '版本名称必填且目标磁盘空间满足预览要求'],
     sections: [
       { title: '配置迁移任务', intro: '维护工具会在执行前展示来源、目标和预计空间变化。', steps: [
-        { title: '选择来源', detail: '从实时 Steam 原版只能做完整复制，可锁定当前 Build；快速迁移必须选择一个非薄版本的完整冻结版。' },
+        { title: '选择来源', detail: '从实时 Steam 原版可创建完整或去重冻结版。快速迁移必须选择一个非薄版本的完整冻结版。' },
         { title: '选择模式', detail: '需要完全独立或跨盘移动时选“安全完整复制”；同盘快速建版选“快速薄版本”。' },
         { title: '命名并检查预览', detail: '核对计划目标、预计写入、安全余量、当前可用空间、引用游戏核心和挂接 MOD，确认没有阻断警告。' }
+      ] },
+      { title: '服务器与多人配置', intro: '仅在本库受管完整或去重版本中操作。', steps: [
+        { title: '服务器管理', detail: '选择本地配置或新建，编辑后运行本机预检。核对逐项差异后写入，可撤销最近一次更改。' },
+        { title: '配置共享 v2', detail: '选择服务器或 MOD 档案导出签名清单。收到文件后先通过其他渠道核对制作者公钥指纹，检查版本、MOD 和地图顺序，再创建档案副本或同步配置。' },
+        { title: '去重仓库', detail: '先检查再转换。请勿手改共享文件。修改或移动版本前请解除去重，审计可查看受损对象影响的版本并回收无引用文件。' }
       ] },
       { title: '备份与恢复', intro: '退出游戏后打开维护工具中的存档中心。', steps: [
         { title: '备份世界', detail: '按模式和名称选择存档。单档备份保存至管理目录的 save-backups，校验完成后可在历史中查看。旧版 ZIP 可从目录中查看。' },
@@ -210,6 +220,7 @@ const actionPlans: Record<LauncherAction, string[]> = {
   Verify: ['载入游戏与模组 SHA-256 基线', '扫描冻结目录并逐项比对', '生成完整性校验报告'],
   BackupSave: ['检查独立缓存与存档目录', '创建存档压缩快照', '计算摘要并写入备份记录'],
   MigrateSafe: ['验证来源、目标和可用空间', '完整复制游戏、MOD、配置与独立存档', '登记新版本并切换当前目标'],
+  MigrateDedup: ['核对基线与副本空间', '独立复制游戏与缓存', '共享只读资源并登记版本'],
   MigrateFast: ['验证 NTFS 分区和来源基线', '硬链接复用只读资源并复制可变数据', '记录复用关系并登记新版本']
 }
 
@@ -479,7 +490,7 @@ const IntegrityResults = ({ report }: { report: IntegrityReport }): React.JSX.El
       <div><span className="eyebrow">INTEGRITY REPORT</span><h2>{report.sourceLabel}</h2><p>生成于 {formatDate(report.generatedAt)} · 报告已保存到 {report.reportPath ?? '应用数据目录'}</p></div>
       <div className={`compatibility-verdict ${report.verdict}`}><span />{compatibilityLabels[report.verdict]}</div>
     </div>
-    <div className="report-plain-summary"><b>本次结论</b><p>{report.plainSummary}</p><span>存储方式：{report.storageMode === 'ThinReference' ? '快速迁移版（引用与回退复制）' : report.storageMode === 'FullCopy' ? '全量迁移版（独立文件）' : 'Steam 原版'}</span></div>
+    <div className="report-plain-summary"><b>本次结论</b><p>{report.plainSummary}</p><span>存储方式：{report.storageMode === 'ThinReference' ? '快速迁移版（引用与回退复制）' : report.storageMode === 'Deduplicated' ? '去重冻结版' : report.storageMode === 'FullCopy' ? '全量迁移版（独立文件）' : 'Steam 原版'}</span></div>
     <ReportDecision verdict={report.verdict} />
     <div className="compatibility-stats integrity-stats">
       <div><span>已检查项目</span><b>{report.summary.checkedFiles}</b><small>{report.storageMode === 'ThinReference' ? '文件与引用' : '基线文件'}</small></div>
@@ -852,7 +863,8 @@ export const App = (): React.JSX.Element => {
   const [showTerminal, setShowTerminal] = useState(() => previewMode?.get('terminal') === 'open' || window.localStorage.getItem('pz-vault-show-terminal') === 'true' || window.localStorage.getItem('pz-vault-show-recent-activity') === 'true')
   const [showVersionRadar, setShowVersionRadar] = useState(() => previewMode?.get('versionView') === 'radar' || window.localStorage.getItem('pz-vault-version-registry-view') === 'radar')
   const [steam, setSteam] = useState<SteamInstallation | null>(null)
-  const [maintenanceSection, setMaintenanceSection] = useState<'version-control' | 'integrity' | 'share' | 'saves' | 'increment'>('version-control')
+  const [maintenanceSection, setMaintenanceSection] = useState<'version-control' | 'integrity' | 'share' | 'saves' | 'increment' | 'servers' | 'shareV2' | 'dedup'>('version-control')
+  const [shareSource, setShareSource] = useState<{ target: string; server?: string }>()
   const [migrationMode, setMigrationMode] = useState<MigrationMode>('SafeCopy')
   const [migrationSourceType, setMigrationSourceType] = useState<MigrationSourceType>('Steam')
   const [migrationSourceId, setMigrationSourceId] = useState('')
@@ -962,9 +974,12 @@ export const App = (): React.JSX.Element => {
     }
     const request = { sourceType: migrationSourceType, sourceId: migrationSourceType === 'Frozen' ? migrationSourceId : undefined, mode: migrationMode, label: migrationLabel || undefined, protectSaves: saveProtection }
     let active = true
-    void window.vault.previewMigration(request).then((preview) => { if (active) setMigrationPreview(preview) })
+    setMigrationPreview(null)
+    void window.vault.previewMigration(request).then((preview) => { if (active) setMigrationPreview(preview) }).catch(error => {
+      if (active) setMigrationPreview({ mode: migrationMode, canRun: false, sourceLabel: '', sourcePath: null, targetPath: null, warnings: [String(error)], steps: [] })
+    })
     return () => { active = false }
-  }, [snapshot?.managerRoot, migrationSourceType, migrationSourceId, migrationMode, migrationLabel, saveProtection, versions.length])
+  }, [snapshot?.managerRoot, migrationSourceType, migrationSourceId, migrationMode, migrationLabel, saveProtection, versions])
 
   const chooseRoot = async (): Promise<void> => {
     const next = await window.vault.chooseManagerRoot()
@@ -1093,7 +1108,7 @@ export const App = (): React.JSX.Element => {
   }
 
   const migrateVersion = async (): Promise<void> => {
-    const action: LauncherAction = migrationMode === 'SafeCopy' ? 'MigrateSafe' : 'MigrateFast'
+    const action: LauncherAction = migrationMode === 'Deduplicate' ? 'MigrateDedup' : migrationMode === 'SafeCopy' ? 'MigrateSafe' : 'MigrateFast'
     setMigrationBusy(true)
     setBusyAction(action)
     setLastResult(null)
@@ -1203,7 +1218,7 @@ export const App = (): React.JSX.Element => {
     : detailIsSteam
       ? steam?.issue ?? 'Steam 原版、Workshop 与用户目录已识别。'
       : detailHealthy ? '游戏、缓存和版本路径均可访问。' : '该冻结版本缺少必要的游戏、缓存目录或基础依赖。'
-  const detailBuildKind = detailIsSteam ? 'STEAM MANAGED' : detailFrozen?.shareInstallStatus === 'Verified' ? 'VERIFIED SHARE BUILD' : detailQuarantined ? 'QUARANTINED SHARE BUILD' : 'FROZEN BUILD'
+  const detailBuildKind = detailIsSteam ? 'STEAM MANAGED' : detailFrozen?.storageMode === 'Deduplicated' ? '去重冻结版' : detailFrozen?.shareInstallStatus === 'Verified' ? 'VERIFIED SHARE BUILD' : detailQuarantined ? 'QUARANTINED SHARE BUILD' : 'FROZEN BUILD'
   const openCurrentVersionPath = (): void => {
     if (detailRoot) void window.vault.openPath(detailRoot)
   }
@@ -1289,7 +1304,8 @@ export const App = (): React.JSX.Element => {
     setMotionEnabled(enabled)
     window.localStorage.setItem('pz-vault-motion-enabled', String(enabled))
   }
-  const migrationSourceReady = migrationSourceType === 'Steam' ? Boolean(steam?.detected) : Boolean(migrationSourceId)
+  const migrationSources = versions.filter(v => v.isHealthy && v.storageMode !== 'ThinReference' && v.shareInstallStatus !== 'Quarantined')
+  const migrationSourceReady = migrationSourceType === 'Steam' ? Boolean(steam?.detected) : migrationSources.some(v => v.id === migrationSourceId)
   const migrationDestinationReady = Boolean(snapshot?.managerRoot && migrationLabel.trim())
   const migrationCanRun = Boolean(migrationPreview?.canRun)
   const migrationStepClass = (step: number): string => {
@@ -1384,20 +1400,30 @@ export const App = (): React.JSX.Element => {
           ) : activeView === 'maintenance' ? (
             <>
               <section className="page-heading enter"><div><span className="eyebrow">VAULT OPERATIONS</span><h1>维护工具</h1><p>管理版本、保护存档、检查 MOD 组合与共享清单。</p></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />{snapshot?.managerRoot ? '更换管理目录' : '选择管理目录'}</button></section>
-              <div className="maintenance-mode-tabs enter delay-1"><button className={maintenanceSection === 'version-control' ? 'active' : ''} onClick={() => setMaintenanceSection('version-control')}><Boxes />版本控制</button><button className={maintenanceSection === 'integrity' ? 'active' : ''} onClick={() => setMaintenanceSection('integrity')}><ClipboardCheck />完整性与兼容性</button><button className={maintenanceSection === 'share' ? 'active' : ''} onClick={() => setMaintenanceSection('share')}><PackageOpen />共享包</button>
+              <div className="maintenance-mode-tabs enter delay-1"><button className={maintenanceSection === 'version-control' ? 'active' : ''} onClick={() => setMaintenanceSection('version-control')}><Boxes />版本控制</button><button className={maintenanceSection === 'integrity' ? 'active' : ''} onClick={() => setMaintenanceSection('integrity')}><ClipboardCheck />完整性与兼容性</button><button className={maintenanceSection === 'share' ? 'active' : ''} onClick={() => setMaintenanceSection('share')}><PackageOpen />共享包 v1</button>
                 <button data-utility="saves" className={maintenanceSection === 'saves' ? 'active' : ''} onClick={() => setMaintenanceSection('saves')}><Archive />存档中心</button>
                 <button data-utility="increment" className={maintenanceSection === 'increment' ? 'active' : ''} onClick={() => setMaintenanceSection('increment')}><GitBranch />增量迁移</button>
+                <button data-utility="servers" className={maintenanceSection === 'servers' ? 'active' : ''} onClick={() => setMaintenanceSection('servers')}><Server />服务器管理</button>
+                <button data-utility="shareV2" className={maintenanceSection === 'shareV2' ? 'active' : ''} onClick={() => { setShareSource(undefined); setMaintenanceSection('shareV2') }}><ShieldCheck />配置共享 v2</button>
+                <button data-utility="dedup" className={maintenanceSection === 'dedup' ? 'active' : ''} onClick={() => setMaintenanceSection('dedup')}><Database />去重仓库</button>
               </div>
-              {maintenanceSection === 'saves' ? (
+              {maintenanceSection === 'servers' ? (
+                <ServerWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} onShare={(server?: string) => { setShareSource({ target: workspaceTarget, server }); setMaintenanceSection('shareV2') }} />
+              ) : maintenanceSection === 'shareV2' ? (
+                <ShareV2Workspace key={workspaceTarget} initialServer={shareSource?.target === workspaceTarget ? shareSource.server : undefined} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} onServer={() => setMaintenanceSection('servers')} />
+              ) : maintenanceSection === 'dedup' ? (
+                <DedupWorkspace key={snapshot?.managerRoot} managerRoot={snapshot?.managerRoot ?? ''} versions={versions} changed={refreshPreservation} />
+              ) : maintenanceSection === 'saves' ? (
                 <SaveWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} cache={isSteamCurrent ? steam?.cachePath ?? undefined : snapshot?.config?.CachePath} legacy={snapshot?.config?.BackupPath} />
               ) : maintenanceSection === 'increment' ? (
                 <IncrementWorkspace workshopId={workshopId} key={workspaceTarget + (workshopId ?? '')} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} versions={versions} workshop={!!steam?.workshopPath} />
               ) : maintenanceSection === 'version-control' ? <section className="migration-workflow enter delay-2">
                 <div className="workflow-header"><div><span className="eyebrow">NEW MANAGED VERSION</span><h2>创建受管版本</h2><p>明确选择来源、迁移模式和目标库。每次执行都会创建新的版本目录，不要求目标中预先存在文件。</p></div><div className={`workflow-ready ${migrationPreview?.canRun ? 'ready' : ''}`}><span />{migrationPreview?.canRun ? '可以执行' : '等待配置'}</div></div>
-                <div className="workflow-progress" aria-label="迁移配置进度"><div className={migrationStepClass(1)}><span>{migrationSourceReady ? <CheckCircle2 /> : '1'}</span><p><b>选择来源</b><small>{migrationSourceReady ? '来源已识别' : '等待选择'}</small></p></div><i /><div className={migrationStepClass(2)}><span>{migrationSourceReady ? <CheckCircle2 /> : '2'}</span><p><b>选择模式</b><small>{migrationMode === 'SafeCopy' ? '完整复制' : '快速薄版本'}</small></p></div><i /><div className={migrationStepClass(3)}><span>{migrationCanRun ? <CheckCircle2 /> : '3'}</span><p><b>确认执行</b><small>{migrationCanRun ? '预检已通过' : migrationDestinationReady ? '检查迁移条件' : '填写名称与目录'}</small></p></div></div>
-                <div className={`workflow-step ${migrationStepClass(1)}`}><div className="step-index">{migrationSourceReady ? <CheckCircle2 /> : '1'}</div><div className="step-body"><h3>选择迁移来源</h3><p>来源可以是实时 Steam 原版，也可以是版本库中的任意冻结版本。</p><div className="choice-grid source-choices"><button className={migrationSourceType === 'Steam' ? 'selected' : ''} onClick={() => { setMigrationSourceType('Steam'); setMigrationSourceId('') }}><div className="choice-icon steam"><span>ST</span></div><div><b>Steam 原版</b><small>{steam?.detected ? `${steam.version} · Build ${steam.buildId}` : steam?.issue ?? '正在检测'}</small></div>{migrationSourceType === 'Steam' && <CheckCircle2 />}</button><button className={migrationSourceType === 'Frozen' ? 'selected' : ''} disabled={!versions.length} onClick={() => { setMigrationSourceType('Frozen'); setMigrationSourceId((current) => current || versions[0]?.id || '') }}><div className="choice-icon"><Boxes /></div><div><b>已有冻结版本</b><small>{versions.length ? `${versions.length} 个版本可选` : '版本库为空'}</small></div>{migrationSourceType === 'Frozen' && <CheckCircle2 />}</button></div>{migrationSourceType === 'Frozen' && <label className="field-label">具体来源<select value={migrationSourceId} onChange={(event) => setMigrationSourceId(event.target.value)}><option value="">请选择冻结版本</option>{versions.map((version) => <option value={version.id} key={version.id}>{version.name} · {version.version} · Build {version.buildId ?? '—'}{version.isActive ? '（当前）' : ''}</option>)}</select></label>}</div></div>
-                <div className={`workflow-step ${migrationStepClass(2)}`}><div className="step-index">{migrationSourceReady ? <CheckCircle2 /> : '2'}</div><div className="step-body"><h3>选择迁移模式</h3><p>完整复制可独立移动；快速薄版本依赖一个不可变冻结版，只新增当前版本真正需要的文件。</p><div className="choice-grid mode-choices"><button className={migrationMode === 'SafeCopy' ? 'selected' : ''} onClick={() => setMigrationMode('SafeCopy')}><div className="choice-icon"><Copy /></div><div><b>安全完整复制</b><small>游戏、MOD、配置和存档全部独立</small><em>可独立归档</em></div>{migrationMode === 'SafeCopy' && <CheckCircle2 />}</button><button className={migrationMode === 'FastLink' ? 'selected risk' : 'risk'} onClick={() => setMigrationMode('FastLink')}><div className="choice-icon amber"><Zap /></div><div><b>快速薄版本</b><small>引用游戏核心与启用 MOD，仅复制存档和配置</small><em>低空间占用</em></div>{migrationMode === 'FastLink' && <CheckCircle2 />}</button></div></div></div>
-                <div className={`workflow-step ${migrationStepClass(3)}`}><div className="step-index">{migrationCanRun ? <CheckCircle2 /> : '3'}</div><div className="step-body"><h3>命名并确认迁移位置</h3><p>名称是所有页面显示的主标题；游戏版本号和 Build 只作为技术信息。完成后会自动登记并切换到新版本。</p><div className="destination-row"><div><span>版本管理目录</span><code>{snapshot?.managerRoot ?? '尚未选择'}</code></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />更换</button></div><label className="field-label">版本名称（必填）<input value={migrationLabel} onChange={(event) => setMigrationLabel(event.target.value)} placeholder="例如：长期生存主档、怀旧模组服" required /></label>{migrationPreview && <div className={`migration-preview ${migrationPreview.canRun ? 'ready' : 'blocked'}`}><div className="migration-preview-heading"><div><span>{migrationPreview.canRun ? <CheckCircle2 /> : <ShieldAlert />}</span><p><b>{migrationPreview.canRun ? '执行前检查已经通过' : '还有条件需要处理'}</b><small>{migrationPreview.canRun ? '以下内容是本次操作将实际执行的范围。' : '阅读黄色提示，修正后系统会自动重新预检。'}</small></p></div><em>{migrationMode === 'SafeCopy' ? '完整复制' : '快速薄版本'}</em></div><div className="preview-path"><span>计划目标</span><code>{migrationPreview.targetPath ?? '尚未生成'}</code></div>{migrationPreview.analysis && <div className="migration-storage-analysis"><div><span>预计新增</span><b>{formatBytes(migrationPreview.analysis.estimatedWriteBytes)}</b><small>{migrationPreview.analysis.copiedMutableFiles} 个独立文件</small></div><div><span>引用游戏核心</span><b>{formatBytes(migrationPreview.analysis.sourceGameBytes)}</b><small>{migrationPreview.analysis.sourceGameFiles} 个文件</small></div><div><span>挂接启用 MOD</span><b>{formatBytes(migrationPreview.analysis.referencedModBytes)}</b><small>{migrationPreview.analysis.referencedModRoots} 个根目录</small></div><div className="saved"><span>预计节省</span><b>{formatBytes(migrationPreview.analysis.estimatedSavedBytes)}</b><small>相对完整复制</small></div></div>}{migrationPreview.space && <div className={`migration-space-check ${migrationPreview.space.sufficient ? 'sufficient' : 'insufficient'}`}><HardDrive /><div><b>{migrationPreview.space.sufficient ? '磁盘空间满足要求' : '磁盘空间不足，已阻止执行'}</b><span>预计写入 {formatBytes(migrationPreview.space.requiredBytes)} · 安全余量 {formatBytes(migrationPreview.space.reserveBytes)} · 当前可用 {formatBytes(migrationPreview.space.availableBytes)}</span></div></div>}<div className="preview-plan"><span>执行顺序</span>{migrationPreview.steps.map((step, index) => <div className="preview-step" key={step}><span>{index + 1}</span>{step}</div>)}</div>{migrationPreview.warnings.map((warning) => <div className="preview-warning" key={warning}><ShieldAlert />{warning}</div>)}</div>}<button className={`migration-execute ${migrationPreview?.canRun ? 'ready' : ''}`} disabled={!migrationPreview?.canRun || migrationBusy} onClick={() => void migrateVersion()}>{migrationBusy ? <LoaderCircle className="spin" /> : migrationPreview?.canRun ? <Play /> : <ArrowRight />}{migrationBusy ? '正在创建版本，请勿关闭启动器' : migrationPreview?.canRun ? '确认并创建受管版本' : '完成上方配置后即可执行'}</button></div></div>
+                <div className="workflow-progress" aria-label="迁移配置进度"><div className={migrationStepClass(1)}><span>{migrationSourceReady ? <CheckCircle2 /> : '1'}</span><p><b>选择来源</b><small>{migrationSourceReady ? '来源已识别' : '等待选择'}</small></p></div><i /><div className={migrationStepClass(2)}><span>{migrationSourceReady ? <CheckCircle2 /> : '2'}</span><p><b>选择模式</b><small>{migrationMode === 'SafeCopy' ? '完整复制' : migrationMode === 'Deduplicate' ? '去重冻结版' : '快速薄版本'}</small></p></div><i /><div className={migrationStepClass(3)}><span>{migrationCanRun ? <CheckCircle2 /> : '3'}</span><p><b>确认执行</b><small>{migrationCanRun ? '预检已通过' : migrationDestinationReady ? '检查迁移条件' : '填写名称与目录'}</small></p></div></div>
+                <div className={`workflow-step ${migrationStepClass(1)}`}><div className="step-index">{migrationSourceReady ? <CheckCircle2 /> : '1'}</div><div className="step-body"><h3>选择迁移来源</h3><p>来源可以是实时 Steam 原版，也可以是健康的完整或去重冻结版。</p><div className="choice-grid source-choices"><button className={migrationSourceType === 'Steam' ? 'selected' : ''} onClick={() => { setMigrationSourceType('Steam'); setMigrationSourceId('') }}><div className="choice-icon steam"><span>ST</span></div><div><b>Steam 原版</b><small>{steam?.detected ? `${steam.version} · Build ${steam.buildId}` : steam?.issue ?? '正在检测'}</small></div>{migrationSourceType === 'Steam' && <CheckCircle2 />}</button><button className={migrationSourceType === 'Frozen' ? 'selected' : ''} disabled={!migrationSources.length} onClick={() => { setMigrationSourceType('Frozen'); setMigrationSourceId((current) => migrationSources.some(v => v.id === current) ? current : migrationSources[0]?.id || '') }}><div className="choice-icon"><Boxes /></div><div><b>已有冻结版本</b><small>{migrationSources.length ? `${migrationSources.length} 个版本可选` : '暂无可用来源'}</small></div>{migrationSourceType === 'Frozen' && <CheckCircle2 />}</button></div>{migrationSourceType === 'Frozen' && <label className="field-label">具体来源<select value={migrationSourceId} onChange={(event) => setMigrationSourceId(event.target.value)}><option value="">请选择冻结版本</option>{migrationSources.map((version) => <option value={version.id} key={version.id}>{version.name} · {version.version} · Build {version.buildId ?? '—'}{version.isActive ? '（当前）' : ''}</option>)}</select></label>}</div></div>
+                <div className={`workflow-step ${migrationStepClass(2)}`}><div className="step-index">{migrationSourceReady ? <CheckCircle2 /> : '2'}</div><div className="step-body"><h3>选择迁移模式</h3><p>薄版本依赖基础版本。去重版在同一库中共享只读游戏资源，可恢复为独立副本。</p><div className="choice-grid mode-choices"><button className={migrationMode === 'SafeCopy' ? 'selected' : ''} onClick={() => setMigrationMode('SafeCopy')}><div className="choice-icon"><Copy /></div><div><b>安全完整复制</b><small>游戏、MOD、配置和存档全部独立</small><em>可独立归档</em></div>{migrationMode === 'SafeCopy' && <CheckCircle2 />}</button><button className={migrationMode === 'FastLink' ? 'selected risk' : 'risk'} onClick={() => setMigrationMode('FastLink')}><div className="choice-icon amber"><Zap /></div><div><b>快速薄版本</b><small>引用游戏核心与启用 MOD，仅复制存档和配置</small><em>低空间占用</em></div>{migrationMode === 'FastLink' && <CheckCircle2 />}</button>
+                  <button data-migration="dedup" className={migrationMode === 'Deduplicate' ? 'selected' : ''} onClick={() => setMigrationMode('Deduplicate')}><div className="choice-icon"><Database /></div><div><b>去重冻结版</b><small>共享相同游戏文件，MOD 和存档独立</small><em>多版本节省空间</em></div>{migrationMode === 'Deduplicate' && <CheckCircle2 />}</button></div></div></div>
+                <div className={`workflow-step ${migrationStepClass(3)}`}><div className="step-index">{migrationCanRun ? <CheckCircle2 /> : '3'}</div><div className="step-body"><h3>命名并确认迁移位置</h3><p>名称是所有页面显示的主标题；游戏版本号和 Build 只作为技术信息。完成后会自动登记并切换到新版本。</p><div className="destination-row"><div><span>版本管理目录</span><code>{snapshot?.managerRoot ?? '尚未选择'}</code></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />更换</button></div><label className="field-label">版本名称（必填）<input value={migrationLabel} onChange={(event) => setMigrationLabel(event.target.value)} placeholder="例如：长期生存主档、怀旧模组服" required /></label>{migrationPreview && <div className={`migration-preview ${migrationPreview.canRun ? 'ready' : 'blocked'}`}><div className="migration-preview-heading"><div><span>{migrationPreview.canRun ? <CheckCircle2 /> : <ShieldAlert />}</span><p><b>{migrationPreview.canRun ? '执行前检查已经通过' : '还有条件需要处理'}</b><small>{migrationPreview.canRun ? '以下内容是本次操作将实际执行的范围。' : '阅读黄色提示，修正后系统会自动重新预检。'}</small></p></div><em>{migrationMode === 'SafeCopy' ? '完整复制' : migrationMode === 'Deduplicate' ? '去重冻结版' : '快速薄版本'}</em></div><div className="preview-path"><span>计划目标</span><code>{migrationPreview.targetPath ?? '尚未生成'}</code></div>{migrationPreview.analysis && <div className="migration-storage-analysis"><div><span>预计新增</span><b>{formatBytes(migrationPreview.analysis.estimatedWriteBytes)}</b><small>{migrationPreview.analysis.copiedMutableFiles} 个独立文件</small></div><div><span>引用游戏核心</span><b>{formatBytes(migrationPreview.analysis.sourceGameBytes)}</b><small>{migrationPreview.analysis.sourceGameFiles} 个文件</small></div><div><span>挂接启用 MOD</span><b>{formatBytes(migrationPreview.analysis.referencedModBytes)}</b><small>{migrationPreview.analysis.referencedModRoots} 个根目录</small></div><div className="saved"><span>预计节省</span><b>{formatBytes(migrationPreview.analysis.estimatedSavedBytes)}</b><small>相对完整复制</small></div></div>}{migrationPreview.space && <div className={`migration-space-check ${migrationPreview.space.sufficient ? 'sufficient' : 'insufficient'}`}><HardDrive /><div><b>{migrationPreview.space.sufficient ? '磁盘空间满足要求' : '磁盘空间不足，已阻止执行'}</b><span>预计写入 {formatBytes(migrationPreview.space.requiredBytes)} · 安全余量 {formatBytes(migrationPreview.space.reserveBytes)} · 当前可用 {formatBytes(migrationPreview.space.availableBytes)}</span></div></div>}<div className="preview-plan"><span>执行顺序</span>{migrationPreview.steps.map((step, index) => <div className="preview-step" key={step}><span>{index + 1}</span>{step}</div>)}</div>{migrationPreview.warnings.map((warning) => <div className="preview-warning" key={warning}><ShieldAlert />{warning}</div>)}</div>}<button className={`migration-execute ${migrationPreview?.canRun ? 'ready' : ''}`} disabled={!migrationPreview?.canRun || migrationBusy} onClick={() => void migrateVersion()}>{migrationBusy ? <LoaderCircle className="spin" /> : migrationPreview?.canRun ? <Play /> : <ArrowRight />}{migrationBusy ? '正在创建版本，请勿关闭启动器' : migrationPreview?.canRun ? '确认并创建受管版本' : '完成上方配置后即可执行'}</button></div></div>
               </section> : maintenanceSection === 'integrity' ? <div className="compatibility-workspace enter delay-2">
                 <div className="analysis-workspace-heading">
                   <div><span className="eyebrow">VERSION READINESS</span><h2>完整性与兼容性</h2><p>先确认版本实体可信，再判断当前 MOD 组合能否协同运行。</p></div>

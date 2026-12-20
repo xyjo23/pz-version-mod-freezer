@@ -1,0 +1,16 @@
+.lib-tools fieldset { display: grid; gap: 16px; min-width: 0; padding: 0; margin: 0; border: 0; }
+.lib-tools fieldset > *, .lib-tools .lib-fields > * { min-width: 0; overflow-wrap: anywhere; }
+.lib-tools .lib-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.lib-tools .lib-fields label, .lib-record { color: #cddad2; font-size: 13px; }
+.lib-tools .lib-fields input, .lib-tools .lib-fields select { display: block; width: 100%; margin-top: 8px; min-width: 0; font: inherit; padding: 11px; height: 42px; border: 1px solid var(--border); border-radius: 8px; background: #0c130f; color: var(--text); }
+.lib-tools .pv-plan .pv-info { margin: 10px 0; }
+.lib-tools fieldset .pv-actions { margin-top: 16px; }
+.lib-tools .lib-scroll { max-height: 250px; overflow: auto; margin: 10px 0; padding-right: 6px; }
+.lib-tools summary { color: #cddad2; font-size: 13px; cursor: pointer; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.lib-tools .lib-record { padding: 7px 0; }
+.lib-tools .pv-ack { margin-top: 14px; }
+.lib-tools .pv-ack input { margin: 0; }
+.lib-tools .pv-plan code { user-select: text; }
+@media (max-width: 1000px) {
+  .lib-tools .lib-fields, .lib-tools .pv-columns { grid-template-columns: minmax(0,1fr); }
+}

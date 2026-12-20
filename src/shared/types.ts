@@ -1,4 +1,4 @@
-export type LauncherAction = 'Launch' | 'Verify' | 'BackupSave' | 'MigrateSafe' | 'MigrateFast'
+export type LauncherAction = 'Launch' | 'Verify' | 'BackupSave' | 'MigrateSafe' | 'MigrateFast' | 'MigrateDedup'
 
 export type SteamInstallation = {
   detected: boolean
@@ -36,9 +36,9 @@ export type GameIdentity = {
   evidence: string[]
 }
 
-export type MigrationMode = 'SafeCopy' | 'FastLink'
+export type MigrationMode = 'SafeCopy' | 'FastLink' | 'Deduplicate'
 export type MigrationSourceType = 'Steam' | 'Frozen'
-export type FreezeStorageMode = 'FullCopy' | 'ThinReference'
+export type FreezeStorageMode = 'FullCopy' | 'ThinReference' | 'Deduplicated'
 
 export type ReferencedModRoot = {
   name: string
@@ -799,6 +799,9 @@ export type VaultApi = {
   preservation: import('./preservation').PreservationApi
   getSnapshot: () => Promise<LauncherSnapshot>
   detectSteam: () => Promise<SteamInstallation>
+  servers: import('./server-management').ServerApi
+  shareV2: import('./share-v2').ShareV2Api
+  dedup: import('./dedup').DedupApi
   downloads: import('./mod-download').DownloadApi
   packages: import('./mod-package').PackageApi
   guard: import('./launch-guard').LaunchGuardApi
