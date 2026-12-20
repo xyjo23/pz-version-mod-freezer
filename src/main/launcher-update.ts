@@ -27,18 +27,28 @@ type Options = {
   assertReady(): Promise<void>
 }
 type Meter = (progress: JobProgress) => void
+type Consume = (part: Uint8Array, done: number, total: number | null) => Promise<void>
 
-async function verify(file: string, expected: string) {
-  await checkedDirectory(path.dirname(file))
+async function inspectUpdateFile(file: string) {
+  if (!await checkedDirectory(path.dirname(file), true)) return null
   const stat = await inspectPath(file)
-  if (!stat?.isFile() || stat.nlink !== 1n || stat.size < 2n || stat.size > BigInt(maxBytes)) throw new Error('更新文件不完整或路径异常。')
+  if (stat && (!stat.isFile() || stat.nlink !== 1n)) throw new Error('更新文件路径异常，拒绝使用或覆盖。')
+  return stat
+}
+
+// Missing or corrupt cache entries can be replaced after a fresh download.
+// Unsafe paths, read failures and concurrent changes must still stop the operation.
+async function matchesDigest(file: string, expected: string) {
+  const stat = await inspectUpdateFile(file)
+  if (!stat || stat.size < 2n || stat.size > BigInt(maxBytes)) return false
   const handle = await fs.open(file, 'r')
   try {
     const hash = createHash('sha256')
     for await (const part of handle.createReadStream({ autoClose: false })) hash.update(part)
-    const after = await inspectPath(file)
-    if (!after || stat.ino !== after.ino || stat.mtimeNs !== after.mtimeNs || stat.size !== after.size ||
-        after.nlink !== 1n || hash.digest('hex').toUpperCase() !== expected) throw new Error('更新包校验不通过，已停止安装。')
+    const after = await inspectUpdateFile(file)
+    if (!after || stat.dev !== after.dev || stat.ino !== after.ino || stat.mtimeNs !== after.mtimeNs ||
+        stat.size !== after.size) throw new Error('校验期间更新文件发生变化，请重新检查。')
+    return hash.digest('hex').toUpperCase() === expected
   } finally { await handle.close() }
 }
 
@@ -46,7 +56,6 @@ export function createLauncherUpdate(options: Options): LauncherUpdateApi & { do
   const request = options.request ?? fetch
   const directory = path.join(options.base, 'launcher-updates')
   let current: Release | undefined
-  let file: string | undefined
   let busy = false
   const exclusive = async <T>(operation: () => Promise<T>) => {
     if (busy) throw new Error('已有更新操作正在执行。')
@@ -58,9 +67,30 @@ export function createLauncherUpdate(options: Options): LauncherUpdateApi & { do
     credentials: 'omit', redirect: 'manual', signal
   })
 
-  async function asset(tag: string, name: string, limit: number, consume: (part: Uint8Array, done: number, total: number | null) => Promise<void>) {
+  async function asset(tag: string, name: string, limit: number, consume: Consume) {
+    if (limit !== maxBytes) return transfer(tag, name, limit, consume, AbortSignal.timeout(15000))
+    // A healthy download can take much longer than five minutes. Limit time
+    // without any bytes, including redirects, rather than total transfer time.
+    const idle = new AbortController()
+    const abort = () => idle.abort()
+    let timer = setTimeout(abort, 60000)
+    try {
+      await transfer(tag, name, limit, async (bytes, done, total) => {
+        if (bytes.byteLength) {
+          clearTimeout(timer)
+          timer = setTimeout(abort, 60000)
+        }
+        await consume(bytes, done, total)
+      }, idle.signal)
+      idle.signal.throwIfAborted()
+    } catch (error) {
+      if (idle.signal.aborted) throw new Error('更新下载已连续 60 秒未收到数据，请检查网络后重试。')
+      throw error
+    } finally { clearTimeout(timer) }
+  }
+
+  async function transfer(tag: string, name: string, limit: number, consume: Consume, signal: AbortSignal) {
     let url = new URL(project + 'download/' + tag + '/' + name)
-    const signal = AbortSignal.timeout(limit === maxBytes ? 300000 : 15000)
     for (let step = 0; step < 4; step++) {
       const result = await get(url.href, signal)
       if (result.status === 200 && result.body) {
@@ -113,30 +143,27 @@ export function createLauncherUpdate(options: Options): LauncherUpdateApi & { do
   }
   return {
     check: () => exclusive(async () => {
+      current = undefined
       const next = await lookup()
-      file = undefined
-      if (next.sha256) {
-        const cached = path.join(directory, next.sha256, next.name)
-        if (await checkedDirectory(path.dirname(cached), true) && await inspectPath(cached)) {
-          await verify(cached, next.sha256)
-          next.ready = true
-          file = cached
-        }
-      }
+      if (next.sha256) next.ready = await matchesDigest(path.join(directory, next.sha256, next.name), next.sha256)
       current = next
       return { ...next }
     }),
     download: (version, meter?: Meter) => exclusive(async () => {
       if (!current?.available || version !== current.version || !current.sha256) throw new Error('请先检查可用更新。')
       const { name, sha256 } = current
-      if (current.ready && file) { await verify(file, sha256); return { ...current } }
+      const folder = path.join(directory, sha256)
+      const dest = path.join(folder, name)
+      current.ready = false
+      if (await matchesDigest(dest, sha256)) {
+        current.ready = true
+        return { ...current }
+      }
       await checkedDirectory(options.base)
       await fs.mkdir(directory, { recursive: true })
       await checkedDirectory(directory)
-      const folder = path.join(directory, sha256)
       await fs.mkdir(folder, { recursive: true })
       await checkedDirectory(folder)
-      const dest = path.join(folder, name)
       const part = path.join(folder, randomUUID() + '.part')
       const handle = await fs.open(part, 'wx', 0o600)
       const start = Date.now()
@@ -150,23 +177,26 @@ export function createLauncherUpdate(options: Options): LauncherUpdateApi & { do
           })
           await handle.sync()
         } finally { await handle.close() }
-        await verify(part, sha256)
+        if (!await matchesDigest(part, sha256)) throw new Error('下载的更新包校验不通过，请重试。')
+        await inspectUpdateFile(dest)
         await fs.rename(part, dest)
       } catch (error) {
         await fs.unlink(part).catch(() => undefined)
         throw error
       }
-      file = dest
       current.ready = true
       return { ...current }
     }),
     install: version => exclusive(async () => {
-      if (!file || !current?.ready || !current.sha256 || version !== current.version) throw new Error('请先下载并校验更新。')
+      if (!current?.ready || !current.sha256 || version !== current.version) throw new Error('请先下载并校验更新。')
       if (!await options.confirm({ ...current })) return false
       await options.assertReady()
       const latest = await lookup()
       if (latest.version !== version || latest.sha256 !== current.sha256) throw new Error('项目发布信息已变化，请重新检查。')
-      await verify(file, current.sha256)
+      const file = path.join(directory, current.sha256, current.name)
+      current.ready = false
+      if (!await matchesDigest(file, current.sha256)) throw new Error('更新包校验不通过，请重新检查并下载。')
+      current.ready = true
       await options.assertReady()
       await options.launch(file)
       return true

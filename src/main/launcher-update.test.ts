@@ -13,7 +13,7 @@ async function harness(t: TestContext, portable = false) {
   const data = 'test bytes only'
   const hash = createHash('sha256').update(data).digest('hex')
   const state = { tag: 'v1.0.0', host: 'release-assets.githubusercontent.com', hash, data, approved: false, game: false, launched: '', count: 0 }
-  const create = (current = '0.13.0-preview.1') => createLauncherUpdate({
+  const create = (current = '0.13.0-preview.1', body?: (signal: AbortSignal) => Response) => createLauncherUpdate({
     base, current, portable,
     confirm: async () => state.approved,
     assertReady: async () => { if (state.game) throw new Error('游戏正在运行') },
@@ -27,7 +27,7 @@ async function harness(t: TestContext, portable = false) {
       assert.equal(new URL(url).hostname, 'release-assets.githubusercontent.com')
       if (url.endsWith('SHA256.txt')) return new Response(state.hash + '  PZ-Vault-' + (portable ? 'Portable' : 'Setup') + '-1.0.0-x64.exe\n')
       state.count++
-      return new Response(state.data)
+      return body ? body(init!.signal!) : new Response(state.data)
     }
   })
   return { create, state, base, hash }
@@ -70,9 +70,80 @@ for (const portable of [true, false]) test('verified ' + (portable ? 'portable' 
   assert.equal(await restarted.install('1.0.0'), true)
   assert.equal(await fs.readFile(state.launched, 'utf8'), state.data)
   await fs.writeFile(state.launched, 'modified')
+  const file = state.launched
   state.launched = ''
   await assert.rejects(restarted.install('1.0.0'), /校验/)
   assert.equal(state.launched, '')
+  await assert.rejects(restarted.install('1.0.0'), /请先下载/)
+  assert.equal((await restarted.check()).ready, false)
+  const original = state.data
+  state.data = 'wrong bytes'
+  await assert.rejects(restarted.download('1.0.0'), /校验/)
+  assert.equal(await fs.readFile(file, 'utf8'), 'modified')
+  state.data = original
+  assert.ok((await restarted.download('1.0.0')).ready)
+  assert.equal(await fs.readFile(file, 'utf8'), original)
+  assert.equal(state.launched, '')
+  assert.ok(await restarted.install('1.0.0'))
+  assert.equal(state.launched, file)
+})
+
+test('a truncated cache is recoverable but a linked or non-file destination is never overwritten', async t => {
+  const { create, state, base } = await harness(t)
+  const api = create()
+  const checked = await api.check()
+  const folder = path.join(base, 'launcher-updates', checked.sha256!)
+  const dest = path.join(folder, checked.name)
+  await fs.mkdir(folder, { recursive: true })
+  await fs.writeFile(dest, '')
+  assert.equal((await api.check()).ready, false)
+  assert.ok((await api.download(checked.version)).ready)
+  const outside = path.join(base, 'keep')
+  await fs.link(dest, outside)
+  await assert.rejects(api.download(checked.version), /路径异常/)
+  await assert.rejects(api.check(), /路径异常/)
+  await fs.unlink(dest)
+  assert.equal((await api.check()).ready, false)
+  await fs.mkdir(dest)
+  await assert.rejects(api.download(checked.version), /路径异常/)
+  await assert.rejects(api.check(), /路径异常/)
+  assert.ok((await fs.stat(dest)).isDirectory())
+  assert.equal(await fs.readFile(outside, 'utf8'), state.data)
+  assert.equal(state.count, 1)
+  assert.equal(state.launched, '')
+})
+
+test('a progressing slow download survives five minutes and a stalled one cleans up for retry', async t => {
+  const { base, create, state } = await harness(t)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let stall = true
+  const api = create(undefined, signal => {
+    if (stall) {
+      stall = false
+      return new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+          t.mock.timers.tick(60001)
+        }
+      }))
+    }
+    let offset = 0
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (offset === state.data.length) { controller.close(); return }
+        t.mock.timers.tick(45000)
+        signal.throwIfAborted()
+        controller.enqueue(Buffer.from(state.data[offset++]))
+      }
+    }, { highWaterMark: 0 }))
+  })
+  const checked = await api.check()
+  await assert.rejects(api.download(checked.version), /60 秒/)
+  const folder = path.join(base, 'launcher-updates', checked.sha256!)
+  assert.deepEqual(await fs.readdir(folder), [])
+  const ready = await api.download(checked.version)
+  assert.ok(ready.ready)
+  assert.equal(await fs.readFile(path.join(folder, ready.name), 'utf8'), state.data)
 })
 
 test('rejects foreign redirects, bad checksums and a changed release before confirmation', async t => {

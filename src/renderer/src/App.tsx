@@ -1341,7 +1341,11 @@ export const App = (): React.JSX.Element => {
     setMigrationSourceType(request.sourceType)
     setMigrationSourceId(request.sourceId ?? '')
     setMigrationLabel(request.label ?? '')
-    setSaveProtection(request.protectSaves)
+    if (request.protectSaves !== saveProtection) {
+      setNotice({ kind: 'success', text: saveProtection
+        ? '按当前设置重新预检，迁移前将额外创建存档快照。'
+        : '按当前设置重新预检，本次不会创建额外快照。如需快照，请先在设置中开启存档保护。' })
+    }
     setMaintenanceSection('version-control')
     navigateTo('maintenance')
     void refresh()

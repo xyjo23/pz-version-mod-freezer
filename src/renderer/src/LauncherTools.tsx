@@ -13,20 +13,25 @@ export function useUpdates() {
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('')
   const waiting = useRef(false)
+  const schedule = useRef<AbortController | null>(null)
   const run = async (action: 'check' | 'download' | 'install' | 'automatic') => {
-    if (waiting.current) return
+    const automaticCheck = action === 'automatic' ? schedule.current?.signal : undefined
+    if (waiting.current || automaticCheck?.aborted) return
     waiting.current = true
     setMessage('')
     try {
       if (action === 'install' && release) {
         setBusy('正在复核版本和安装文件…')
-        if (await window.vault.updates.install(release.version)) setMessage('已打开更新文件所在位置。关闭启动器后，可单独使用新的便携版。')
+        if (await window.vault.updates.install(release.version)) {
+          setMessage(release.portable ? '已打开更新文件所在位置。关闭启动器后，可单独使用新的便携版。' : '已打开安装程序，启动器即将退出。')
+        }
         return
       }
       setBusy('正在核对稳定版…')
       let next = await window.vault.updates.check()
       setRelease(next)
-      if (action === 'download' && release?.version !== next.version) {
+      if (automaticCheck?.aborted) return
+      if (action === 'download' && (release?.version !== next.version || release.sha256 !== next.sha256)) {
         setMessage('稳定版发生变化，请重新核对。')
         return
       }
@@ -35,17 +40,23 @@ export function useUpdates() {
         next = await window.vault.updates.download(next.version)
         setRelease(next)
       }
-    } catch (error) { setMessage(explain(error)) }
+    } catch (error) {
+      setRelease(previous => previous?.ready ? undefined : previous)
+      setMessage(explain(error))
+    }
     finally { waiting.current = false; setBusy('') }
   }
   useEffect(() => {
     if (!automatic) return
+    const controller = new AbortController()
+    schedule.current = controller
     const start = window.setTimeout(() => void run('automatic'), 300)
     const interval = window.setInterval(() => void run('automatic'), 24 * 3600_000)
-    return () => { window.clearTimeout(start); window.clearInterval(interval) }
+    return () => { controller.abort(); window.clearTimeout(start); window.clearInterval(interval) }
   }, [automatic])
   return { automatic, release, busy, message, run, toggle: () => {
     localStorage.setItem('vault-auto-update', String(!automatic))
+    if (automatic) schedule.current?.abort()
     setAutomatic(!automatic)
   } }
 }
@@ -80,15 +91,15 @@ export function LauncherTools({ target, label, quick, toggleQuick, overlay, togg
     <section className="settings-panel enter exp-panel" data-workspace="updates">
       <div className="settings-heading"><div className="settings-icon"><RefreshCw /></div><div><h2>启动器更新</h2><p>当前版本 {currentVersion} · 项目 GitHub 发布页 · 稳定通道</p></div></div>
       <Preference name="auto-update" value={updates.automatic} toggle={updates.toggle} label="自动检查并下载稳定版"
-        hint="启用时、启动后和每 24 小时检查一次。仅下载较新的稳定版，校验通过后等待你确认安装。便携版保留原文件。" />
+        hint="启用时、启动后和每 24 小时检查一次。关闭后不再自动开始下载，已开始的下载会继续。校验通过后等待你确认安装。便携版保留原文件。" />
       {release && <div className="exp-status">
         <b>{release.ready ? '已校验' : release.available ? '发现新版本' : '当前无需更新'} · 稳定版 {release.version}</b>
         <p>上次检查 {new Date(release.checkedAt).toLocaleString('zh-CN', { hour12: false })}</p>
         {release.sha256 && <code>{release.name}<br />SHA-256　{release.sha256}</code>}
       </div>}
       <div className="tc-actions"><button data-update="check" disabled={!!busy} onClick={() => void run('check')}><RefreshCw />检查更新</button>
-        {release?.available && !release.ready && <button disabled={!!busy} onClick={() => void run('download')}><Download />下载并校验</button>}
-        {release?.ready && <button disabled={!!busy} onClick={() => void run('install')}><ShieldCheck />{release.portable ? '显示便携版文件' : '确认并安装'}</button>}
+        {release?.available && !release.ready && <button data-update="download" disabled={!!busy} onClick={() => void run('download')}><Download />下载并校验</button>}
+        {release?.ready && <button data-update="install" disabled={!!busy} onClick={() => void run('install')}><ShieldCheck />{release.portable ? '显示便携版文件' : '确认并安装'}</button>}
       </div>
       {(busy || message) && <p role="status">{busy || message}</p>}
     </section>

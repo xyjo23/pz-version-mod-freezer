@@ -54,7 +54,8 @@ ipcMain.handle = (name, fn) => handle(name, name === 'vault:detect-steam' ? () =
 let win
 let previewWindow
 app.on('browser-window-created', (_, window) => {
-  if (win) { previewWindow = window; window.showInactive = () => {}; return }
+  // Test a fully configured, loaded preview without showing it on the desktop.
+  if (win) { window.showInactive = () => { previewWindow = window }; return }
   win = window
   win.webContents.setBackgroundThrottling(false)
   win.show = () => {}

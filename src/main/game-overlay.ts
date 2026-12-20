@@ -4,10 +4,16 @@ import { liveSession } from './game-session'
 // A click-through desktop window. No access to game memory, input or graphics APIs.
 export function createGameOverlay() {
   let enabled = false
-  let exampleUntil = 0
+  let previewId = 0
+  let previewTimer: ReturnType<typeof setTimeout> | undefined
   let window: BrowserWindow | null = null
   let previous = ''
   let timer: ReturnType<typeof setInterval> | undefined
+  function clearPreview() {
+    clearTimeout(previewTimer)
+    previewTimer = undefined
+    previewId = 0
+  }
   function hide() {
     if (window && !window.isDestroyed()) window.destroy()
     window = null
@@ -15,7 +21,8 @@ export function createGameOverlay() {
   }
   function tick() {
     const session = enabled ? liveSession() : undefined
-    const preview = !session && exampleUntil > Date.now()
+    if (session) clearPreview()
+    const preview = !session && !!previewId
     if (!session && !preview) {
       hide()
       if (!enabled && timer) { clearInterval(timer); timer = undefined }
@@ -23,13 +30,13 @@ export function createGameOverlay() {
     }
     const stage = !session ? '浮窗预览' : session.worldSeen ? '已进入世界' : session.menuSeen ? '已到达菜单' :
       session.status === 'starting' ? '正在启动' : '游戏运行中'
-    const key = [stage, session?.id, exampleUntil].join('/')
+    const key = [stage, session?.id, previewId].join('/')
     if (window && !window.isDestroyed() && previous === key) return
     if (!window || window.isDestroyed()) {
       const { x, y, width } = screen.getPrimaryDisplay().workArea
       window = new BrowserWindow({
         width: 244, height: 54, x: x + width - 264, y: y + 22, frame: false, focusable: false, show: false,
-        skipTaskbar: true, resizable: false, movable: false, backgroundColor: '#111913', opacity: 0.94,
+        alwaysOnTop: true, skipTaskbar: true, resizable: false, movable: false, backgroundColor: '#111913', opacity: 0.94,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
       })
       window.setIgnoreMouseEvents(true)
@@ -45,8 +52,16 @@ export function createGameOverlay() {
     const current = window
     previous = key
     void current.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(markup)).then(() => {
-      if (window === current && previous === key && !current.isDestroyed()) current.showInactive()
-    }).catch(() => { if (window === current && previous === key) hide() })
+      if (window !== current || previous !== key || current.isDestroyed()) return
+      current.showInactive()
+      // Start the five seconds only once the preview is ready to display.
+      if (preview) previewTimer = setTimeout(() => { clearPreview(); tick() }, 5000)
+    }).catch(() => {
+      if (window === current && previous === key) {
+        clearPreview()
+        hide()
+      }
+    })
   }
   const start = () => {
     timer ??= setInterval(tick, 1000)
@@ -55,14 +70,16 @@ export function createGameOverlay() {
   return {
     configure(value: boolean) {
       enabled = value === true
-      exampleUntil = 0
+      clearPreview()
       start()
     },
     preview() {
-      exampleUntil = Date.now() + 5000
+      clearTimeout(previewTimer)
+      previewId++
       start()
     },
     dispose() {
+      clearPreview()
       if (timer) clearInterval(timer)
       timer = undefined
       hide()

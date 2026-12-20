@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +19,111 @@ const waitFor = async (window, predicate, label, timeout = 8000) => {
     await wait(100)
   }
   throw new Error(`Timed out waiting for ${label}.`)
+}
+
+const previewDriver = (window) => {
+  const js = (source) => window.webContents.executeJavaScript(source)
+  const ready = (selector) => waitFor(window, `!!document.querySelector(${JSON.stringify(selector)})`, selector)
+  const click = async (selector) => {
+    await ready(selector)
+    await js(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  }
+  return { js, ready, click }
+}
+
+// Release checks resolve only within this in-memory fixture. No network or installer.
+const checkAutomaticUpdates = async (window) => {
+  const { js, ready, click } = previewDriver(window)
+  const toggle = '[data-option=auto-update]'
+  await ready(toggle + '[aria-checked=false]')
+  await js(`(() => {
+    const updates = window.vault.updates
+    const state = window.updateFixture = { checks: 0, downloads: [], installs: [] }
+    const release = { version: '1.0.0', available: true, ready: false, checkedAt: Date.now(),
+      name: 'PZ-Vault-Portable-1.0.0-x64.exe', portable: true, sha256: 'A'.repeat(64) }
+    updates.check = async () => {
+      state.checks++
+      if (state.checks === 1) await new Promise(resolve => { state.resolve = resolve })
+      return { ...release, sha256: state.checks === 1 ? release.sha256 : 'B'.repeat(64) }
+    }
+    updates.download = async version => {
+      state.downloads.push(version)
+      return { ...release, ready: true, sha256: 'B'.repeat(64) }
+    }
+    updates.install = async version => { state.installs.push(version); return false }
+  })()`)
+  await click(toggle)
+  await waitFor(window, "typeof window.updateFixture.resolve === 'function'", 'in-flight automatic check')
+  await click(toggle)
+  await ready(toggle + '[aria-checked=false]')
+  await js('window.updateFixture.resolve()')
+  await ready('[data-update=download]:enabled')
+  assert.deepEqual(await js('window.updateFixture.downloads'), [])
+  // Even a manual click must stop for a changed digest at the same version.
+  await click('[data-update=download]')
+  await waitFor(window, "window.updateFixture.checks === 2 && !!document.querySelector('[data-update=download]:enabled')", 'changed release review')
+  assert.deepEqual(await js('window.updateFixture.downloads'), [])
+  await click(toggle)
+  await ready('[data-update=install]:enabled')
+  const result = await js('(({ checks, downloads, installs }) => ({ checks, downloads, installs }))(window.updateFixture)')
+  assert.deepEqual(result, { checks: 3, downloads: ['1.0.0'], installs: [] })
+  await click(toggle)
+  await ready(toggle + '[aria-checked=false]')
+  console.log('AUTO_UPDATE_PREVIEW_PASS', JSON.stringify(result))
+}
+
+// Renderer only. Replace the browser preview guard with a recorder, never a real launch bridge.
+const checkQuickStart = async (window) => {
+  const { js, ready, click } = previewDriver(window)
+  await ready('[data-option=quick][aria-checked=false]')
+  await js(`(async () => {
+    const guard = window.vault.guard
+    const warning = await guard.inspect()
+    if (warning.token !== 'fixture' || !warning.requiresAcknowledgement) throw new Error('Expected preview guard')
+    const clean = { ...warning, requiresAcknowledgement: false, findings: [] }
+    const state = window.quickFixture = { calls: [], inspections: [] }
+    guard.inspect = async () => {
+      const mode = state.mode
+      state.inspections.push(mode)
+      if (mode === 'leave') await new Promise(resolve => { state.release = resolve })
+      return { ...(mode === 'warning' ? warning : clean), token: 'fixture-' + mode }
+    }
+    guard.launch = async (token, acknowledged) => {
+      state.calls.push([token, acknowledged])
+      return { ok: true, message: '模拟启动完成', output: '' }
+    }
+  })()`)
+  const open = async (mode) => {
+    await js(`window.quickFixture.mode = ${JSON.stringify(mode)}`)
+    await click('.sidebar nav:first-of-type .nav-item:first-child')
+    await click('.hero-actions .launch-button:enabled')
+  }
+  await open('default')
+  await ready('[data-guard-launch]:enabled')
+  assert.deepEqual(await js('window.quickFixture.calls'), [])
+  await click('[aria-label=设置]')
+  await click('[data-option=quick]')
+  await ready('[data-option=quick][aria-checked=true]')
+  await open('clean')
+  await ready('[data-workspace=guard] .la-card .la-main:not([data-guard-launch])')
+  const clean = [['fixture-clean', false]]
+  assert.deepEqual(await js('window.quickFixture.calls'), clean)
+  await open('warning')
+  await ready('[data-guard-launch]:disabled')
+  await click('.la-accept input')
+  await ready('[data-guard-launch]:enabled')
+  assert.deepEqual(await js('window.quickFixture.calls'), clean)
+  await click('[data-guard-launch]')
+  await ready('[data-workspace=guard] .la-card .la-main:not([data-guard-launch])')
+  await open('leave')
+  await waitFor(window, "typeof window.quickFixture.release === 'function'", 'pending quick inspection')
+  await click('[data-nav=tasks]')
+  await waitFor(window, "!document.querySelector('[data-workspace=guard]')", 'left guard')
+  await js('window.quickFixture.release()')
+  const { inspections, calls } = await js('({ inspections: window.quickFixture.inspections, calls: window.quickFixture.calls })')
+  assert.deepEqual(inspections, ['default', 'clean', 'warning', 'leave'])
+  assert.deepEqual(calls, [...clean, ['fixture-warning', true]])
+  console.log('QUICK_START_PREVIEW_PASS', JSON.stringify({ inspections, calls }))
 }
 
 const finishFiniteAnimations = (window) => window.webContents.executeJavaScript(`
@@ -64,7 +170,7 @@ const main = async () => {
     show: false,
     frame: false,
     backgroundColor: '#060a08',
-    webPreferences: { backgroundThrottling: false }
+    webPreferences: { backgroundThrottling: false, partition: 'ui-visual-smoke' }
   })
   const captureFrame = async (name) => {
     await revealFinalFrame(window)
@@ -242,6 +348,9 @@ const main = async () => {
   await window.webContents.executeJavaScript("document.querySelector('.command-trigger')?.click()")
   await waitFor(window, "Boolean(document.querySelector('.command-palette'))", 'command palette')
   captures.push(await captureFrame('command-palette'))
+  await window.loadURL(`${baseUrl}?view=settings`)
+  await checkAutomaticUpdates(window)
+  await checkQuickStart(window)
   console.log(`UI_VISUAL_SMOKE=${JSON.stringify({ outputRoot, width: 1440, height: 900, captures })}`)
   window.destroy()
   await server.close()

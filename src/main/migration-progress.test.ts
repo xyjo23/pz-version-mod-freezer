@@ -102,6 +102,52 @@ test('an unexpected file added while paused cannot be published as part of the m
   assert.equal(await fs.readFile(path.join(dest, 'added.dll'), 'utf8'), 'extra data')
 })
 
+test('an independent copy becoming a hard link during a final pause is rejected', async t => {
+  const { source, dest, root, file } = await fixture(t)
+  const other = path.join(root, 'other')
+  let paused = false
+  const progress = new MigrationProgress({
+    progress: () => {},
+    async checkpoint() {
+      if (!paused) return false
+      paused = false
+      await fs.link(path.join(dest, file), other)
+      return true
+    }
+  })
+  await progress.copyTree(source, dest, '游戏')
+  paused = true
+  await assert.rejects(progress.checkpoint(), /暂停期间文件发生变化/)
+  assert.deepEqual(await fs.readFile(other), block)
+})
+
+test('generated manifests and workshop directories are covered at a final pause', async t => {
+  const { source, dest } = await fixture(t)
+  const manifests = path.join(dest, 'manifests')
+  const manifest = path.join(manifests, 'game.sha256.csv')
+  let action: (() => Promise<void>) | undefined
+  const progress = new MigrationProgress({
+    progress: () => {},
+    async checkpoint() {
+      const work = action
+      if (!work) return false
+      action = undefined
+      await work()
+      return true
+    }
+  })
+  await progress.prepareDirectory(dest)
+  await progress.prepareDirectory(path.join(dest, 'cache'))
+  await progress.copyTree(source, path.join(dest, 'cache', 'mods', 'Fixture'), '工坊 MOD')
+  await progress.prepareDirectory(manifests)
+  await progress.hashManifest(source, manifest, '游戏')
+  action = async () => {}
+  await progress.checkpoint()
+  action = () => fs.appendFile(manifest, 'extra')
+  await assert.rejects(progress.checkpoint(), /暂停期间文件发生变化/)
+  assert.match(await fs.readFile(manifest, 'utf8'), /extra$/)
+})
+
 test('interrupted copies only reuse independently verified static resources', async t => {
   const { source, root, dest, file } = await fixture(t)
   const prior = path.join(root, 'old-game')

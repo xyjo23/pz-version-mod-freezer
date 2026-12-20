@@ -130,6 +130,35 @@ async function main() {
     assert.equal((await fs.stat(path.join(target, file))).nlink, 1)
   }
 
+  // The final pause must cover the stage itself, launcher-generated files
+  // and directories as well as the copied payload. Retain unexpected data.
+  for (const [mode, file, reason] of [
+    ['SafeCopy', 'unregistered.txt', /未登记文件/],
+    ['FastLink', path.join('backups', 'unregistered.txt'), /未登记文件/],
+    ['FastLink', path.join('reports', 'quick-migration-analysis.json'), /文件发生变化/]
+  ] as const) {
+    const probe = { ...request, mode, label: 'check-' + file, protectSaves: false }
+    const destination = (await previewMigration(probe)).targetPath!
+    const folder = path.join(root, '.staging', path.basename(destination) + '.pzvault-stage')
+    const changed = controls(s => s.phase === '提交前复核', async () => {
+      await fs.appendFile(path.join(folder, file), 'added while paused')
+    })
+    const rejected = await executeMigration(probe, changed.control)
+    assert(changed.hit() && !changed.sealed())
+    assert.equal(rejected.ok, false)
+    assert.match(rejected.output, reason)
+    assert(!existsSync(destination))
+    assert.equal((await getSnapshot()).config?.FreezeRoot, target)
+    const [saved] = (await fs.readdir(archived)).filter(name => name.startsWith(path.basename(destination)))
+    assert.match(await fs.readFile(path.join(archived, saved, file), 'utf8'), /added while paused$/)
+  }
+  for (const mode of ['SafeCopy', 'FastLink'] as const) {
+    const unchanged = controls(s => s.phase === '提交前复核', async () => { await wait(10) })
+    const committed = await executeMigration({ ...request, mode, label: 'unchanged-' + mode, protectSaves: false }, unchanged.control)
+    assert.equal(committed.ok, true, committed.output)
+    assert(unchanged.hit() && unchanged.sealed())
+  }
+
   for (const mode of ['FastLink', 'Deduplicate'] as const) {
     const phase = mode === 'FastLink' ? '复制薄版存档与配置' : '复制游戏文件'
     const run = controls(s => s.phase === phase && s.completedBytes > 0 && !!s.totalBytes && s.completedBytes < s.totalBytes, async () => {
@@ -148,7 +177,8 @@ async function main() {
   }
   console.log('MIGRATION_PROGRESS_E2E=' + JSON.stringify({
     root, pendingBackupHidden: true, backupNameCollisionProtected: true, unpublishedCancellation: true, copyResumed: true, staleJarAndSaveRejected: true,
-    verifiedFilesReused: 1, deduplicated: true, thin: true, commitLocked: true
+    verifiedFilesReused: 1, deduplicated: true, thin: true, commitLocked: true,
+    unexpectedStageEntriesRejected: true, changedReportRejected: true, unchangedFinalPauseResumed: true
   }))
 }
 

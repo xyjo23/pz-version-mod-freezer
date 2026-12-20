@@ -203,7 +203,9 @@ const inspectMigration = async (request: MigrationRequest): Promise<MigrationPre
     }
     await validateLibrary(snapshot.managerRoot, steam.gamePath, steam.cachePath, steam.workshopPath)
     if (request.mode === 'FastLink') warnings.push('Steam 原版会自动更新，不能作为薄版本的稳定基础；请先创建完整冻结版。')
-    if (request.protectSaves) warnings.push('存档保护已开启：Saves、配置和运行时缓存始终使用独立复制。')
+    if (steam.cachePath) warnings.push(request.protectSaves
+      ? '存档保护已开启，迁移前将额外创建存档快照。'
+      : '存档将独立复制。如需额外快照，请先在设置中开启存档保护。')
     const targetPath = buildTargetPath(snapshot.managerRoot, steam.version, steam.buildId, request.label)
     if (existsSync(targetPath)) warnings.push('目标版本目录已经存在，请修改新版本目录名称。')
     if (!isAsciiPath(targetPath)) warnings.push('Project Zomboid 无法可靠解析含中文或其他非 ASCII 字符的 -cachedir 路径；请把版本管理目录移动到纯英文路径。')
@@ -236,7 +238,9 @@ const inspectMigration = async (request: MigrationRequest): Promise<MigrationPre
   if (source.config.StorageMode === 'ThinReference') {
     warnings.push('当前来源本身是薄版本。为避免形成依赖链，请选择它所依赖的完整冻结版。')
   }
-  if (request.protectSaves) warnings.push('存档保护已开启：来源存档会完整复制到新版本，不参与共享。')
+  warnings.push(request.protectSaves
+    ? '存档保护已开启，迁移前将额外创建存档快照。'
+    : '存档将独立复制。如需额外快照，请先在设置中开启存档保护。')
   const targetPath = buildTargetPath(snapshot.managerRoot, source.config.Version ?? 'unknown', source.config.BuildID ?? 'unknown', request.label)
   if (existsSync(targetPath)) warnings.push('目标版本目录已经存在，请修改新版本目录名称。')
   if (!isAsciiPath(targetPath)) warnings.push('Project Zomboid 无法可靠解析含中文或其他非 ASCII 字符的 -cachedir 路径；请把版本管理目录移动到纯英文路径。')
@@ -331,6 +335,7 @@ const backupMutableData = async (progress: MigrationProgress, managerRoot: strin
 }
 
 const writeRegisteredConfig = async (
+  progress: MigrationProgress,
   managerRoot: string,
   workingRoot: string,
   targetRoot: string,
@@ -359,10 +364,8 @@ const writeRegisteredConfig = async (
     SharePackageDigest: undefined,
     ...overrides
   }
-  await fs.mkdir(path.join(workingRoot, 'metadata'), { recursive: true })
-  await fs.mkdir(path.join(workingRoot, 'reports'), { recursive: true })
-  await fs.mkdir(path.join(workingRoot, 'backups'), { recursive: true })
-  await atomicWriteJsonIfChanged(path.join(workingRoot, 'metadata', 'freeze.json'), config)
+  for (const name of ['metadata', 'reports', 'backups']) await progress.prepareDirectory(path.join(workingRoot, name))
+  await progress.writeGenerated(path.join(workingRoot, 'metadata', 'freeze.json'), config)
   return config
 }
 
@@ -410,7 +413,7 @@ const migrateFromFrozen = async (request: MigrationRequest, workingRoot: string,
     if (existsSync(path.join(source.root, 'manifests'))) await progress.copyTree(path.join(source.root, 'manifests'), path.join(workingRoot, 'manifests'), '校验清单')
     if (existsSync(path.join(source.root, 'metadata'))) await progress.copyTree(path.join(source.root, 'metadata'), path.join(workingRoot, 'metadata'), '版本元数据', { ignore: ['freeze.json', 'dedup.json', 'dedup-pending.json'] })
     await progress.begin('写入版本配置')
-    await writeRegisteredConfig(managerRoot, workingRoot, targetRoot, source.config, request.mode, request.label!)
+    await writeRegisteredConfig(progress, managerRoot, workingRoot, targetRoot, source.config, request.mode, request.label!)
     const description = request.mode === 'Deduplicate' ? '已复制游戏并隔离 MOD、配置和存档。' : '安全完整复制完成；游戏、MOD、配置与存档均为独立文件。'
     return `${description}${saveBackup ? `\n迁移前存档快照：${saveBackup}` : ''}`
   }
@@ -430,7 +433,7 @@ const migrateFromFrozen = async (request: MigrationRequest, workingRoot: string,
   const hardLinkedModFiles = referencedMods.reduce((sum, mod) => sum + (mod.linkedFiles ?? 0), 0)
   const copiedModFiles = referencedMods.reduce((sum, mod) => sum + (mod.copiedFiles ?? 0), 0)
   await progress.begin('写入薄版引用记录')
-  const config = await writeRegisteredConfig(managerRoot, workingRoot, targetRoot, source.config, request.mode, request.label!, {
+  const config = await writeRegisteredConfig(progress, managerRoot, workingRoot, targetRoot, source.config, request.mode, request.label!, {
     GamePath: plan.sourceGamePath,
     CachePath: targetCache,
     StorageMode: 'ThinReference',
@@ -449,8 +452,8 @@ const migrateFromFrozen = async (request: MigrationRequest, workingRoot: string,
     WorkshopProjectCount: new Set(referencedMods.flatMap((mod) => mod.workshopId ? [mod.workshopId] : [])).size
   })
   const record = { schemaVersion: 2, createdAt: new Date().toISOString(), source: source.root, target: targetRoot, storageMode: config.StorageMode, analysis: plan.analysis, referencedMods }
-  await atomicWriteJsonIfChanged(path.join(workingRoot, 'metadata', 'reuse-record.json'), record)
-  await atomicWriteJsonIfChanged(path.join(workingRoot, 'reports', 'quick-migration-analysis.json'), plan.analysis)
+  await progress.writeGenerated(path.join(workingRoot, 'metadata', 'reuse-record.json'), record)
+  await progress.writeGenerated(path.join(workingRoot, 'reports', 'quick-migration-analysis.json'), plan.analysis)
   return `快速薄版本创建完成：游戏核心引用 ${plan.analysis.sourceGameFiles} 个文件；可用 MOD ${referencedMods.length} 个根目录，硬链接 ${hardLinkedModFiles} 个文件、回退复制 ${copiedModFiles} 个；独立数据 ${plan.analysis.copiedMutableFiles} 个文件。${plan.analysis.missingModIds.length ? ` 启用上下文仍有 ${plan.analysis.missingModIds.length} 个 Mod ID 在来源中缺失，证据已写入分析报告。` : ''}基础冻结版不可移动或删除。${saveBackup ? `\n迁移前存档快照：${saveBackup}` : ''}`
 }
 
@@ -471,7 +474,7 @@ const migrateFromSteam = async (request: MigrationRequest, steam: SteamInstallat
     : null
   await progress.copyTree(steam.gamePath, gameWorking, '游戏文件', { oldGame })
   if (existsSync(steam.cachePath)) await progress.copyTree(steam.cachePath, cacheWorking, '缓存与存档')
-  else await fs.mkdir(cacheWorking, { recursive: true })
+  else await progress.prepareDirectory(cacheWorking)
 
   let localizedMods = 0
   const workshopPath = steam.workshopPath
@@ -489,15 +492,16 @@ const migrateFromSteam = async (request: MigrationRequest, steam: SteamInstallat
   }
 
   await progress.begin('复核 Steam 和游戏身份')
-  await fs.mkdir(metadataWorking, { recursive: true })
-  await fs.copyFile(steam.manifestPath, path.join(metadataWorking, 'appmanifest_108600.original.acf'))
+  await progress.prepareDirectory(metadataWorking)
+  await progress.transfer(steam.manifestPath, path.join(metadataWorking, 'appmanifest_108600.original.acf'))
   const versionFile = path.join(steam.cachePath, 'version.txt')
-  if (existsSync(versionFile)) await fs.copyFile(versionFile, path.join(metadataWorking, 'game-version.txt'))
+  if (existsSync(versionFile)) await progress.transfer(versionFile, path.join(metadataWorking, 'game-version.txt'))
   const frozenIdentity = await readGameIdentity(gameWorking, steam.buildId, cacheWorking)
   if (frozenIdentity.version !== steam.version || frozenIdentity.revision !== steam.revision || frozenIdentity.jarSha256 !== steam.gameJarSha256) {
     throw new Error(`冻结后身份复核失败：来源 ${steam.version}/${steam.revision ?? 'unknown'}，目标 ${frozenIdentity.version}/${frozenIdentity.revision ?? 'unknown'}`)
   }
-  await atomicWriteJsonIfChanged(path.join(metadataWorking, 'game-identity.json'), frozenIdentity)
+  await progress.writeGenerated(path.join(metadataWorking, 'game-identity.json'), frozenIdentity)
+  await progress.prepareDirectory(manifestsWorking)
   const gameFiles = await progress.hashManifest(gameWorking, path.join(manifestsWorking, 'game.sha256.csv'), '游戏')
   const modFiles = await progress.hashManifest(path.join(cacheWorking, 'mods'), path.join(manifestsWorking, 'mods.sha256.csv'), 'MOD')
   const config: FreezeConfig & Record<string, unknown> = {
@@ -523,9 +527,9 @@ const migrateFromSteam = async (request: MigrationRequest, steam: SteamInstallat
     SourceCache: steam.cachePath,
     SourceSteamManifest: steam.manifestPath
   }
-  await writeRegisteredConfig(managerRoot, workingRoot, targetRoot, config, request.mode, request.label!)
+  await writeRegisteredConfig(progress, managerRoot, workingRoot, targetRoot, config, request.mode, request.label!)
   const report = { schemaVersion: 1, createdAt: new Date().toISOString(), source: 'Steam', gameFiles, modFiles, localizedMods, saveProtection: request.protectSaves }
-  await atomicWriteJsonIfChanged(path.join(workingRoot, 'reports', 'creation-summary.json'), report)
+  await progress.writeGenerated(path.join(workingRoot, 'reports', 'creation-summary.json'), report)
   return `Steam 原版安全复制完成。游戏文件 ${gameFiles} 个，MOD 文件 ${modFiles} 个，本地化 MOD 根目录 ${localizedMods} 个。\n新版本目录：${targetRoot}${saveBackup ? `\n迁移前存档快照：${saveBackup}` : ''}`
 }
 
@@ -625,14 +629,13 @@ export const executeMigration = async (request: MigrationRequest, control?: Migr
     await fs.mkdir(stage)
     stageIdentity = identity(await fs.lstat(stage, { bigint: true }))
     workingRoot = stage
-    await progress.watchDirectory(workingRoot)
+    await progress.watchDirectory(workingRoot, false, true)
     await writeTransaction(workingRoot, preview.targetPath, resumeKey, 'copying')
     await progress.watchFile(path.join(workingRoot, '.pzvault-migration.json'))
     let output = request.sourceType === 'Steam'
       ? await migrateFromSteam(request, await detectSteamInstallation(), workingRoot, preview.targetPath, managerRoot, progress, oldGame)
       : await migrateFromFrozen(request, workingRoot, preview.targetPath, managerRoot, progress, oldGame)
     if (progress.reusedFiles) output += '\n已核验并复用上次中断前复制的游戏资源 ' + progress.reusedFiles + ' 个，共 ' + formatBytes(progress.reusedBytes) + '。'
-    await progress.watchFile(path.join(workingRoot, 'metadata', 'freeze.json'))
     await progress.begin('提交前复核')
     progress.seal('提交完整版本')
     await writeTransaction(workingRoot, preview.targetPath, resumeKey, 'ready')

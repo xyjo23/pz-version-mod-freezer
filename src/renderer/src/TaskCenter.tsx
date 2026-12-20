@@ -29,16 +29,21 @@ export function useTaskFeed(visible: boolean) {
     const id = ++request.current
     try {
       const next = await window.vault.tasks.list()
-      if (request.current === id) setFeed(next)
+      if (request.current === id) setFeed(old => JSON.stringify(old) === JSON.stringify(next) ? old : next)
     } catch {
       if (request.current === id) setFeed(old => ({ ...old, warning: '无法读取任务状态，请稍后刷新。' }))
     }
   }, [])
-  const busy = feed.jobs.some(isOngoing)
+  const busy = feed.jobs.some(job => isOngoing(job) && job.state !== 'paused')
   useEffect(() => {
-    void refresh()
-    const timer = window.setInterval(refresh, visible || busy ? 800 : 5000)
-    return () => { window.clearInterval(timer); request.current++ }
+    let cancelled = false
+    let timer: number
+    const poll = async () => {
+      await refresh()
+      if (!cancelled) timer = window.setTimeout(poll, visible || busy ? 800 : 5000)
+    }
+    void poll()
+    return () => { cancelled = true; window.clearTimeout(timer); request.current++ }
   }, [refresh, visible, busy])
   return { ...feed, refresh }
 }

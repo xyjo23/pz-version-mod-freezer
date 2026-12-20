@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.13.0-preview.1 - 2026-12-20
+
+- Added a task center with local history, migration and download controls, phase progress, transfer rates and estimated time remaining.
+- Revalidate source and staging data after pauses. Interrupted migrations can reuse verified static files after a fresh review. Retrying preserves current save protection preferences.
+- Added light, dark and system themes, compact layout and motion controls.
+- Added optional stable release checks, verified downloads with an idle timeout and explicit confirmation before installation.
+- Added opt-in guarded quick launch, a desktop session timer and per-version Java Agent management, including local ZombieBuddy JAR discovery. No native loader installation.
+
 ## 0.12.0-preview.1 - 2026-12-20
 
 - Added offline server INI and static sandbox editing, ordered loadouts, local port and firewall checks, protected backups and interrupted-write recovery.
