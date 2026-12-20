@@ -10,6 +10,7 @@ const execFileAsync = promisify(execFile)
 
 export type SteamClientReadiness = {
   started: boolean
+  waited: boolean
   steamPid: number
   helperPid: number
   message: string
@@ -24,10 +25,16 @@ type EnsureSteamClientOptions = {
   start?: (executable: string) => Promise<void>
 }
 
-const startSteam = async (executable: string): Promise<void> => {
+export const startSteam = (executable: string): Promise<void> => new Promise((resolve, reject) => {
   const child = spawn(executable, [], { detached: true, stdio: 'ignore', windowsHide: true })
-  child.unref()
-}
+  // ChildProcess emits asynchronous errors when the client disappears or
+  // Windows refuses to start it. Propagate them to the launch failure tracker.
+  child.once('error', reject)
+  child.once('spawn', () => {
+    child.unref()
+    resolve()
+  })
+})
 
 export const readSteamActiveUser = async (): Promise<number> => {
   try {
@@ -41,7 +48,7 @@ export const readSteamActiveUser = async (): Promise<number> => {
 
 export const ensureSteamClientRunning = async (steamPath: string, options: EnsureSteamClientOptions = {}): Promise<SteamClientReadiness> => {
   const executable = path.join(steamPath, 'steam.exe')
-  if (!existsSync(executable) && !options.start) throw new Error(`Steam 客户端程序不存在：${executable}`)
+  if (!options.start && !existsSync(executable)) throw new Error(`Steam 客户端程序不存在：${executable}`)
 
   const listPids = options.listPids ?? listProcessIds
   const getActiveUser = options.getActiveUser ?? readSteamActiveUser
@@ -53,7 +60,7 @@ export const ensureSteamClientRunning = async (steamPath: string, options: Ensur
   const initialHelpers = await listPids('steamwebhelper.exe')
   const initialActiveUser = await getActiveUser()
   if (initialSteam.length && initialHelpers.length && initialActiveUser > 0) {
-    return { started: false, steamPid: initialSteam[0], helperPid: initialHelpers[0], message: 'Steam 客户端已在运行。' }
+    return { started: false, waited: false, steamPid: initialSteam[0], helperPid: initialHelpers[0], message: 'Steam 客户端已在运行。' }
   }
 
   if (!initialSteam.length) await start(executable)
@@ -65,6 +72,7 @@ export const ensureSteamClientRunning = async (steamPath: string, options: Ensur
       if (settleMs > 0) await delay(settleMs)
       return {
         started: !initialSteam.length,
+        waited: true,
         steamPid: steamPids[0],
         helperPid: helperPids[0],
         message: initialSteam.length ? 'Steam 客户端已完成启动准备。' : '已启动 Steam 客户端并完成启动准备。'

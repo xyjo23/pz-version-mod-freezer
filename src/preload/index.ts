@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-import type { LauncherAction, VaultApi } from '../shared/types'
+import type { VaultApi } from '../shared/types'
 
 const api: VaultApi = {
   preservation: {
@@ -14,7 +14,26 @@ const api: VaultApi = {
   },
   getSnapshot: () => ipcRenderer.invoke('vault:get-snapshot'),
   detectSteam: () => ipcRenderer.invoke('vault:detect-steam'),
-  launchSteam: () => ipcRenderer.invoke('vault:launch-steam'),
+  downloads: {
+    search: (...args) => ipcRenderer.invoke('downloads:search', ...args),
+    open: (...args) => ipcRenderer.invoke('downloads:open', ...args),
+    start: (...args) => ipcRenderer.invoke('downloads:start', ...args),
+    list: (...args) => ipcRenderer.invoke('downloads:list', ...args),
+    control: (...args) => ipcRenderer.invoke('downloads:control', ...args),
+    importZip: (...args) => ipcRenderer.invoke('downloads:importZip', ...args)
+  },
+  packages: {
+    inspect: (...args) => ipcRenderer.invoke('packages:inspect', ...args),
+    install: (...args) => ipcRenderer.invoke('packages:install', ...args),
+    installed: (...args) => ipcRenderer.invoke('packages:installed', ...args),
+    change: (...args) => ipcRenderer.invoke('packages:change', ...args)
+  },
+  guard: {
+    inspect: contextPath => ipcRenderer.invoke('guard:inspect', contextPath),
+    repair: token => ipcRenderer.invoke('guard:repair', token),
+    launch: (token, accepted) => ipcRenderer.invoke('guard:launch', token, accepted)
+  },
+  sessions: () => ipcRenderer.invoke('vault:list-sessions'),
   validateSteam: () => ipcRenderer.invoke('vault:validate-steam'),
   openPath: (targetPath: string) => ipcRenderer.invoke('vault:open-path', targetPath),
   listCurrentMods: () => ipcRenderer.invoke('vault:list-current-mods'),
@@ -27,7 +46,7 @@ const api: VaultApi = {
   createModProfile: (name: string, contextPath?: string) => ipcRenderer.invoke('vault:create-mod-profile', name, contextPath),
   compareModProfile: (profileId: string, contextPath?: string) => ipcRenderer.invoke('vault:compare-mod-profile', profileId, contextPath),
   applyModProfile: (profileId: string, previewToken: string, contextPath?: string) => ipcRenderer.invoke('vault:apply-mod-profile', profileId, previewToken, contextPath),
-  undoModProfile: () => ipcRenderer.invoke('vault:undo-mod-profile'),
+  undoModProfile: id => ipcRenderer.invoke('vault:undo-mod-profile', id),
   exportModProfile: (profileId: string) => ipcRenderer.invoke('vault:export-mod-profile', profileId),
   importModProfile: () => ipcRenderer.invoke('vault:import-mod-profile'),
   listVersions: () => ipcRenderer.invoke('vault:list-versions'),
@@ -40,7 +59,6 @@ const api: VaultApi = {
   previewMigration: (request) => ipcRenderer.invoke('vault:preview-migration', request),
   executeMigration: (request) => ipcRenderer.invoke('vault:execute-migration', request),
   chooseManagerRoot: () => ipcRenderer.invoke('vault:choose-root'),
-  runAction: (action: LauncherAction) => ipcRenderer.invoke('vault:run-action', action),
   openLogs: () => ipcRenderer.invoke('vault:open-logs'),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
   toggleMaximizeWindow: () => ipcRenderer.invoke('window:toggle-maximize'),

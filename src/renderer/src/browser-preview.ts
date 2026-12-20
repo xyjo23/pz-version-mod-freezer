@@ -54,6 +54,10 @@ export const installBrowserPreviewApi = (): void => {
   if (!import.meta.env.DEV || window.vault) return
 
   const now = new Date().toISOString()
+  const task: import('../../shared/mod-download').DownloadTask = {
+    id: 'sample', source: 'Local', name: 'RiversideTools.zip', status: 'completed', received: 351893, total: 351893,
+    sha256: 'CB23'.repeat(16), error: null, createdAt: now
+  }
   const previewOnly = async (): Promise<never> => { throw new Error('界面预览不会写入文件。') }
   const api: VaultApi = {
     preservation: {
@@ -80,7 +84,33 @@ export const installBrowserPreviewApi = (): void => {
     },
     getSnapshot: async () => previewSnapshot,
     detectSteam: async () => ({ detected: true, issue: null, steamPath: 'E:\\apps\\games', libraryPath: 'E:\\apps\\games', manifestPath: 'E:\\apps\\games\\steamapps\\appmanifest_108600.acf', gamePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid', executablePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid\\ProjectZomboid64.exe', workshopPath: 'E:\\apps\\games\\steamapps\\workshop\\content\\108600', cachePath: 'C:\\Users\\victor\\Zomboid', version: '42.22.2', fullVersion: '42.22.2 3d39148846', revision: '3d39148846', gameJarSha256: 'PREVIEW', identityStatus: 'verified', cachedVersion: '42.22.2', cachedRevision: '3d39148846', buildId: '26486631', installedAt: new Date(Date.now() - 86400000 * 4).toISOString(), workshopProjectCount: 154 }),
-    launchSteam: async () => true,
+    downloads: {
+      search: async () => [], open: previewOnly, start: previewOnly, importZip: previewOnly, control: previewOnly, list: async () => [task]
+    },
+    packages: {
+      installed: async () => [], install: previewOnly, change: previewOnly,
+      inspect: async target => ({
+        target, token: 'sample', task, luaFiles: 2, warnings: [],
+        items: [{ id: 'sample', name: '河畔镇工具包', modId: 'RiversideTools', files: 36, bytes: 385271, requires: [], blocker: null, update: null }]
+      })
+    },
+    guard: {
+      inspect: async () => ({
+        token: 'fixture', checkedAt: now, source: 'Frozen', sourceLabel: '冻结版 · 生存测试', version: '42.21.0', buildId: '25485521',
+        canLaunch: true, requiresAcknowledgement: true, checkedFiles: 25410, installedMods: 3, scopeLabel: '存档清单',
+        context: previewModCenter.activeContext, contexts: [previewModCenter.activeContext!],
+        repair: null, integrityPath: null, compatibilityPath: null,
+        findings: [{ severity: 'warning', category: 'version', title: '地图资源存在覆盖', summary: '两个 MOD 定义了相同地图资源。', action: '请先使用存档副本验证。', modIds: ['MapA', 'MapB'] }]
+      }),
+      launch: previewOnly, repair: previewOnly
+    },
+    sessions: async () => [{
+      id: 'mock', source: 'Frozen', version: '42.21.0', buildId: '25485521', context: 'save', modIds: ['MapA', 'MapB'],
+      startedAt: now, updatedAt: now, endedAt: now, pid: 4200, exitCode: 1, status: 'crash', summary: '游戏在主菜单后异常退出',
+      suggestion: '核对最近变更的 MOD，在副本中复测。', menuSeen: true, worldSeen: false,
+      evidence: [{ kind: 'lua', message: 'Example.lua · 42 · sample error', count: 2, modId: 'MapB' }],
+      limitations: ['日志关联无法单独确定退出原因。'], comparison: { sessionId: 'past', startedAt: now, version: '42.21.0', buildId: '25485521', versionChanged: false, added: ['MapB'], removed: [], orderChanged: false }
+    }],
     validateSteam: async () => true,
     openPath: async () => true,
     listCurrentMods: async () => [
@@ -101,7 +131,7 @@ export const installBrowserPreviewApi = (): void => {
     exportModProfile: async () => ({ canceled: false, ok: true, message: '已导出。', filePath: 'E:\\profile.pzprofile', profile: previewProfile }),
     importModProfile: async () => ({ canceled: false, ok: true, message: '已导入。', filePath: 'E:\\profile.pzprofile', profile: previewProfile }),
     listVersions: async (): Promise<FreezeVersionSummary[]> => [
-      { id: 'B42.12.3_build20489167', name: 'B42.21.0_build25485521_20261104_195505_长期生存主档', freezeRoot: previewSnapshot.config!.FreezeRoot, version: '42.12.3', buildId: '20489167', created: new Date().toISOString(), workshopProjectCount: 154, effectiveModCount: 287, origin: 'Managed', isActive: true, isHealthy: true },
+      { id: 'B42.12.3_build20489167', name: 'B42.21.0_build25485521_20261104_195505_长期生存主档', freezeRoot: previewSnapshot.config!.FreezeRoot, version: '42.12.3', buildId: '20489167', created: new Date().toISOString(), workshopProjectCount: 154, effectiveModCount: 287, origin: 'Managed', storageMode: 'FullCopy', isActive: true, isHealthy: true },
       { id: 'B41.78.16_buildLegacy', name: '共享包安装复核失败示例', freezeRoot: 'D:\\PZ_Freeze_Manager\\frozen\\B41.78.16', version: '41.78.16', buildId: 'legacy', created: new Date(Date.now() - 86400000 * 30).toISOString(), workshopProjectCount: 128, effectiveModCount: 164, origin: 'External', shareInstallStatus: 'Quarantined', isActive: false, isHealthy: false },
       { id: 'B42.10.0_challenge', name: '极寒冬季长期生存挑战与大型模组兼容性测试专用版本名称', freezeRoot: 'D:\\PZ_Freeze_Manager\\frozen\\B42.10.0', version: '42.10.0', buildId: '20311801', created: new Date(Date.now() - 86400000 * 12).toISOString(), workshopProjectCount: 141, effectiveModCount: 202, origin: 'Managed', isActive: false, isHealthy: true }
     ],
@@ -173,13 +203,6 @@ export const installBrowserPreviewApi = (): void => {
       return { ok: !blocked, action: request.mode === 'SafeCopy' ? 'MigrateSafe' : 'MigrateFast', message: blocked ? '迁移条件未满足。' : '版本迁移完成。', output: blocked ? '请检查版本名称、来源和迁移模式。' : '[PASS] Browser preview migration completed.', finishedAt: new Date().toISOString() }
     },
     chooseManagerRoot: async () => previewSnapshot,
-    runAction: async (action) => ({
-      ok: true,
-      action,
-      message: `${action} completed.`,
-      output: '[PASS] Browser preview action completed.',
-      finishedAt: new Date().toISOString()
-    }),
     openLogs: async () => true,
     minimizeWindow: async () => undefined,
     toggleMaximizeWindow: async () => undefined,

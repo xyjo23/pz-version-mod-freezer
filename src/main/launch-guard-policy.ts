@@ -1,0 +1,91 @@
+import { randomUUID } from 'node:crypto'
+
+import type { LaunchGuardApi, LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
+import type { ActionResult, CompatibilityReport, IntegrityReport, ModLoadoutMutationResult } from '../shared/types'
+
+const rank = { blocker: 0, warning: 1, unknown: 2 }
+
+export const collectGuardFindings = (
+  integrity: Pick<IntegrityReport, 'findings'>,
+  compatibility: Pick<CompatibilityReport, 'issues' | 'analysisContext'>,
+  additional: LaunchGuardFinding[] = []
+): LaunchGuardFinding[] => {
+  const findings = [...additional]
+  for (const { severity, category, title, summary, action } of integrity.findings) {
+    if (severity !== 'pass') findings.push({ severity, category, title, summary, action, modIds: [] })
+  }
+  for (const { severity, category, title, summary, action, modIds, appliesToScope } of compatibility.issues) {
+    if (!appliesToScope || severity === 'pass') continue
+    // Installed files alone cannot establish that two MODs will actually be used together.
+    const unbound = !compatibility.analysisContext && severity === 'blocker' && category !== 'identity'
+    findings.push({
+      severity: unbound ? 'unknown' : severity, category, title,
+      summary: unbound ? '未选定启用清单，仅发现安装项风险。' + summary : summary, action, modIds
+    })
+  }
+  return findings.sort((a, b) => rank[a.severity] - rank[b.severity])
+}
+
+type Inspection<T> = {
+  report: Omit<LaunchGuardReport, 'token' | 'canLaunch' | 'requiresAcknowledgement'>
+  fingerprint: string
+  target: T
+}
+
+type Ticket = { generation: number; token: string; fingerprint: string; contextPath?: string; allowed: boolean; acknowledge: boolean; repairToken: string | null }
+
+// One review per window. Consume it before any asynchronous work, even if the
+// user tries to launch twice or switches views during the second scan.
+export const createGuard = <T>(
+  inspect: (contextPath?: string) => Promise<Inspection<T>>,
+  launch: (current: Inspection<T>, recheck: () => Promise<Inspection<T>>) => Promise<ActionResult>,
+  repair: (current: Inspection<T>, repairToken: string) => Promise<ModLoadoutMutationResult>
+): LaunchGuardApi => {
+  let active: Ticket | undefined
+  let generation = 0
+  const consume = (token: string) => {
+    if (!active || token !== active.token) throw new Error('启动预览已失效，请重新检查。')
+    const review = active
+    active = undefined
+    return review
+  }
+  const verify = async (review: Ticket) => {
+    const current = await inspect(review.contextPath)
+    if (generation !== review.generation || current.fingerprint !== review.fingerprint) {
+      throw new Error('游戏版本、存档清单或 MOD 内容在预览后发生变化，请重新检查。')
+    }
+    return current
+  }
+  return {
+    inspect: async contextPath => {
+      active = undefined
+      const request = ++generation
+      if (contextPath !== undefined && (typeof contextPath !== 'string' || !contextPath)) throw new Error('请选择有效的检查范围。')
+      const { report, fingerprint } = await inspect(contextPath)
+      if (request !== generation) throw new Error('检查范围已切换。')
+      const token = randomUUID()
+      const allowed = !report.findings.some(f => f.severity === 'blocker')
+      const acknowledge = report.findings.some(f => f.severity !== 'blocker')
+      active = { generation, token, fingerprint, contextPath, allowed, acknowledge, repairToken: report.repair?.previewToken ?? null }
+      return { ...report, token, canLaunch: allowed, requiresAcknowledgement: acknowledge }
+    },
+    launch: async (token, acknowledged) => {
+      const review = consume(token)
+      if (!review.allowed) throw new Error('仍有阻断项，请先处理并复检。')
+      if (review.acknowledge && acknowledged !== true) throw new Error('请先核对警告和待验证项。')
+      const recheck = async () => {
+        const current = await verify(review)
+        if (current.report.findings.some(f => f.severity === 'blocker')) throw new Error('复检发现阻断项，已取消启动。')
+        return current
+      }
+      return launch(await recheck(), recheck)
+    },
+    repair: async token => {
+      const review = consume(token)
+      if (!review.repairToken) throw new Error('本次检查没有可执行的清单修复。')
+      const current = await verify(review)
+      if (current.report.repair?.previewToken !== review.repairToken) throw new Error('修复范围发生变化，请重新预览。')
+      return repair(current, review.repairToken)
+    }
+  }
+}

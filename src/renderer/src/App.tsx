@@ -1,4 +1,6 @@
 import {
+  Activity,
+  Download,
   Archive,
   ArrowRight,
   BookOpen,
@@ -40,11 +42,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { version as launcherVersion } from '../../../package.json'
 import type { ActionResult, AnalysisConfidence, CompatibilityContext, CompatibilityReport, CompatibilitySeverity, FileOverlapClassification, FreezeVersionSummary, IntegrityReport, LauncherAction, LauncherSnapshot, MigrationMode, MigrationPreview, MigrationSourceType, ModCenterEntry, ModCenterSnapshot, ModLoadoutPlan, ModProfile, ModProfileComparison, ModProfileListResult, ModSummary, SharePackageInspection, SteamInstallation } from '../../shared/types'
 import { IncrementWorkspace, SaveWorkspace } from './Preservation'
+import { DownloadWorkspace } from './DownloadWorkspace'
+import { GuardWorkspace, SessionWorkspace } from './LaunchWorkspace'
 import { VaultMark } from './VaultMark'
 import { layoutRadarItems } from './radar-layout'
 
 type Notice = { kind: 'success' | 'error'; text: string } | null
-type AppView = 'console' | 'mods' | 'versions' | 'maintenance' | 'help' | 'settings'
+type AppView = 'downloads' | 'guard' | 'sessions' | 'console' | 'mods' | 'versions' | 'maintenance' | 'help' | 'settings'
 type VersionDetailSelection = { kind: 'Steam' } | { kind: 'Frozen'; id: string }
 type HelpTopicId = 'getting-started' | 'console' | 'versions' | 'migration' | 'compatibility' | 'troubleshooting'
 type HelpTutorial = {
@@ -92,6 +96,7 @@ const helpTutorials: HelpTutorial[] = [
       ] },
       { title: '启动并验证', intro: '冻结版仍通过 Steam 身份启动，但游戏文件、缓存和存档来自隔离目录。', steps: [
         { title: '返回控制台启动', detail: '确认名称、版本和 Build 后点击“启动当前版本”，不要同时启动另一个 Project Zomboid 实例。冻结版需要 Steam 身份；若 Steam 未运行，启动器会先打开客户端并等待进入已登录状态。' },
+        { title: '核对启动守卫', detail: '选择要核对的存档或服务器清单。阻断项须先解决，警告和待验证项需确认后复检。可用的修复会先展示清单差异，确认后才备份和写入。选择范围不会自动读档或进服。' },
         { title: '阅读启动观察结果', detail: 'Steam 原版会等待进程出现，冷启动时请在 Steam 的“选择启动选项”窗口确认默认模式；检测到进程后继续观察 12 秒。显示“持续存活”只表示没有立即闪退；若未检测到或提前退出，终端会给出启动报告路径和本次新增的严重日志证据。' },
         { title: '检查游戏主菜单', detail: '进入游戏后核对右下角版本号，并在 MOD 页面确认启用列表与目标冻结版一致。' }
       ] }
@@ -152,6 +157,10 @@ const helpTutorials: HelpTutorial[] = [
     summary: '读取 B42 版本变体、依赖和文件覆盖证据，判断当前集合是否可用。',
     prerequisites: ['已切换到要检查的版本', 'Workshop 与本地 MOD 文件可访问', '如需对照存档或服务器，相关配置必须位于当前版本缓存中'],
     sections: [
+      { title: '找回缺失 MOD', intro: '在 MOD 下载页核对项目、作者、游戏版本和必要依赖。', steps: [
+        { title: '选择来源', detail: 'GitHub 支持公开 Release ZIP。工坊使用 Steam 页面确认，已安装的项目可走增量迁移。Nexus Mods 请在官网手动获取 ZIP 后导入。' },
+        { title: '安装与回滚', detail: '切换到受管完整冻结版，退出游戏后预览安装。含 Lua 时先确认可信来源。安装后单独启用。可在受管安装中检查新版、回滚或卸载，若有引用或文件被改动，请先核对。' }
+      ] },
       { title: '运行分析', intro: '分析器按游戏实际目录规则选择 MOD 版本，不会只看 Workshop 标题。', steps: [
         { title: '先查看 MOD 中心', detail: '搜索 Mod ID，核对 B42 生效层、依赖、被依赖关系、文件类型和内容摘要。浏览与重建数据库都是只读操作，不会执行 MOD。' },
         { title: '按需规划启用清单', detail: '选择一个明确的存档或服务器，编辑目标 Mod ID 后先生成安全预览。只有阻断项为零并再次确认，才会备份并原子更新该上下文；不会删除或改写 MOD 文件。' },
@@ -176,6 +185,7 @@ const helpTutorials: HelpTutorial[] = [
       { title: '启动或闪退', intro: '先区分启动器未拉起游戏、游戏启动后退出、进入存档后崩溃。', steps: [
         { title: '核对版本身份', detail: '查看控制台 Build、游戏主菜单版本以及目标服务器版本，三者必须匹配。' },
         { title: '读取启动报告', detail: '启动后在终端复制“启动报告”路径。报告记录来源、预期版本、PID、观察结论和对应 console.txt；它不会把历史错误自动归因于本次启动。' },
+        { title: '会话诊断', detail: '请保持启动器运行。会话页会标出主菜单和进入世界的日志证据、退出码、本次新增异常，以及与同范围上次正常会话的清单差异。关联项目只供排查，不能证明闪退责任。' },
         { title: '查看原始日志', detail: '再检查当前版本 cache 下的 console.txt。报告只摘录本次观察窗口内新增的高严重度行，普通警告和进入存档后的问题仍需结合原始日志。' },
         { title: '最小化验证', detail: '保留原版本不动，在副本或新测试版本中停用可疑 MOD，逐批恢复以定位问题。' }
       ] },
@@ -812,7 +822,8 @@ export const App = (): React.JSX.Element => {
   const [notice, setNotice] = useState<Notice>(null)
   const previewMode = import.meta.env.DEV ? new URLSearchParams(window.location.search) : null
   const previewView = previewMode?.get('view')
-  const [activeView, setActiveView] = useState<AppView>(['mods', 'versions', 'maintenance', 'help', 'settings'].includes(previewView ?? '') ? previewView as AppView : 'console')
+  const [missingMod, setMissingMod] = useState('')
+  const [activeView, setActiveView] = useState<AppView>(['downloads', 'guard', 'sessions', 'mods', 'versions', 'maintenance', 'help', 'settings'].includes(previewView ?? '') ? previewView as AppView : 'console')
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [commandQuery, setCommandQuery] = useState('')
   const [motionEnabled, setMotionEnabled] = useState(() => window.localStorage.getItem('pz-vault-motion-enabled') !== 'false')
@@ -1103,20 +1114,12 @@ export const App = (): React.JSX.Element => {
     }
   }
 
-  const perform = async (action: LauncherAction): Promise<void> => {
-    setBusyAction(action)
-    setLastResult(null)
-    if (showTerminal) setTerminalOpen(true)
-    try {
-      const result = await window.vault.runAction(action)
-      setLastResult(result)
-      setNotice({ kind: result.ok ? 'success' : 'error', text: result.message })
-      await refresh()
-    } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : '操作失败，请查看日志。' })
-    } finally {
-      setBusyAction(null)
-    }
+  const openGuard = () => {
+    setDrawerOpen(false)
+    setModsDrawerOpen(false)
+    setTerminalOpen(false)
+    setDetailSelection(null)
+    setActiveView('guard')
   }
 
   const runCompatibilityAnalysis = async (): Promise<void> => {
@@ -1250,6 +1253,9 @@ export const App = (): React.JSX.Element => {
   const selectedHelpTutorial = helpTutorials.find((topic) => topic.id === activeHelpTopic) ?? null
   const selectedHelpIndex = selectedHelpTutorial ? helpTutorials.findIndex((topic) => topic.id === selectedHelpTutorial.id) : -1
   const viewMeta: Record<AppView, { label: string; context: string }> = {
+    downloads: { label: 'MOD 下载', context: 'DOWNLOADS' },
+    guard: { label: '启动守卫', context: 'LAUNCH CHECK' },
+    sessions: { label: '会话诊断', context: 'SESSION HISTORY' },
     console: { label: '控制台', context: 'CURRENT ENVIRONMENT' },
     mods: { label: 'MOD 中心', context: 'EVIDENCE DATABASE' },
     versions: { label: '版本集合', context: 'VERSION REGISTRY' },
@@ -1261,6 +1267,8 @@ export const App = (): React.JSX.Element => {
     { view: 'console' as const, label: '控制台', detail: '当前版本、启动与环境状态', icon: LayoutDashboard },
     { view: 'mods' as const, label: 'MOD 中心', detail: '浏览证据、依赖与启用清单', icon: Database },
     { view: 'versions' as const, label: '版本集合', detail: '切换、导入与检查登记版本', icon: Boxes },
+    { view: 'downloads' as const, label: 'MOD 下载', detail: '查找来源、导入 ZIP 和管理安装', icon: Download },
+    { view: 'sessions' as const, label: '会话诊断', detail: '启动记录、退出状态和闪退证据', icon: Activity },
     { view: 'maintenance' as const, label: '维护工具', detail: '迁移、完整性、兼容性与共享包', icon: Wrench },
     { view: 'help' as const, label: '帮助中心', detail: '查看完整操作教程', icon: BookOpen },
     { view: 'settings' as const, label: '设置', detail: '界面、存档保护与日志', icon: Settings2 }
@@ -1269,7 +1277,8 @@ export const App = (): React.JSX.Element => {
   const filteredCommands = normalizedCommandQuery
     ? navigationCommands.filter((command) => `${command.label} ${command.detail} ${command.view}`.toLocaleLowerCase('zh-CN').includes(normalizedCommandQuery))
     : navigationCommands
-  const navigateTo = (view: AppView): void => {
+  const navigateTo = (view: AppView, query = ''): void => {
+    setMissingMod(query)
     setActiveView(view)
     setCommandPaletteOpen(false)
     setCommandQuery('')
@@ -1312,6 +1321,8 @@ export const App = (): React.JSX.Element => {
           </nav>
           <div className="nav-section-label utility-label">快捷入口</div>
           <nav>
+            <button data-nav="downloads" className={'nav-item ' + (activeView === 'downloads' ? 'active' : '')} aria-current={activeView === 'downloads' ? 'page' : undefined} onClick={() => navigateTo('downloads')}><Download /><span>MOD 下载</span><i /></button>
+            <button data-nav="sessions" className={'nav-item ' + (activeView === 'sessions' ? 'active' : '')} aria-current={activeView === 'sessions' ? 'page' : undefined} onClick={() => navigateTo('sessions')}><Activity /><span>会话诊断</span><i /></button>
             <button className={`nav-item ${activeView === 'help' ? 'active' : ''}`} aria-current={activeView === 'help' ? 'page' : undefined} onClick={() => navigateTo('help')}><BookOpen /><span>帮助</span><i /></button>
             <button className="nav-item" onClick={openEnvironment}><FolderCog /><span>版本详情</span></button>
           </nav>
@@ -1329,13 +1340,13 @@ export const App = (): React.JSX.Element => {
               {!snapshot ? (
                 <div className="loading-state"><LoaderCircle className="spin" />正在读取环境</div>
               ) : snapshot.activeSource === 'Steam' ? steam?.detected ? (
-                <><section className="hero-panel enter delay-1"><div className="hero-glow" /><div className="hero-content"><div className="status-pill success"><span />当前版本 · STEAM</div><h2>Steam 原版</h2><div className="build-line"><span>版本 {steam.version}</span><i /><span>Build {steam.buildId}</span></div><p className="hero-description">从统一版本集合启动；游戏文件由 Steam 管理，模组、存档和兼容性工具仍围绕当前版本工作。</p><div className="hero-actions"><button className="launch-button" disabled={isBusy} onClick={() => void perform('Launch')}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>STEAM MANAGED</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div><ConsoleVersionRadar versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} /></section>{steamMetricGrid}{consoleVersionTools}</>
+                <><section className="hero-panel enter delay-1"><div className="hero-glow" /><div className="hero-content"><div className="status-pill success"><span />当前版本 · STEAM</div><h2>Steam 原版</h2><div className="build-line"><span>版本 {steam.version}</span><i /><span>Build {steam.buildId}</span></div><p className="hero-description">从统一版本集合启动；游戏文件由 Steam 管理，模组、存档和兼容性工具仍围绕当前版本工作。</p><div className="hero-actions"><button className="launch-button" disabled={isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>STEAM MANAGED</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div><ConsoleVersionRadar versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} /></section>{steamMetricGrid}{consoleVersionTools}</>
               ) : (
                 <section className="empty-state enter delay-1"><div className="radar"><span /><span /><span /><ShieldAlert /></div><span className="eyebrow">STEAM NOT DETECTED</span><h2>没有找到 Project Zomboid 原版</h2><p>{steam?.issue ?? '正在检测 Steam 与 AppID 108600。'}</p><button className="primary-button" onClick={() => void refresh()}><RefreshCw />重新检测</button></section>
               ) : (
                 <>
                   <section className="hero-panel enter delay-1">
-                    <div className="hero-glow" /><div className="hero-content"><div className={`status-pill ${status.tone}`}><span />{status.text}</div><VersionName name={currentDisplayName} variant="hero" /><div className="build-line"><span>版本 {snapshot.config?.Version ?? '未知'}</span><i /><span>Build {snapshot.config?.BuildID ?? '—'}</span></div><p className="hero-description">从隔离目录启动，保留独立游戏文件、模组、配置与存档。</p>{snapshot.issue && <div className="issue-line"><CircleAlert />{snapshot.issue}</div>}<div className="hero-actions"><button className="launch-button" disabled={!snapshot.isHealthy || isBusy} onClick={() => void perform('Launch')}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>ISOLATED MODE</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div>
+                    <div className="hero-glow" /><div className="hero-content"><div className={`status-pill ${status.tone}`}><span />{status.text}</div><VersionName name={currentDisplayName} variant="hero" /><div className="build-line"><span>版本 {snapshot.config?.Version ?? '未知'}</span><i /><span>Build {snapshot.config?.BuildID ?? '—'}</span></div><p className="hero-description">从隔离目录启动，保留独立游戏文件、模组、配置与存档。</p>{snapshot.issue && <div className="issue-line"><CircleAlert />{snapshot.issue}</div>}<div className="hero-actions"><button className="launch-button" disabled={!snapshot.isHealthy || isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>ISOLATED MODE</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div>
                     <ConsoleVersionRadar versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} />
                   </section>
                   <section className="metric-grid enter delay-2">
@@ -1347,6 +1358,16 @@ export const App = (): React.JSX.Element => {
                 </>
               )}
             </>
+          ) : activeView === 'downloads' ? (
+            <DownloadWorkspace missingMod={missingMod} target={workspaceTarget} label={currentDisplayName} versions={versions} changed={refreshPreservation}
+              onMods={() => navigateTo('mods')} onIncrement={() => { setMaintenanceSection('increment'); navigateTo('maintenance') }} />
+          ) : activeView === 'guard' ? (
+            <GuardWorkspace search={id => navigateTo('downloads', id)} label={currentDisplayName} back={() => navigateTo('console')} sessions={() => navigateTo('sessions')}
+              mods={() => navigateTo('mods')} analysis={() => { setMaintenanceSection('integrity'); navigateTo('maintenance') }}
+              changed={() => { void refreshPreservation() }}
+              launched={result => { setLastResult(result); void refresh() }} />
+          ) : activeView === 'sessions' ? (
+            <SessionWorkspace back={() => navigateTo('console')} />
           ) : activeView === 'mods' ? (
             <ModCenterWorkspace onOpenCompatibility={() => { setMaintenanceSection('integrity'); setAnalysisMode('compatibility'); setActiveView('maintenance') }} />
           ) : activeView === 'versions' ? (
@@ -1462,7 +1483,7 @@ export const App = (): React.JSX.Element => {
         <aside className="environment-drawer" ref={detailDrawerRef} role="dialog" aria-modal="true" aria-label="版本详情" tabIndex={-1}>
           <header className="drawer-header"><div><span className="eyebrow">VERSION DETAILS</span><h2>版本详情</h2></div><button className="icon-button" onClick={() => { setDrawerOpen(false); setDetailSelection(null) }} aria-label="关闭详情"><X /></button></header>
           <div className="drawer-scroll"><div className={`drawer-health ${detailHealthy ? 'healthy' : 'warning'}`}><ShieldCheck /><div><b>{detailHealthTitle}</b><span>{detailHealthText}</span></div></div><div className="drawer-version"><div className={`drawer-monogram ${detailIsSteam ? 'steam' : ''}`}>{detailIsSteam ? 'ST' : 'PZ'}</div><div><span>{detailBuildKind}</span><h3>{detailName}</h3><small>版本 {detailTechnicalVersion ?? '未知'} · Build {detailBuildId ?? '—'}</small></div></div><section className="drawer-section"><h4>版本摘要</h4><dl><div><dt>有效模组</dt><dd>{detailIsSteam ? '由 Steam 管理' : detailFrozen?.effectiveModCount ?? '—'}</dd></div><div><dt>Workshop 项目</dt><dd>{detailIsSteam ? steam?.workshopProjectCount ?? '—' : detailFrozen?.workshopProjectCount ?? '—'}</dd></div><div><dt>{detailIsSteam ? '清单更新' : '冻结时间'}</dt><dd>{formatDate(detailIsSteam ? steam?.installedAt : detailFrozen?.created)}</dd></div></dl></section><section className="drawer-section"><h4>文件位置</h4>{detailIsSteam ? <><div className="path-item"><span>Steam 游戏</span><code>{compactPath(steam?.gamePath)}</code></div><div className="path-item"><span>Workshop</span><code>{compactPath(steam?.workshopPath)}</code></div><div className="path-item"><span>用户数据</span><code>{compactPath(steam?.cachePath)}</code></div></> : <><div className="path-item"><span>版本目录</span><code>{compactPath(detailFrozen?.freezeRoot)}</code></div><div className="path-item"><span>{detailFrozen?.storageMode === 'ThinReference' ? '引用游戏' : '冻结游戏'}</span><code>{compactPath(detailFrozen?.gamePath)}</code></div><div className="path-item"><span>独立缓存</span><code>{compactPath(detailFrozen?.cachePath)}</code></div><div className="path-item"><span>备份目录</span><code>{compactPath(detailFrozen?.backupPath)}</code></div></>}</section></div>
-          <footer className="drawer-footer"><button className="secondary-button" disabled={!detailHealthy} onClick={openCurrentVersionPath}><FolderOpen />打开版本目录</button><button className="launch-button compact" disabled={!detailHealthy || isBusy || switchingId !== null} onClick={() => { if (detailIsCurrent) void perform('Launch'); else if (detailIsSteam) void activateSteam(); else if (detailFrozen) void activateVersion(detailFrozen.id) }}>{detailIsCurrent ? <Play fill="currentColor" /> : <RefreshCw />}{detailIsCurrent ? '启动当前版本' : '切换到此版本'}</button></footer>
+          <footer className="drawer-footer"><button className="secondary-button" disabled={!detailHealthy} onClick={openCurrentVersionPath}><FolderOpen />打开版本目录</button><button className="launch-button compact" disabled={!detailHealthy || isBusy || switchingId !== null} onClick={() => { if (detailIsCurrent) openGuard(); else if (detailIsSteam) void activateSteam(); else if (detailFrozen) void activateVersion(detailFrozen.id) }}>{detailIsCurrent ? <Play fill="currentColor" /> : <RefreshCw />}{detailIsCurrent ? '启动当前版本' : '切换到此版本'}</button></footer>
         </aside>
       </div>
       <div className={`drawer-backdrop ${isModsDrawerOpen ? 'open' : ''}`} aria-hidden={!isModsDrawerOpen} inert={!isModsDrawerOpen} onMouseDown={(event) => { if (event.currentTarget === event.target) setModsDrawerOpen(false) }}>

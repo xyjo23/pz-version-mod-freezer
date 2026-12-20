@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.11.0-preview.1 - 2026-12-20
+
+- Routed launch actions through scoped preflight checks with explicit risk acknowledgement, reviewed loadout repairs, guarded undo and revalidation after Steam startup.
+- Added session history, menu and world log evidence, exit classification, JVM crash correlation and a comparison with the last normal session in the same scope.
+- Added public GitHub Release ZIP downloads, local imports, Steam Workshop installation checks and links to the official Steam and Nexus pages.
+- Added previewed installs, updates, rollback and removal for full managed copies. Interrupted package operations block launch and further MOD transactions until reviewed.
+- Extended isolated and packaged tests with download interruption, failed ledger writes, in-use MODs and installer UI coverage.
+
 ## 0.10.0-preview.1 - 2026-12-20
 
 - Added a save center with per-world snapshots, migration history, restore previews, copy recovery and protected whole-world replacement for managed frozen versions.

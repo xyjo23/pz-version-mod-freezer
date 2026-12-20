@@ -1,0 +1,38 @@
+import type { DownloadTask } from './mod-download'
+
+export type ManagedMod = {
+  id: string
+  name: string
+  modId: string
+  directory: string
+  files: number
+  bytes: number
+  installedAt: string
+  task: DownloadTask
+  previous: { version: string; name: string } | null
+}
+export type PackageItem = {
+  id: string
+  name: string
+  modId: string | null
+  files: number
+  bytes: number
+  requires: string[]
+  blocker: string | null
+  update: ManagedMod | null
+}
+export type PackagePlan = {
+  task: DownloadTask
+  target: string
+  token: string
+  items: PackageItem[]
+  luaFiles: number
+  warnings: string[]
+}
+export type PackageChange = { message: string; receiptPath: string }
+export type PackageApi = {
+  inspect(target: string, taskId: string): Promise<PackagePlan>
+  install(target: string, token: string, ids: string[], trusted: boolean): Promise<PackageChange>
+  installed(target: string): Promise<ManagedMod[]>
+  change(target: string, id: string, action: 'rollback' | 'uninstall'): Promise<PackageChange>
+}

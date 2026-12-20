@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { app } from 'electron'
 
+import { launchGuard } from '../src/main/launch-guard-service'
 import { activateVersion, getSnapshot, listCurrentMods, runAction } from '../src/main/vault-service'
 
 const testRoot = process.env.PZ_E2E_ROOT
@@ -86,8 +87,11 @@ const main = async (): Promise<void> => {
 
   const launchResults: Array<{ round: number; pid: number; aliveAfterSeconds: number }> = []
   for (let round = 1; round <= 3; round += 1) {
-    const launch = await runAction('Launch')
-    const pid = Number(launch.output.match(/PID=(\d+)/)?.[1])
+    const review = await launchGuard.inspect()
+    console.log('Launch guard', review.scopeLabel, review.findings)
+    if (!review.canLaunch) throw new Error('Launch guard blocked the regression run.')
+    const launch = await launchGuard.launch(review.token, process.env.PZ_E2E_ACKNOWLEDGE_WARNINGS === '1')
+    const pid = Number(launch.output.match(/PID[=：:]\s*(\d+)/)?.[1])
     if (!launch.ok || !Number.isInteger(pid)) throw new Error(`Launch ${round} did not return a PID: ${launch.output}`)
     await wait(10_000)
     try {

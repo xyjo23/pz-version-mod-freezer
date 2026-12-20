@@ -799,7 +799,10 @@ export type VaultApi = {
   preservation: import('./preservation').PreservationApi
   getSnapshot: () => Promise<LauncherSnapshot>
   detectSteam: () => Promise<SteamInstallation>
-  launchSteam: () => Promise<boolean>
+  downloads: import('./mod-download').DownloadApi
+  packages: import('./mod-package').PackageApi
+  guard: import('./launch-guard').LaunchGuardApi
+  sessions: () => Promise<import('./game-session').GameSession[]>
   validateSteam: () => Promise<boolean>
   openPath: (targetPath: string) => Promise<boolean>
   listCurrentMods: () => Promise<ModSummary[]>
@@ -812,7 +815,7 @@ export type VaultApi = {
   createModProfile: (name: string, contextPath?: string) => Promise<ModProfile>
   compareModProfile: (profileId: string, contextPath?: string) => Promise<ModProfileComparison>
   applyModProfile: (profileId: string, previewToken: string, contextPath?: string) => Promise<ModProfileMutationResult>
-  undoModProfile: () => Promise<ModProfileMutationResult>
+  undoModProfile: (expectedOperationId?: string) => Promise<ModProfileMutationResult>
   exportModProfile: (profileId: string) => Promise<ModProfileTransferResult>
   importModProfile: () => Promise<ModProfileTransferResult>
   listVersions: () => Promise<FreezeVersionSummary[]>
@@ -825,7 +828,6 @@ export type VaultApi = {
   previewMigration: (request: MigrationRequest) => Promise<MigrationPreview>
   executeMigration: (request: MigrationRequest) => Promise<ActionResult>
   chooseManagerRoot: () => Promise<LauncherSnapshot>
-  runAction: (action: LauncherAction) => Promise<ActionResult>
   openLogs: () => Promise<boolean>
   minimizeWindow: () => Promise<void>
   toggleMaximizeWindow: () => Promise<void>

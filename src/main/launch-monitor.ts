@@ -1,15 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, promises as fs } from 'node:fs'
+import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
+import type { GameSessionContext } from '../shared/game-session'
+import { GameSessionTracker } from './game-session'
+import { consoleDelta, snapshotConsole, type ConsoleSnapshot } from './game-session-log'
 import { atomicWriteFileIfChanged } from './safe-write'
 
-export type ConsoleSnapshot = {
-  path: string
-  size: number
-  modifiedAt: string | null
-}
+export { snapshotConsole, type ConsoleSnapshot }
 
 export type LaunchMonitorOptions = {
   source: 'Steam' | 'Frozen'
@@ -19,6 +18,8 @@ export type LaunchMonitorOptions = {
   reportRoot: string
   expectedVersion: string
   expectedBuildId: string
+  session?: GameSessionContext
+  sessionPollMs?: number
   survivalMs?: number
   pollMs?: number
 }
@@ -75,37 +76,32 @@ export const listProcessIds = (imageName: string): Promise<number[]> => new Prom
   })
 })
 
-export const snapshotConsole = async (cachePath: string): Promise<ConsoleSnapshot> => {
-  const consolePath = path.join(cachePath, 'console.txt')
-  if (!existsSync(consolePath)) return { path: consolePath, size: 0, modifiedAt: null }
-  const stats = await fs.stat(consolePath)
-  return { path: consolePath, size: stats.size, modifiedAt: stats.mtime.toISOString() }
-}
+// Preserve the existing local launch receipt while masking secrets. Full-session
+// history stores categorized evidence only and never persists raw lines.
+const scrub = (text: string): string => text
+  .replace(/(?:https?:\/\/|[A-Z]:[\\/]|\\\\)[^\r\n]*/gi, '[路径或网址]')
+  .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(:\d+)?\b|\d{16,}/g, '[标识]')
+  .replace(/\b(?:steamid|username|password|passwd|token|secret|authorization|cookie|ip|address|api.?key)\s*[:= ]+.*$/i, '[已隐藏]')
+  .slice(0, 600)
 
 const consoleEvidence = async (before: ConsoleSnapshot): Promise<{ changed: boolean; evidence: string[] }> => {
-  if (!existsSync(before.path)) return { changed: false, evidence: [] }
-  const stats = await fs.stat(before.path)
-  const changed = stats.size !== before.size || stats.mtime.toISOString() !== before.modifiedAt
-  if (!changed) return { changed, evidence: [] }
-  const wasRewritten = stats.size <= before.size && stats.mtime.toISOString() !== before.modifiedAt
-  const start = wasRewritten ? Math.max(0, stats.size - MAX_LOG_READ_BYTES) : Math.min(stats.size, Math.max(before.size, stats.size - MAX_LOG_READ_BYTES))
-  const length = Math.min(MAX_LOG_READ_BYTES, Math.max(0, stats.size - start))
-  if (!length) return { changed, evidence: [] }
-  const handle = await fs.open(before.path, 'r')
-  try {
-    const buffer = Buffer.alloc(length)
-    await handle.read(buffer, 0, length, start)
-    const evidence = buffer.toString('utf8').split(/\r?\n/)
-      .filter((line) => /\b(?:ERROR|FATAL|Exception|OutOfMemory|EXCEPTION_ACCESS_VIOLATION)\b/i.test(line))
-      .slice(-40)
-    return { changed, evidence }
-  } finally {
-    await handle.close()
-  }
+  const { bytes, rotated, truncated } = await consoleDelta(before, MAX_LOG_READ_BYTES)
+  const lines = bytes.toString('utf8').split(/\r?\n/)
+  if (truncated) lines.shift()
+  const evidence = lines.filter(line => /\b(?:ERROR|FATAL|Exception|OutOfMemory(?:Error)?|EXCEPTION_ACCESS_VIOLATION)\b/i.test(line)).slice(-40).map(scrub)
+  return { changed: rotated || bytes.length > 0, evidence }
 }
+
+const sessionFor = (options: LaunchMonitorOptions, before: ConsoleSnapshot, pid: number | null) =>
+  options.session ? new GameSessionTracker({ ...options, session: options.session }, before, pid, options.sessionPollMs) : undefined
 
 const persistReceipt = async (options: LaunchMonitorOptions, result: Omit<LaunchMonitorResult, 'output' | 'receiptPath'>, startedAt: string, before: ConsoleSnapshot): Promise<LaunchMonitorResult> => {
   const consoleResult = await consoleEvidence(before)
+  const args = options.args.map((arg, index) => {
+    if (/^--?(?:password|username|token|adminpassword|accessToken|serverpassword|connect|ip|apikey)(?:=|$)/i.test(arg)) return '[敏感参数]'
+    if (index && /^--?(?:password|username|token|adminpassword|accessToken|serverpassword|connect|ip|apikey)$/i.test(options.args[index - 1])) return '[已隐藏]'
+    return arg
+  })
   const receipt: Receipt = {
     schemaVersion: 1,
     source: options.source,
@@ -113,7 +109,7 @@ const persistReceipt = async (options: LaunchMonitorOptions, result: Omit<Launch
     startedAt,
     observedAt: new Date().toISOString(),
     executable: options.executable,
-    args: options.args,
+    args,
     pid: result.pid,
     exitCode: result.exitCode,
     expected: { version: options.expectedVersion, buildId: options.expectedBuildId },
@@ -140,7 +136,7 @@ const persistReceipt = async (options: LaunchMonitorOptions, result: Omit<Launch
       `来源：${options.source}`,
       `PID：${result.pid ?? '未检测到'}`,
       `预期版本：${options.expectedVersion} / Build ${options.expectedBuildId}`,
-      `启动参数：${options.args.join(' ') || '无'}`,
+      `启动参数：${args.join(' ') || '无'}`,
       `启动报告：${receiptPath}`,
       '能力边界：进程持续存活不能证明已经进入主菜单、成功加载存档或具备联机条件。',
       evidenceText
@@ -151,12 +147,30 @@ const persistReceipt = async (options: LaunchMonitorOptions, result: Omit<Launch
 export const monitorSpawnedLaunch = async (child: ChildProcess, options: LaunchMonitorOptions, before: ConsoleSnapshot): Promise<LaunchMonitorResult> => {
   const startedAt = new Date().toISOString()
   const survivalMs = options.survivalMs ?? DEFAULT_SURVIVAL_MS
+  const session = sessionFor(options, before, child.pid ?? null)
   const outcome = await new Promise<{ status: 'running' | 'early-exit'; exitCode: number | null }>((resolve, reject) => {
-    const timer = setTimeout(() => resolve({ status: 'running', exitCode: null }), survivalMs)
-    child.once('error', (error) => { clearTimeout(timer); reject(error) })
-    child.once('exit', (code) => { clearTimeout(timer); resolve({ status: 'early-exit', exitCode: code ?? -1 }) })
+    let observing = true
+    const timer = setTimeout(() => {
+      observing = false
+      resolve({ status: 'running', exitCode: null })
+    }, survivalMs)
+    child.once('error', error => {
+      clearTimeout(timer)
+      if (observing) reject(error)
+      else void session?.finish('interrupted', null)
+    })
+    child.once('exit', code => {
+      clearTimeout(timer)
+      if (observing) resolve({ status: 'early-exit', exitCode: code })
+      else void session?.finish('exit', code)
+    })
+  }).catch(async error => {
+    await session?.finish('launch-failed', null)
+    throw error
   })
   const ok = outcome.status === 'running'
+  if (ok) await session?.running()
+  else await session?.finish('early-exit', outcome.exitCode)
   return persistReceipt(options, {
     ok,
     status: outcome.status,
@@ -172,9 +186,18 @@ export const monitorExternalLaunch = async (
 ): Promise<LaunchMonitorResult> => {
   const startedAt = new Date().toISOString()
   const before = await snapshotConsole(options.cachePath)
-  const listPids = options.listPids ?? listProcessIds
+  const session = sessionFor(options, before, null)
+  const lookup = options.listPids ?? listProcessIds
+  const listPids = async (image: string) => {
+    try { return await lookup(image) }
+    catch (error) {
+      await session?.finish('interrupted', null)
+      throw error
+    }
+  }
   const baseline = await listPids(options.imageName)
   if (baseline.length) {
+    await session?.finish('launch-failed', null)
     return persistReceipt(options, {
       ok: false,
       status: 'already-running',
@@ -183,7 +206,11 @@ export const monitorExternalLaunch = async (
       message: '检测到 Project Zomboid 已经在运行，本次没有重复启动。'
     }, startedAt, before)
   }
-  await start()
+  try { await start() }
+  catch (error) {
+    await session?.finish('launch-failed', null)
+    throw error
+  }
   const detectionMs = options.detectionMs ?? 30_000
   const survivalMs = options.survivalMs ?? DEFAULT_SURVIVAL_MS
   const pollMs = Math.max(10, options.pollMs ?? 500)
@@ -196,6 +223,7 @@ export const monitorExternalLaunch = async (
     await delay(pollMs)
   }
   if (pid === null) {
+    await session?.finish('launch-failed', null)
     return persistReceipt(options, {
       ok: false,
       status: 'not-detected',
@@ -204,9 +232,14 @@ export const monitorExternalLaunch = async (
       message: `已向 Steam 提交启动请求，但 ${Math.round(detectionMs / 1000)} 秒内没有检测到游戏进程。请检查 Steam 是否仍停在“选择启动选项”窗口。`
     }, startedAt, before)
   }
-  const survivalStarted = Date.now()
-  while (Date.now() - survivalStarted < survivalMs) {
+  session?.setPid(pid)
+  const survivalDeadline = Date.now() + survivalMs
+  while (true) {
+    // The last successful probe must start at or after the deadline. Otherwise
+    // an exit during the final polling interval looks like a successful launch.
+    const finalProbe = Date.now() >= survivalDeadline
     if (!(await listPids(options.imageName)).includes(pid)) {
+      await session?.finish('early-exit', null)
       return persistReceipt(options, {
         ok: false,
         status: 'early-exit',
@@ -215,8 +248,11 @@ export const monitorExternalLaunch = async (
         message: `Steam 游戏进程在 ${Math.round(survivalMs / 1000)} 秒启动观察期内退出。`
       }, startedAt, before)
     }
-    await delay(pollMs)
+    if (finalProbe) break
+    await delay(Math.min(pollMs, Math.max(0, survivalDeadline - Date.now())))
   }
+  const externalPid = pid
+  await session?.running(async () => (await lookup(options.imageName)).includes(externalPid))
   return persistReceipt(options, {
     ok: true,
     status: 'running',

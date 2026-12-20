@@ -1,0 +1,36 @@
+import type { ActionResult, CompatibilityContext, ModLoadoutMutationResult, ModLoadoutPlan } from './types'
+
+export type LaunchGuardFinding = {
+  severity: 'blocker' | 'warning' | 'unknown'
+  category: string
+  title: string
+  summary: string
+  action: string
+  modIds: string[]
+}
+
+export type LaunchGuardReport = {
+  token: string
+  canLaunch: boolean
+  requiresAcknowledgement: boolean
+  checkedAt: string
+  source: 'Steam' | 'Frozen'
+  sourceLabel: string
+  scopeLabel: string
+  version: string
+  buildId: string
+  context: CompatibilityContext | null
+  contexts: CompatibilityContext[]
+  checkedFiles: number
+  installedMods: number
+  findings: LaunchGuardFinding[]
+  repair: ModLoadoutPlan | null
+  integrityPath: string | null
+  compatibilityPath: string | null
+}
+
+export type LaunchGuardApi = {
+  inspect(contextPath?: string): Promise<LaunchGuardReport>
+  repair(token: string): Promise<ModLoadoutMutationResult>
+  launch(token: string, acknowledged: boolean): Promise<ActionResult>
+}

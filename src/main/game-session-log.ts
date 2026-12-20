@@ -1,0 +1,206 @@
+import { createHash } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
+import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
+
+import type { GameSession, SessionEvidence } from '../shared/game-session'
+
+export type ConsoleSnapshot = {
+  path: string
+  size: number
+  modifiedAt: string | null
+  identity?: string
+  anchor?: string
+  unavailable?: boolean
+  capturedAt?: number
+}
+
+const read = async (handle: FileHandle, start: number, length: number): Promise<Buffer> => {
+  const buffer = Buffer.alloc(length)
+  let offset = 0
+  while (offset < length) {
+    const { bytesRead } = await handle.read(buffer, offset, length - offset, start + offset)
+    if (bytesRead === 0) throw new Error('日志在读取时发生变化')
+    offset += bytesRead
+  }
+  return buffer
+}
+
+// A launcher often truncates console.txt in place, then writes more bytes than
+// the old file contained before our first poll. Size and mtime alone miss this.
+const anchorAt = async (file: FileHandle, end: number): Promise<string> => {
+  const length = Math.min(end, 256)
+  return createHash('sha256').update(await read(file, end - length, length)).digest('hex')
+}
+
+const withLog = async <T>(file: string, use: (handle: FileHandle, cursor: ConsoleSnapshot) => Promise<T>): Promise<T | undefined> => {
+  try {
+    const stat = await fs.lstat(file, { bigint: true })
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('不支持链接或特殊文件')
+    const handle = await fs.open(file, 'r')
+    try {
+      const info = await handle.stat({ bigint: true })
+      if (!info.isFile() || info.ino !== stat.ino || info.dev !== stat.dev) throw new Error('日志文件已变化')
+      const size = Number(info.size)
+      return await use(handle, {
+        path: file, size, modifiedAt: info.mtime.toISOString(),
+        identity: [info.dev, info.ino, info.birthtimeNs].join(':'),
+        anchor: await anchorAt(handle, size)
+      })
+    } finally { await handle.close() }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+export const snapshotConsole = async (cachePath: string): Promise<ConsoleSnapshot> => {
+  const file = path.join(cachePath, 'console.txt')
+  const empty = { path: file, size: 0, modifiedAt: null, capturedAt: Date.now() }
+  try { return await withLog(file, async (_, cursor) => ({ ...cursor, capturedAt: Date.now() })) ?? empty }
+  catch { return { ...empty, unavailable: true } }
+}
+
+type LogDelta = { cursor: ConsoleSnapshot; bytes: Buffer; rotated: boolean; truncated: boolean; unavailable: boolean }
+
+export const consoleDelta = async (before: ConsoleSnapshot, maxBytes: number): Promise<LogDelta> => {
+  const idle = { cursor: before, bytes: Buffer.alloc(0), rotated: false, truncated: false, unavailable: false }
+  try {
+    return await withLog(before.path, async (handle, cursor) => {
+      if (before.unavailable) return { ...idle, cursor, unavailable: true }
+      const rotated = before.modifiedAt !== null && (cursor.size < before.size ||
+        (before.identity !== undefined && before.identity !== cursor.identity) ||
+        (before.anchor !== undefined && before.anchor !== await anchorAt(handle, before.size)))
+      const start = rotated ? 0 : before.size
+      const length = Math.min(maxBytes, cursor.size - start)
+      const truncated = start + length < cursor.size
+      const bytes = await read(handle, cursor.size - length, length)
+      return { cursor, bytes, rotated, truncated, unavailable: false }
+    }) ?? idle
+  } catch { return { ...idle, unavailable: true } }
+}
+
+export const addLimit = (session: GameSession, text: string): void => {
+  if (!session.limitations.includes(text)) session.limitations.push(text)
+}
+
+const identify = (line: string): Pick<SessionEvidence, 'kind' | 'message'> | undefined => {
+  if (/\b(?:OutOfMemory(?:Error)?|Java heap space|GC overhead limit exceeded|unable to create native thread|insufficient memory for the Java Runtime|native memory allocation .*failed)\b/i.test(line)) {
+    return { kind: 'memory', message: '内存耗尽或 JVM 分配内存失败' }
+  }
+  if (/\b(?:EXCEPTION_ACCESS_VIOLATION|SIGSEGV|EXCEPTION_STACK_OVERFLOW|STATUS_ACCESS_VIOLATION|A fatal error has been detected by the Java Runtime Environment)\b/i.test(line)) {
+    return { kind: 'native', message: 'JVM 或原生模块崩溃信号' }
+  }
+  if (/\bFATAL\b/i.test(line)) return { kind: 'fatal', message: '日志含 FATAL 记录' }
+  const error = /\b(?:ERROR|Exception|ExceptionLogger)\b/i.test(line)
+  if ((error && /\b(?:Lua|Kahlua|LuaManager)\b|\.lua\b/i.test(line)) ||
+      /\b(?:LuaException|KahluaException|Lua error|attempt to (?:index|call) .*nil|require\s*\(.*\)\s*failed)\b/i.test(line)) {
+    return { kind: 'lua', message: 'Lua 脚本报错或依赖加载失败' }
+  }
+  const exception = line.match(/\b(?:java|javax|zombie|org|com)(?:\.[\w$]+)*\.([a-zA-Z]+(?:Exception|Error))\b/)
+  if (exception || (error && /\bjava\b/i.test(line))) {
+    const common = /^(?:RuntimeException|IllegalArgumentException|NullPointerException|IOException|NoClassDefFoundError|ClassNotFoundException|NoSuchMethodError|StackOverflowError|IllegalStateException|IndexOutOfBoundsException)$/
+    return { kind: 'java', message: exception && common.test(exception[1]) ? 'Java 异常 · ' + exception[1] : 'Java 异常或类加载错误' }
+  }
+  if (error && /IsoMetaGrid|roomID|BuildingDef|RoomDef|building ID|room ID/i.test(line)) return { kind: 'error', message: '地图载入错误，详见维护工具中的地图载入日志' }
+  if (error) return { kind: 'error', message: '其他 ERROR 或异常记录' }
+}
+
+// Keep categorized evidence only. Paths, user names, chat, server details,
+// launch arguments and free-form content are not part of the session history.
+export class SessionLog {
+  private decoder = new StringDecoder('utf8')
+  private partial = ''
+  private loaded = false
+  private readonly ids: Map<string, string>
+  private cursor: ConsoleSnapshot
+  private readonly session: GameSession
+  cleanExit = false
+  observed = false
+
+  constructor(before: ConsoleSnapshot, session: GameSession) {
+    this.cursor = before
+    this.session = session
+    this.ids = new Map(session.modIds.map(id => [id.toLowerCase(), id]))
+  }
+
+  private line(text: string): void {
+    const line = text.slice(0, 8192)
+    if (/\bSTATE:\s*(?:enter|exit)\s+(?:zombie\.gameStates\.)?MainScreenState\b|\btriggerEvent\s+OnMainMenuEnter\b/i.test(line)) {
+      this.session.menuSeen = true
+      this.loaded = false
+    }
+    if (/\bSTATE:\s*exit\s+(?:zombie\.gameStates\.)?GameLoadingState\b/i.test(line)) this.loaded = true
+    if (/\bSTATE:\s*(?:enter|exit)\s+(?:zombie\.gameStates\.)?IngameState\b|\btriggerEvent\s+OnGameStart\b/i.test(line) ||
+        (this.loaded && /\b[1-9]\d* players? found\b/i.test(line))) this.session.worldSeen = true
+    if (/\bGameThread exited\.?\s*$/i.test(line)) this.cleanExit = true
+
+    const finding = identify(line)
+    if (!finding) return
+    const modId = Array.from(line.matchAll(/\[([^\]\r\n]{1,160})\]|\bMOD\s*[:=]\s*([^\r\n,;)\]]{1,160})|[\\/]mods[\\/]([^\\/\r\n]{1,160})[\\/]/gi),
+      match => this.ids.get((match[1] ?? match[2] ?? match[3]).trim().toLowerCase())).find(Boolean) ?? null
+    const existing = this.session.evidence.find(row => row.message === finding.message && row.modId === modId)
+    if (existing) { existing.count++; return }
+    const rows = this.session.evidence
+    if (rows.length >= 40) {
+      addLimit(this.session, '证据按类型与 MOD 分组，最多保留 40 组。')
+      const expendable = rows.findIndex(row => !['native', 'memory', 'fatal'].includes(row.kind))
+      if (expendable === -1 || !['native', 'memory', 'fatal'].includes(finding.kind)) return
+      rows.splice(expendable, 1)
+    }
+    rows.push({ ...finding, modId, count: 1 })
+  }
+
+  async sample(final = false): Promise<boolean> {
+    const delta = await consoleDelta(this.cursor, 4 * 1024 * 1024)
+    this.cursor = delta.cursor
+    const oldLimits = this.session.limitations.length
+    if (delta.unavailable) addLimit(this.session, '日志曾不可读，无法确认归属的内容已跳过。')
+    if (delta.rotated || delta.truncated) {
+      this.decoder = new StringDecoder('utf8')
+      this.partial = ''
+      this.loaded = false
+      this.cleanExit = false
+      if (delta.rotated) addLimit(this.session, '检测到日志替换或重写，切换期间可能有遗漏。')
+      if (delta.truncated) addLimit(this.session, '单次日志增长超过 4 MiB，该次仅检查末尾。')
+    }
+    if (delta.bytes.length) this.observed = true
+    const data = this.partial + this.decoder.write(delta.bytes) + (final ? this.decoder.end() : '')
+    const lines = data.split(/\r?\n/)
+    if (delta.truncated) lines.shift()
+    this.partial = final ? '' : (lines.pop() ?? '').slice(0, 8192)
+    for (const line of lines) if (line) this.line(line)
+    if (final && !this.observed) addLimit(this.session, '未捕获本次新增的 console.txt 内容。')
+    return final || !!delta.bytes.length || oldLimits !== this.session.limitations.length
+  }
+
+  // The JVM can fail before console.txt is initialized. Accept a report only
+  // when the file name, header PID and creation time all match this launch.
+  async jvmCrash(roots: string[], since: number): Promise<boolean> {
+    const pid = this.session.pid
+    if (!pid) return false
+    for (const root of new Set(roots)) {
+      try {
+        const file = path.join(root, 'hs_err_pid' + pid + '.log')
+        const info = await fs.lstat(file)
+        if (!info.isFile() || info.nlink !== 1 || info.birthtimeMs < since || info.mtimeMs < since) continue
+        const handle = await fs.open(file, 'r')
+        try {
+          const current = await handle.stat()
+          if (info.ino !== current.ino || info.dev !== current.dev || current.nlink !== 1) continue
+          const head = (await read(handle, 0, Math.min(current.size, 16384))).toString('utf8').split(/^-{3,}/m)[0]
+          if (Number(head.match(/\bpid\s*=\s*(\d+)\b/i)?.[1]) !== pid) continue
+          if (!/fatal error has been detected by the Java Runtime Environment|insufficient memory for the Java Runtime Environment|EXCEPTION_ACCESS_VIOLATION|SIGSEGV/i.test(head)) continue
+          for (const line of head.split(/\r?\n/).slice(0, 35)) {
+            if (/^#.*(?:memory|EXCEPTION_ACCESS_VIOLATION|SIGSEGV|fatal error has been detected)/i.test(line)) this.line(line)
+          }
+          return true
+        } finally { await handle.close() }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') addLimit(this.session, '无法读取候选 JVM 崩溃报告。')
+      }
+    }
+    return false
+  }
+}

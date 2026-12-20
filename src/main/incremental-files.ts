@@ -36,6 +36,16 @@ export const checkedDirectory = async (root: string, optional = false): Promise<
   return true
 }
 
+// A staged download may have replaced only part of the catalog if the
+// launcher was killed. Do not launch or start a new MOD transaction over it.
+export async function assertPackagesSettled(root: string) {
+  const directory = path.join(root, 'reports', 'mod-packages')
+  const marker = path.join(directory, 'pending.json')
+  if (await checkedDirectory(directory, true) && await inspectPath(marker)) {
+    throw new Error('检测到未完成的 MOD 事务，请核对备份与操作记录。' + marker)
+  }
+}
+
 export const readRegularFile = async (file: string): Promise<Buffer> => {
   await checkedDirectory(path.dirname(file))
   const stat = await inspectPath(file)

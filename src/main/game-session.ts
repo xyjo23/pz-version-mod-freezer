@@ -1,0 +1,293 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+
+import type { GameSession, GameSessionContext, SessionStatus } from '../shared/game-session'
+import { addLimit, SessionLog, type ConsoleSnapshot } from './game-session-log'
+import { atomicWriteJsonIfChanged } from './safe-write'
+
+type SessionStart = {
+  source: GameSession['source']
+  expectedVersion: string
+  expectedBuildId: string
+  cachePath: string
+  executable?: string
+  session: GameSessionContext
+}
+
+type Stored = { schemaVersion: 1; scope: string; session: GameSession }
+type Completion = 'exit' | 'early-exit' | 'launch-failed' | 'interrupted'
+const watched = new Map<string, Stored & { directory: string }>()
+const activeStatus = (status: SessionStatus): boolean => status === 'starting' || status === 'running'
+export const isSessionRunning = (): boolean => watched.size > 0
+const now = (): string => new Date().toISOString()
+const recordLimit = 80
+
+const validateDirectory = async (directory: string, create: boolean): Promise<boolean> => {
+  if (!path.isAbsolute(directory)) throw new Error('会话记录目录无效。')
+  if (create) await fs.mkdir(directory, { recursive: true })
+  try {
+    const info = await fs.lstat(directory)
+    if (!info.isDirectory() || info.isSymbolicLink() || path.relative(directory, await fs.realpath(directory))) {
+      throw new Error('会话记录目录异常，拒绝使用链接。')
+    }
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+const valid = (item: Stored, id: string): boolean => {
+  const s = item?.session
+  return item?.schemaVersion === 1 && /^[a-f0-9]{64}$/.test(item.scope) && s?.id === id &&
+    (s.source === 'Steam' || s.source === 'Frozen') && ['save', 'server', 'installed'].includes(s.context) &&
+    [s.startedAt, s.updatedAt].every(t => Number.isFinite(Date.parse(t))) &&
+    [s.version, s.buildId, s.summary, s.suggestion].every(v => typeof v === 'string') &&
+    ['starting', 'running', 'normal', 'early-exit', 'launch-failed', 'crash', 'unknown', 'interrupted'].includes(s.status) &&
+    [s.modIds, s.limitations].every(items => Array.isArray(items) && items.every(v => typeof v === 'string')) &&
+    Array.isArray(s.evidence) && s.evidence.every(e => typeof e.message === 'string' && typeof e.count === 'number' &&
+      ['memory', 'native', 'lua', 'java', 'fatal', 'error'].includes(e.kind) && (e.modId === null || typeof e.modId === 'string')) &&
+    (s.comparison === null || (typeof s.comparison.version === 'string' && typeof s.comparison.buildId === 'string' &&
+      Number.isFinite(Date.parse(s.comparison.startedAt)) && [s.comparison.added, s.comparison.removed].every(ids =>
+        Array.isArray(ids) && ids.every(v => typeof v === 'string'))))
+}
+
+const history = async (directory: string): Promise<Stored[]> => {
+  if (!await validateDirectory(directory, false)) return []
+  const names = (await fs.readdir(directory)).filter(name => /^\d{13}-[a-f0-9-]{36}\.json$/.test(name)).sort().reverse().slice(0, recordLimit)
+  const rows: Stored[] = []
+  for (const name of names) {
+    try {
+      const file = path.join(directory, name)
+      const info = await fs.lstat(file)
+      if (!info.isFile() || info.nlink !== 1 || info.size > 1024 * 1024) continue
+      const row = JSON.parse(await fs.readFile(file, 'utf8')) as Stored
+      if (valid(row, name.slice(0, -5))) rows.push(row)
+    } catch {
+      // A partial or corrupt entry must not hide all the other sessions.
+    }
+  }
+  return rows
+}
+
+const compare = (current: GameSession, last: GameSession): GameSession['comparison'] => {
+  const existing = new Set(last.modIds)
+  const next = new Set(current.modIds)
+  const sharedBefore = last.modIds.filter(id => next.has(id))
+  const sharedAfter = current.modIds.filter(id => existing.has(id))
+  return {
+    sessionId: last.id, startedAt: last.startedAt, version: last.version, buildId: last.buildId,
+    versionChanged: last.version !== current.version || last.buildId !== current.buildId,
+    added: current.modIds.filter(id => !existing.has(id)),
+    removed: last.modIds.filter(id => !next.has(id)),
+    orderChanged: JSON.stringify(sharedBefore) !== JSON.stringify(sharedAfter)
+  }
+}
+
+const interrupt = (session: GameSession): void => {
+  session.status = 'interrupted'
+  session.endedAt = null
+  session.summary = '未能持续观察到进程退出，游戏实际状态未知。'
+  session.suggestion = '先检查游戏是否仍在运行，再对照对应时段的日志。'
+}
+
+// Never reconnect by PID alone. A new launcher may see a reused PID, and
+// console.txt may already belong to an unrelated launch.
+export const listGameSessions = async (directory: string): Promise<GameSession[]> => {
+  const records = await history(directory)
+  const results = new Map(records.map(row => [row.session.id, row.session]))
+  for (const s of results.values()) if (activeStatus(s.status) && !watched.has(s.id)) interrupt(s)
+  for (const row of watched.values()) {
+    if (row.directory === directory) results.set(row.session.id, structuredClone(row.session))
+  }
+  return [...results.values()].sort((a, b) => b.id.localeCompare(a.id)).slice(0, recordLimit)
+}
+
+function describe(session: GameSession, log: SessionLog, outcome?: Completion, jvmCrash = false): void {
+  if (outcome === 'interrupted') return interrupt(session)
+  const code = session.exitCode
+  const has = (kind: string) => session.evidence.some(e => e.kind === kind)
+  const strongSignal = has('native') || has('memory') || has('fatal')
+  if (!outcome) {
+    session.summary = session.worldSeen ? '已观察到进入世界的日志。'
+      : session.menuSeen ? '已观察到主菜单状态日志。'
+      : session.status === 'running' ? '进程运行中，尚未看到主菜单或世界载入证据。' : '正在等待游戏进程启动。'
+    session.suggestion = '保持启动器运行，退出后可查看会话结论。'
+    return
+  }
+  if (outcome === 'launch-failed') {
+    session.status = 'launch-failed'
+    session.summary = '启动未完成，未确认有新的游戏进程。'
+    session.suggestion = '核对启动报告、游戏路径和 Steam 客户端状态。'
+    return
+  }
+  if (outcome === 'early-exit') {
+    session.status = 'early-exit'
+    session.summary = jvmCrash ? '游戏在启动观察期内结束，已匹配本次 JVM 崩溃报告。' : '游戏在启动观察期内结束。'
+  } else if (jvmCrash) {
+    session.status = 'crash'
+    session.summary = '游戏异常退出，已匹配本次进程的 JVM 崩溃报告。'
+  } else if (code !== null && code !== 0) {
+    session.status = 'crash'
+    session.summary = '进程异常退出，退出码 ' + code + '（0x' + (code >>> 0).toString(16).toUpperCase() + '）。'
+    addLimit(session, '非零退出码也可能由外部终止引起，不能单独判定崩溃原因。')
+  } else if (!strongSignal && (code === 0 || log.cleanExit)) {
+    session.status = 'normal'
+    session.summary = code === 0 ? '进程正常结束，退出码为 0。' : '日志显示游戏线程正常结束，未取得退出码。'
+  } else {
+    session.status = 'unknown'
+    session.summary = strongSignal ? '存在严重错误线索，无法确认退出原因。' : '进程已结束，缺少退出码和正常退出线索。'
+  }
+  if (code === null) addLimit(session, '未取得进程退出码，日志异常不一定导致退出。')
+  if (session.evidence.length) addLimit(session, '仅汇总本次新增日志中的线索。关联 MOD 来自同一行的已知 ID，不能据此认定责任。')
+  session.suggestion = has('memory') ? '优先核对 JVM 可用内存、系统剩余内存和崩溃报告。'
+    : has('native') || (code !== null && (code >>> 0) === 0xc0000005) ? '检查 JVM 崩溃报告、显卡驱动与原生扩展。'
+      : has('java') ? '对照游戏版本、Java 扩展和缺失类日志。'
+        : has('lua') ? '结合 Lua 调用栈核对关联 MOD 的版本和依赖，使用副本复现。'
+          : session.status === 'normal' && !session.evidence.length ? '未捕获明确异常。'
+            : '对照本次日志和最近的版本、MOD 变化，使用存档副本复现。'
+}
+
+const initial = (options: SessionStart): Stored => {
+  const { session: context, cachePath, source } = options
+  const scope = createHash('sha256').update(JSON.stringify([
+    source, path.resolve(cachePath).toLowerCase(), context.context, context.contextPath?.toLowerCase()
+  ])).digest('hex')
+  const startedAt = now()
+  const modIds = context.context === 'installed' || !context.context ? [] : context.modIds.filter(id =>
+    id && id.length <= 160 && !/[\\/\x00-\x1F]|[0-9]{16,}/.test(id))
+  return {
+    schemaVersion: 1,
+    scope,
+    session: {
+      id: Date.now() + '-' + randomUUID(), source,
+      version: options.expectedVersion, buildId: options.expectedBuildId,
+      context: context.context ?? 'installed', modIds,
+      startedAt, updatedAt: startedAt, endedAt: null, pid: null, exitCode: null,
+      status: 'starting', summary: '', suggestion: '', menuSeen: false, worldSeen: false,
+      evidence: [], comparison: null,
+      limitations: [
+        context.context && context.context !== 'installed'
+          ? 'MOD 顺序取自启动前检查；实际进入的存档或服务器可能不同。'
+          : '没有明确选择的存档或服务器，未推断实际启用清单。'
+      ]
+    }
+  }
+}
+
+export class GameSessionTracker {
+  private readonly row: Stored
+  private readonly directory: string
+  private readonly log: SessionLog
+  private readonly crashRoots: string[]
+  private readonly since: number
+  private queue = Promise.resolve()
+  private readonly timer: NodeJS.Timeout
+  private done = false
+  private polling = false
+  private steamAlive?: () => Promise<boolean>
+  private failedPolls = 0
+  writeFailed = false
+
+  constructor(options: SessionStart, before: ConsoleSnapshot, pid: number | null, intervalMs = 2500) {
+    this.row = initial(options)
+    this.directory = options.session.directory
+    const session = this.row.session
+    session.pid = pid
+    this.log = new SessionLog(before, session)
+    this.since = before.capturedAt ?? Date.parse(session.startedAt)
+    this.crashRoots = [options.cachePath]
+    if (options.executable && path.isAbsolute(options.executable)) this.crashRoots.push(path.dirname(options.executable))
+    describe(session, this.log)
+    watched.set(session.id, { ...this.row, directory: this.directory })
+    this.queue = this.perform(async () => {
+      const prior = (await history(this.directory)).find(entry => entry.scope === this.row.scope && entry.session.status === 'normal')
+      if (prior) session.comparison = compare(session, prior.session)
+      await this.save()
+    })
+    this.timer = setInterval(() => void this.poll(), Math.max(10, intervalMs))
+    this.timer.unref()
+  }
+
+  private perform(work: () => Promise<void>): Promise<void> {
+    // Failure to persist diagnostics must not disrupt the game or its launch.
+    this.queue = this.queue.then(work).catch(() => {
+      this.writeFailed = true
+      addLimit(this.row.session, '会话记录写入失败，请检查用户数据目录和可用空间。')
+    })
+    return this.queue
+  }
+
+  private async save(): Promise<void> {
+    if (!await validateDirectory(this.directory, true)) throw new Error('会话目录不可用。')
+    const session = this.row.session
+    session.updatedAt = now()
+    await atomicWriteJsonIfChanged(path.join(this.directory, session.id + '.json'), this.row)
+  }
+
+  private async poll(): Promise<void> {
+    if (this.done || this.polling || this.row.session.pid === null) return
+    this.polling = true
+    try {
+      if (this.steamAlive) {
+        try {
+          if (!await this.steamAlive()) { await this.finish('exit', null); return }
+          this.failedPolls = 0
+        } catch {
+          if (++this.failedPolls >= 3) await this.finish('interrupted', null)
+          return
+        }
+      }
+      if (!this.done) await this.perform(async () => {
+        if (await this.log.sample()) {
+          describe(this.row.session, this.log)
+          await this.save()
+        }
+      })
+    } finally { this.polling = false }
+  }
+
+  setPid(pid: number): void {
+    this.row.session.pid = pid
+  }
+
+  running(steamAlive?: () => Promise<boolean>): Promise<void> {
+    if (this.done) return this.queue
+    this.steamAlive = steamAlive
+    return this.perform(async () => {
+      this.row.session.status = 'running'
+      await this.log.sample()
+      describe(this.row.session, this.log)
+      await this.save()
+    })
+  }
+
+  finish(reason: Completion, code: number | null): Promise<void> {
+    if (this.done) return this.queue
+    this.done = true
+    clearInterval(this.timer)
+    return this.perform(async () => {
+      const session = this.row.session
+      session.exitCode = code
+      let jvmCrash = false
+      if (reason === 'exit' || reason === 'early-exit') {
+        await this.log.sample(true)
+        jvmCrash = await this.log.jvmCrash(this.crashRoots, this.since)
+        session.endedAt = now()
+      }
+      describe(session, this.log, reason, jvmCrash)
+      await this.save()
+    }).finally(() => { watched.delete(this.row.session.id) })
+  }
+}
+
+export async function recordLaunchFailure(
+  context: GameSessionContext, source: GameSession['source'], version: string, buildId: string, cachePath: string
+): Promise<void> {
+  const tracker = new GameSessionTracker(
+    { session: context, source, cachePath, expectedVersion: version, expectedBuildId: buildId },
+    { path: path.join(cachePath, 'console.txt'), modifiedAt: null, size: 0 }, null
+  )
+  await tracker.finish('launch-failed', null)
+}

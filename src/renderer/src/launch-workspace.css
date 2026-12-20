@@ -1,0 +1,58 @@
+.app-shell[data-view="sessions"] { --view-accent: #79cbe8; --view-accent-rgb: 121,203,232; }
+.app-shell[data-view="downloads"] { --view-accent: #66d7c7; --view-accent-rgb: 102,215,199; }
+.sidebar { overflow-y: auto; scrollbar-width: thin; }
+@media (max-height: 735px) {
+  .sidebar { padding-top: 12px; }
+  .sidebar .nav-item { padding: 8px 10px; min-height: 35px; }
+  .nav-section-label.utility-label { margin-top: 15px; }
+}
+.launch-space { color: var(--text); min-width: 0; }
+.launch-space .page-heading { margin-bottom: 20px; }
+.launch-space .page-heading button { flex-shrink: 0; }
+.la-card, .la-message { border-radius: 16px; background: rgba(16,24,21,.86); border: 1px solid var(--border); padding: 22px; overflow-wrap: anywhere; min-width: 0; margin-bottom: 14px; }
+.la-card > :first-child { margin-top: 0; }
+.la-card h2, .la-card h3 { margin: 6px 0; font-size: 18px; font-weight: 670; line-height: 1.45; }
+.la-card h3 { font-size: 15px; }
+.la-card p, .la-card small, .la-row span, .la-message, .la-card summary { color: var(--muted); font-size: 13px; line-height: 1.65; margin: 6px 0 0; }
+.la-card small { font-weight: 500; font-size: 12px; display: block; }
+.la-card svg, .la-message svg { width: 17px; height: 17px; flex-shrink: 0; vertical-align: middle; }
+.la-row, .la-message, .la-accept, .la-head, .la-link, .la-main, .la-split, .la-filter { display: flex; align-items: center; gap: 10px; }
+.la-row, .la-split { flex-wrap: wrap; }
+.la-split { justify-content: space-between; }
+.la-message { margin: 0 0 14px; padding: 15px; white-space: pre-line; }
+.la-head > svg { height: 35px; width: 35px; margin-right: 3px; }
+.la-head h2 { margin: 0; font-size: 21px; }
+.la-row { margin-top: 16px; gap: 10px 16px; }
+.la-context { display: grid; grid-template-columns: minmax(0, 1.3fr) 1fr 1fr; gap: 12px; margin-top: 16px; }
+.la-context > div { min-width: 0; border: 1px solid var(--border); border-radius: 10px; background: #0c130f; padding: 12px 14px; }
+.la-context b { font-weight: 600; font-size: 14px; line-height: 1.6; }
+.la-context small { margin: 0 0 5px; }
+.la-card select, .la-card input[type=search], .la-card input[type=text] { width: 100%; min-width: 0; color: var(--text); font: inherit; background: #0a100e; padding: 11px; border: 1px solid var(--border); border-radius: 8px; }
+.la-card .la-context select { padding: 4px 0; border: none; font-weight: 650; }
+.la-card details { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 6px; }
+.la-card summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.la-card code { white-space: pre-wrap; overflow-wrap: anywhere; display: block; border-radius: 9px; padding: 10px; color: #c2cfca; font: 12px/1.7 Consolas, monospace; background: #090f0c; margin-top: 10px; }
+.la-accept { margin-top: 16px; color: #f0c27f; font-size: 13px; }
+.la-card input[type=checkbox] { width: 16px; height: 16px; flex-shrink: 0; accent-color: var(--lime); }
+.la-filter, .la-main, .la-link { font-size: 13px; font-weight: 650; cursor: pointer; border-radius: 9px; }
+.la-filter { color: #dbe7e0; border: 1px solid var(--border); padding: 9px 13px; background: #18201c; }
+.la-main { padding: 12px 18px; background: var(--lime); border: 0; color: #101708; flex-shrink: 0; }
+.la-link { border: none; background: transparent; color: var(--view-accent); padding: 7px 0; }
+.la-link:hover { text-decoration: underline; }
+.la-main:hover { background: var(--lime-bright); }
+.la-history { display: grid; grid-template-columns: minmax(175px, .35fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.la-history aside { padding: 15px; max-height: calc(100vh - 220px); overflow: auto; }
+.la-history aside button { width: 100%; text-align: left; padding: 12px; margin-top: 7px; background: rgba(0,0,0,.23); color: var(--text); font-size: 13px; border-radius: 9px; border: 1px solid transparent; cursor: pointer; }
+.la-history aside span { display: block; color: var(--view-accent); margin-top: 3px; }
+.la-history aside button:hover, .la-filter:hover { background: #202d27; }
+.la-history aside button[aria-pressed=true], .la-filter[aria-pressed=true] { color: var(--view-accent); background: rgba(var(--view-accent-rgb),.08); border-color: rgba(var(--view-accent-rgb),.45); }
+.launch-space .ok { color: var(--lime-bright); }
+.launch-space .bad { color: #ffafa4; }
+.launch-space .caution { color: #f0c27f; }
+.launch-space button:disabled { opacity: .45; cursor: default; }
+@media (max-width: 1080px) {
+  .la-card { padding: 16px; }
+  .la-history { gap: 10px; }
+  .la-context { gap: 8px; }
+  .la-context > div { padding: 10px; }
+}

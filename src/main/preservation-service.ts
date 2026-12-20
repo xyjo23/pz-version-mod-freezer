@@ -6,7 +6,7 @@ import type { PreservationApi } from '../shared/preservation'
 import type { SaveContext } from '../shared/save-center'
 import type { IncrementalSource, IncrementalTarget, IncrementalReceipt } from '../shared/incremental'
 import { applyIncremental, previewIncremental, rollbackIncremental } from './incremental-service'
-import { listProcessIds } from './launch-monitor'
+import { assertGameIdle } from './launch-guard-process'
 import { discoverLocalMods } from './mod-resolver'
 import { applySaveRestore, createSaveBackup, listSaveCenter, previewSaveRestore } from './save-center'
 import { detectSteamInstallation } from './steam-service'
@@ -23,10 +23,7 @@ export async function exclusiveTask<T>(work: () => Promise<T>): Promise<T> {
   try { return await work() } finally { activeTask = false }
 }
 
-async function checkGameStopped(): Promise<void> {
-  const matches = await Promise.all(['ProjectZomboid64.exe', 'ProjectZomboid32.exe', 'ProjectZomboid.exe', 'ProjectZomboidServer.exe'].map(listProcessIds))
-  if (matches.some(pids => pids.length)) throw new Error('检测到游戏进程，请先退出游戏并等待保存完成。')
-}
+export const checkGameStopped = () => assertGameIdle()
 
 async function stoppedGame<T>(work: () => Promise<T>): Promise<T> {
   return exclusiveTask(async () => {
@@ -72,7 +69,7 @@ async function resolveTarget(expected: string) {
   return { saves, increment }
 }
 
-async function fullTarget(expected: string) {
+export async function fullTarget(expected: string) {
   const { increment } = await resolveTarget(expected)
   if (!increment) throw new Error('请先切换到本库受管的完整冻结版。')
   return increment
@@ -92,7 +89,18 @@ async function resolveSource(sourceId: string): Promise<IncrementalSource> {
   return { kind: 'Frozen', modsPath }
 }
 
-async function refreshCount(target: IncrementalTarget, receipt: IncrementalReceipt): Promise<IncrementalReceipt> {
+export async function assertNoThinReferences(active: IncrementalTarget, names: string[]): Promise<void> {
+  const moving = names.map(name => path.join(active.config.CachePath, 'mods', name))
+  for (const version of (await listVersions()).filter(item => item.storageMode === 'ThinReference')) {
+    const raw = await fs.readFile(path.join(version.freezeRoot, 'metadata', 'freeze.json'), 'utf8')
+    const thin: FreezeConfig = JSON.parse(raw.replace(/^\uFEFF/, ''))
+    if (thin.ReferencedMods?.some(ref => moving.some(dir => same(ref.sourcePath, dir)))) {
+      throw new Error('薄版“' + version.name + '”仍依赖此 MOD，无法移动。')
+    }
+  }
+}
+
+export async function refreshModCount(target: IncrementalTarget): Promise<string | undefined> {
   // A count refresh is informational. Do not invalidate a successful transaction
   // or encourage a second apply if metadata was temporarily locked.
   try {
@@ -100,9 +108,13 @@ async function refreshCount(target: IncrementalTarget, receipt: IncrementalRecei
     const mods = await discoverLocalMods(path.join(CachePath, 'mods'), Version ?? 'unknown')
     await updateActiveManagedVersionConfig(FreezeRoot, current => ({ ...current, EffectiveModCount: mods.length }))
   } catch {
-    return { ...receipt, warning: '文件事务已完成，版本摘要数量未能刷新，请在 MOD 中心核对实际安装项。' }
+    return '文件事务已完成，版本摘要数量未能刷新，请在 MOD 中心核对实际安装项。'
   }
-  return receipt
+}
+
+async function refreshCount(target: IncrementalTarget, receipt: IncrementalReceipt): Promise<IncrementalReceipt> {
+  const warning = await refreshModCount(target)
+  return warning ? { ...receipt, warning } : receipt
 }
 
 export const preservation: PreservationApi = {
@@ -120,14 +132,7 @@ export const preservation: PreservationApi = {
     // A cross-volume thin copy can still depend on source paths even with no hard links.
     const { last } = await previewIncremental(active, null)
     if (!last || last.id !== id) throw new Error('最近一次迁移已变化，请刷新记录。')
-    const moving = last.names.map(name => path.join(active.config.CachePath, 'mods', name))
-    for (const version of (await listVersions()).filter(item => item.storageMode === 'ThinReference')) {
-      const raw = await fs.readFile(path.join(version.freezeRoot, 'metadata', 'freeze.json'), 'utf8')
-      const thin: FreezeConfig = JSON.parse(raw.replace(/^\uFEFF/, ''))
-      if (thin.ReferencedMods?.some(ref => moving.some(dir => same(ref.sourcePath, dir)))) {
-        throw new Error('薄版“' + version.name + '”仍依赖本次新增的 MOD，无法撤销。')
-      }
-    }
+    await assertNoThinReferences(active, last.names)
     return refreshCount(active, await rollbackIncremental(active, id, checkGameStopped))
   })
 }

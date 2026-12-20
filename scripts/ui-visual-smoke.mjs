@@ -86,6 +86,21 @@ const main = async () => {
   const captures = []
   for (const view of ['console', 'mods', 'versions', 'maintenance', 'help', 'settings']) captures.push(await capture(view, `view=${view}&versionView=radar`))
 
+  captures.push(await capture('guardian', 'view=guard'))
+  await waitFor(window, "!!document.querySelector('[data-guard-launch]:disabled')", 'guard warning')
+  await window.webContents.executeJavaScript("document.querySelector('.la-accept input').click()")
+  await waitFor(window, "!!document.querySelector('[data-guard-launch]:enabled')", 'guard acknowledgement')
+  captures.push(await capture('sessions', 'view=sessions'))
+  captures.push(await capture('downloads', 'view=downloads'))
+  await waitFor(window, "!!document.querySelector('[data-download=preview]:enabled')", 'local package')
+  await window.webContents.executeJavaScript("document.querySelector('[data-download=preview]').click()")
+  await waitFor(window, "!!document.querySelector('[data-download=plan]')", 'package preview')
+  captures.push(await captureFrame('package-preview'))
+  window.setSize(980, 640)
+  captures.push(await captureFrame('package-small'))
+  captures.push(await capture('guardian-small', 'view=guard'))
+  window.setSize(1440, 900)
+
   await window.loadURL(`${baseUrl}?view=versions&versionView=radar`)
   await waitFor(window, "document.querySelectorAll('.radar-blip').length > 1", 'version radar points')
   await window.webContents.executeJavaScript(`(() => {

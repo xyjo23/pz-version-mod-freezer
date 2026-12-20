@@ -6,9 +6,11 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { buffer } from 'node:stream/consumers'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { app, ipcMain } from 'electron'
+import { app, dialog, ipcMain } from 'electron'
+import { ZipFile } from 'yazl'
 
 const base = path.resolve(import.meta.dirname, '..')
 const { version } = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'))
@@ -76,12 +78,102 @@ const capture = async name => {
   assert.ok(await js('document.body.scrollWidth <= innerWidth && document.querySelector(".main-content").scrollWidth <= document.querySelector(".main-content").clientWidth + 2'))
   write(path.join(root, name + '.png'), (await win.capturePage()).toPNG())
 }
+const packageSmoke = async () => {
+  const files = [
+    ['42/mod.info', 'name=QA Local Package\nid=QA_Local_Package\n'],
+    ['42/media/lua/client/fixture.lua', '-- inert smoke fixture\n']
+  ]
+  const zip = new ZipFile()
+  for (const [name, data] of files) zip.addBuffer(Buffer.from(data), 'demo/' + name)
+  zip.end()
+  const source = path.join(root, 'local-fixture.zip')
+  const bytes = await buffer(zip.outputStream)
+  write(source, bytes)
+  const digest = data => createHash('sha256').update(data).digest('hex').toUpperCase()
+  const baseline = path.join(target, 'manifests', 'mods.sha256.csv')
+  const mods = path.join(target, 'cache', 'mods')
+  const managed = () => js('window.vault.packages.installed(' + JSON.stringify(target) + ')')
+  const readMods = () => fs.existsSync(mods) ? fs.readdirSync(mods).sort() : []
+  const before = readMods()
+  await click('[data-nav=downloads]')
+  await until("!!document.querySelector('[data-workspace=downloads] .dl-empty')")
+  assert.equal((await managed()).length, 0)
+  // Stub only the OS picker. The ASAR must handle import, hashing, preview
+  // and installation through the real renderer, preload and IPC handlers.
+  const picker = dialog.showOpenDialog
+  try {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [source] })
+    await click('[data-download=import]')
+    await until("!!document.querySelector('.dl-record .dl-status.completed')")
+  } finally { dialog.showOpenDialog = picker }
+  const tasks = await js('window.vault.downloads.list()')
+  assert.equal(tasks.length, 1)
+  assert.equal(tasks[0].source, 'Local')
+  assert.equal(tasks[0].status, 'completed')
+  assert.equal(tasks[0].sha256, digest(bytes))
+  assert.deepEqual(fs.readFileSync(source), bytes)
+  // Preview must use the isolated copy even when the source moves.
+  fs.renameSync(source, source + '.original')
+  await click('[data-download=preview]')
+  await click('[data-download=plan] .dl-check input')
+  await until("!!document.querySelector('[data-download=trust]:enabled')")
+  assert.ok(await js("!!document.querySelector('[data-download=apply]:disabled')"))
+  assert.deepEqual(readMods(), before)
+  assert.equal(fs.readFileSync(baseline, 'utf8'), csv)
+  await capture('download-plan')
+  await click('[data-download=trust]')
+  await click('[data-download=apply]')
+  await until("!!document.querySelector('[data-download=uninstall]:enabled')")
+  assert.ok(await js("!!document.querySelector('[data-download=installed][aria-pressed=true]')"))
+  const rows = await managed()
+  assert.equal(rows.length, 1)
+  const [mod] = rows
+  assert.equal(mod.modId, 'QA_Local_Package')
+  assert.equal(mod.files, files.length)
+  assert.equal(mod.task.id, tasks[0].id)
+  assert.equal(mod.task.sha256, digest(bytes))
+  assert.equal(path.basename(mod.directory), mod.directory)
+  assert.deepEqual(readMods(), [...before, mod.directory].sort())
+  const expected = files.map(([name, data]) => {
+    const relative = path.join(mod.directory, name)
+    assert.equal(fs.readFileSync(path.join(mods, relative), 'utf8'), data)
+    return '"' + relative + '","' + Buffer.byteLength(data) + '","' + digest(data) + '"'
+  })
+  const actual = fs.readFileSync(baseline, 'utf8').trimEnd().split(/\r?\n/)
+  assert.equal(actual.shift(), csv.trimEnd())
+  assert.deepEqual(actual.sort(), expected.sort())
+  await capture('downloads')
+  await click('[data-download=uninstall]')
+  await until("!!document.querySelector('[data-download=confirm-change]')")
+  assert.ok(fs.existsSync(path.join(mods, mod.directory)))
+  await click('[data-download=confirm-change]')
+  await until("!!document.querySelector('[data-download=installed][aria-pressed=true]:enabled') && !!document.querySelector('.dl-workspace .dl-empty')")
+  assert.equal((await managed()).length, 0)
+  assert.deepEqual(readMods(), before)
+  assert.equal(fs.readFileSync(baseline, 'utf8'), csv)
+  assert.equal(fs.readFileSync(player, 'utf8'), 'original')
+  await click('[data-nav=sessions]')
+  await until("document.querySelector('[data-workspace=sessions] h2')?.textContent === '尚未记录启动会话'")
+  assert.equal((await js('window.vault.sessions()')).length, 0)
+  assert.ok(await js("!document.querySelector('[data-workspace=sessions] [role=alert]')"))
+  await capture('sessions')
+}
 const run = async () => {
   await import(pathToFileURL(path.join(archive, 'out', 'main', 'index.js')).href)
   for (let i = 0; i < 150 && !win; i++) await wait(100)
   assert.ok(win)
   await until("location.href.includes('app.asar/out/renderer/') && typeof window.vault?.preservation?.getSaves === 'function'")
   await click('.onboarding-actions .primary-button')
+  assert.ok(await js("typeof window.vault.runAction === 'undefined' && typeof window.vault.guard.launch === 'function'"))
+  // An interrupted installation must block before Steam discovery or dispatch.
+  const pending = path.join(target, 'reports', 'mod-packages', 'pending.json')
+  write(pending, '{}')
+  await click('.hero-actions .launch-button')
+  await until("!!document.querySelector('[data-guard-launch]:disabled') && document.body.innerText.includes('未完成的 MOD 事务')")
+  assert.equal(fs.readFileSync(pending, 'utf8'), '{}')
+  await capture('guard-interrupted')
+  await click('[data-workspace=guard] .page-heading button')
+  fs.unlinkSync(pending)
   await click('.console-version-tools button')
   await until("!!document.querySelector('.pv-choice[aria-pressed=true]')")
   await click('.pv-columns .pv-primary')
@@ -116,8 +208,12 @@ const run = async () => {
   assert.ok(!fs.existsSync(installed))
   assert.equal(fs.readFileSync(path.join(target, 'manifests', 'mods.sha256.csv'), 'utf8'), csv)
   assert.equal(fs.readFileSync(player, 'utf8'), 'original')
+  await packageSmoke()
   const rawFiles = createRequire(import.meta.url)('original-fs')
   const hash = createHash('sha256').update(rawFiles.readFileSync(archive)).digest('hex')
-  console.log('PACKAGED_PRESERVATION_PASS', JSON.stringify({ version, hash, root, backup: true, copy: true, replace: true, increment: true, rollback: true }))
+  console.log('PACKAGED_PRESERVATION_PASS', JSON.stringify({
+    version, hash, root, backup: true, copy: true, replace: true, increment: true, rollback: true,
+    guardBlocked: true, localZip: true, luaConsent: true, installed: true, baseline: true, uninstall: true, emptySessions: true
+  }))
 }
 run().then(() => app.exit(0)).catch(error => { console.error(error); app.exit(1) })

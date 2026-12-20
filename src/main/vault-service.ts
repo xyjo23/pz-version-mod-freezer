@@ -7,15 +7,17 @@ import path from 'node:path'
 import { app, dialog, shell } from 'electron'
 
 import type { ActionResult, FreezeConfig, FreezeVersionSummary, LauncherAction, LauncherSnapshot, ModSummary, VersionImportResult } from '../shared/types'
+import type { GameSessionContext } from '../shared/game-session'
+import { recordLaunchFailure } from './game-session'
 import { readGameIdentity } from './game-identity'
 import { discoverLocalMods, discoverWorkshopMods, toModSummaries } from './mod-resolver'
 import { frozenLaunchArguments } from './launch-arguments'
-import { monitorExternalLaunch, monitorSpawnedLaunch, snapshotConsole } from './launch-monitor'
+import { monitorExternalLaunch, monitorSpawnedLaunch, snapshotConsole, type LaunchMonitorOptions } from './launch-monitor'
 import { assertPathWithin, atomicWriteJsonIfChanged, isPathWithin, isRealPathWithin, normalizeRoot } from './safe-write'
 import { ensureSteamClientRunning } from './steam-client'
 import { detectSteamInstallation, launchSteamGame, validateSteamGame } from './steam-service'
 
-const ACTIONS: ReadonlySet<LauncherAction> = new Set(['Launch', 'Verify', 'BackupSave'])
+const ACTIONS: ReadonlySet<LauncherAction> = new Set(['Verify', 'BackupSave'])
 
 const getSettingsPath = (): string => path.join(app.getPath('userData'), 'launcher-settings.json')
 const getRegistryPath = (): string => path.join(app.getPath('userData'), 'version-registry.json')
@@ -539,32 +541,45 @@ export const activateSteam = async (): Promise<LauncherSnapshot> => {
   return getSnapshot()
 }
 
+// Only the main-process guard builds this object, never accept it via IPC.
+export type CheckedLaunch = LaunchMonitorOptions & { session: GameSessionContext; steamPath: string }
+
+export const dispatchCheckedLaunch = async (target: CheckedLaunch, beforeStart: (waitedForSteam?: boolean) => Promise<void>): Promise<ActionResult> => {
+  const { source, cachePath, executable, args, session, expectedVersion, expectedBuildId, steamPath } = target
+  let monitoring = false
+  try {
+    if (source === 'Steam') {
+      await beforeStart()
+      monitoring = true
+      const result = await monitorExternalLaunch(
+        async () => { await launchSteamGame() },
+        { ...target, imageName: path.basename(executable), detectionMs: 120_000 }
+      )
+      return { ok: result.ok, action: 'Launch', message: result.message, output: result.output, finishedAt: new Date().toISOString() }
+    }
+
+    const readiness = await ensureSteamClientRunning(steamPath)
+    // A cold start or user login leaves time for Steam to update referenced files.
+    await beforeStart(readiness.waited)
+    const before = await snapshotConsole(cachePath)
+    const child = spawn(executable, args, { cwd: path.dirname(executable), detached: true, stdio: 'ignore', windowsHide: false })
+    monitoring = true
+    const result = await monitorSpawnedLaunch(child, target, before)
+    if (result.status === 'running') child.unref()
+    return { ok: result.ok, action: 'Launch', message: result.message, output: result.output, finishedAt: new Date().toISOString() }
+  } catch (error) {
+    if (!monitoring) {
+      await recordLaunchFailure(session, source, expectedVersion, expectedBuildId, cachePath).catch(() => undefined)
+    }
+    throw error
+  }
+}
+
 export const runAction = async (action: LauncherAction): Promise<ActionResult> => {
+  if (action === 'Launch') throw new Error('请先通过启动守卫检查并确认当前版本。')
   if (!ACTIONS.has(action)) throw new Error(`Unsupported action: ${action}`)
   const snapshot = await getSnapshot()
   if (snapshot.activeSource === 'Steam') {
-    if (action === 'Launch') {
-      const steam = await detectSteamInstallation()
-      if (!steam.detected || !steam.executablePath || !steam.cachePath) {
-        throw new Error(steam.issue ?? '无法确认 Steam 原版的安装目录。')
-      }
-      const reportRoot = path.join(snapshot.managerRoot ?? app.getPath('userData'), 'reports', 'launch')
-      const result = await monitorExternalLaunch(
-        async () => { await launchSteamGame() },
-        {
-          source: 'Steam',
-          executable: steam.executablePath,
-          args: [],
-          cachePath: steam.cachePath,
-          reportRoot,
-          expectedVersion: steam.version,
-          expectedBuildId: steam.buildId,
-          imageName: path.basename(steam.executablePath),
-          detectionMs: 120_000
-        }
-      )
-      return { ok: result.ok, action, message: result.message, output: result.output, finishedAt: new Date().toISOString() }
-    }
     if (action === 'Verify') {
       await validateSteamGame()
       return { ok: true, action, message: '已交给 Steam 执行完整性验证。', output: 'steam://validate/108600', finishedAt: new Date().toISOString() }
@@ -574,8 +589,6 @@ export const runAction = async (action: LauncherAction): Promise<ActionResult> =
   if (!snapshot.isHealthy || !snapshot.config) {
     throw new Error(snapshot.issue ?? 'Select a valid frozen version first.')
   }
-
-  if (action === 'Launch') return runNativeAction(action, snapshot.config)
 
   if (!snapshot.enginePath || !existsSync(snapshot.enginePath) || (snapshot.config.StorageMode === 'ThinReference' && action !== 'BackupSave')) {
     return runNativeAction(action, snapshot.config)
@@ -677,28 +690,6 @@ const isHardLinkedTree = async (source: string, target: string): Promise<boolean
 
 const runNativeAction = async (action: LauncherAction, config: FreezeConfig): Promise<ActionResult> => {
   const finishedAt = (): string => new Date().toISOString()
-  if (action === 'Launch') {
-    const executable = path.join(config.GamePath, 'ProjectZomboid64.exe')
-    if (!existsSync(executable)) throw new Error(`游戏程序不存在：${executable}`)
-    const steam = await detectSteamInstallation()
-    if (!steam.steamPath) throw new Error('冻结版仍需要 Steam 身份，但当前没有检测到 Steam 客户端。')
-    await ensureSteamClientRunning(steam.steamPath)
-    const args = frozenLaunchArguments(config.LaunchArguments, config.CachePath)
-    const before = await snapshotConsole(config.CachePath)
-    const child = spawn(executable, args, { cwd: config.GamePath, detached: true, stdio: 'ignore', windowsHide: false })
-    const result = await monitorSpawnedLaunch(child, {
-      source: 'Frozen',
-      executable,
-      args,
-      cachePath: config.CachePath,
-      reportRoot: path.join(config.ReportPath || path.join(config.FreezeRoot, 'reports'), 'launch'),
-      expectedVersion: config.Version ?? 'unknown',
-      expectedBuildId: config.BuildID ?? 'unknown'
-    }, before)
-    if (result.status === 'running') child.unref()
-    return { ok: result.ok, action, message: result.message, output: result.output, finishedAt: finishedAt() }
-  }
-
   if (action === 'Verify') {
     if (config.StorageMode === 'ThinReference') {
       const identity = await readGameIdentity(config.GamePath, config.BuildID ?? 'unknown', config.CachePath)

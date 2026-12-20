@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { monitorExternalLaunch, monitorSpawnedLaunch, parseTasklistCsv, snapshotConsole } from './launch-monitor.ts'
-import { ensureSteamClientRunning } from './steam-client.ts'
+import { ensureSteamClientRunning, startSteam } from './steam-client.ts'
 
 const withTempRoot = async (run: (root: string) => Promise<void>): Promise<void> => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-vault-launch-'))
@@ -102,6 +102,39 @@ test('monitorExternalLaunch distinguishes missing, running and early-exit proces
   })
 })
 
+test('Steam process disappearing during the last polling interval is an early exit', async () => {
+  await withTempRoot(async root => {
+    let probes = 0
+    const result = await monitorExternalLaunch(async () => {}, {
+      source: 'Steam', executable: 'synthetic.exe', args: [], cachePath: root, reportRoot: root,
+      expectedVersion: '42.21.0', expectedBuildId: 'fixture', imageName: 'synthetic.exe',
+      pollMs: 100, survivalMs: 10, detectionMs: 100,
+      listPids: async () => [[], [123], [123]][probes++] ?? []
+    })
+    assert.equal(result.status, 'early-exit')
+    assert.equal(result.pid, 123)
+    assert.equal(result.ok, false)
+  })
+})
+
+test('failed Steam client spawn rejects without waiting for login or emitting an uncaught error', async () => {
+  await withTempRoot(async root => {
+    await assert.rejects(ensureSteamClientRunning(path.join(root, 'missing-client'), {
+      start: startSteam, getActiveUser: async () => 0, listPids: async () => [], timeoutMs: 100
+    }), { code: 'ENOENT' })
+  })
+})
+
+test('existing Steam client awaiting login also needs a full recheck', async () => {
+  let loginPolls = 0
+  const readiness = await ensureSteamClientRunning('synthetic', {
+    start: async () => assert.fail('client already running'),
+    getActiveUser: async () => ++loginPolls > 1 ? 123 : 0,
+    listPids: async () => [123], timeoutMs: 100, settleMs: 0
+  })
+  assert(!readiness.started && readiness.waited)
+})
+
 test('ensureSteamClientRunning starts a cold client and waits for its helper process', async () => {
   let started = false
   let polls = 0
@@ -122,6 +155,7 @@ test('ensureSteamClientRunning starts a cold client and waits for its helper pro
     }
   })
   assert.equal(result.started, true)
+  assert.equal(result.waited, true)
   assert.equal(result.steamPid, 3000)
   assert.equal(result.helperPid, 4000)
 })
@@ -135,6 +169,7 @@ test('ensureSteamClientRunning leaves a ready Steam client untouched', async () 
     listPids: async (imageName) => imageName === 'steam.exe' ? [1024] : [2048]
   })
   assert.equal(result.started, false)
+  assert.equal(result.waited, false)
   assert.equal(startCalls, 0)
 })
 

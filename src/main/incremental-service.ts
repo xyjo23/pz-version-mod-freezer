@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import type { IncrementalItem, IncrementalPreview, IncrementalReceipt, IncrementalSource, IncrementalTarget } from '../shared/incremental'
 import type { CompatibilityModRecord } from '../shared/types'
-import { assertSegment, baselineRoots, checkedDirectory, extendBaseline, fingerprintTree, inspectPath, readRegularFile, sha, stageTree, verifyLayout, type Tree } from './incremental-files'
+import { assertPackagesSettled, assertSegment, baselineRoots, checkedDirectory, extendBaseline, fingerprintTree, inspectPath, readRegularFile, sha, stageTree, verifyLayout, type Tree } from './incremental-files'
 import { planModLoadout } from './mod-loadout-planner'
 import { discoverLocalMods, discoverWorkshopMods, gameVersionKey, normalizeModId } from './mod-resolver'
 import { groupModCandidates } from './mod-sources'
@@ -29,7 +29,7 @@ const exclusive = async <T>(input: IncrementalTarget, operation: (target: Target
   }
 }
 
-const resolveTarget = async ({ managerRoot, config }: IncrementalTarget): Promise<Target> => {
+export const resolveTarget = async ({ managerRoot, config }: IncrementalTarget): Promise<Target> => {
   const root = config.FreezeRoot
   const version = config.Version ?? ''
   if (!same(config.ManagerRoot, managerRoot) || !same(path.dirname(root), path.join(managerRoot, 'frozen')) ||
@@ -44,6 +44,7 @@ const resolveTarget = async ({ managerRoot, config }: IncrementalTarget): Promis
   await checkedDirectory(config.GamePath)
   await checkedDirectory(mods, true)
   await checkedDirectory(journal, true)
+  await assertPackagesSettled(root)
   const key = sha(JSON.stringify([keyOf(root), version, config.BuildID, config.GameJarSHA256, config.Created]))
   return { root, mods, baseline, journal, version, key }
 }
@@ -53,7 +54,7 @@ const publicReceipt = ({ id, path, status, names, files, bytes, createdAt }: Tra
 
 // Replace only our own transaction files and the existing hash list. Never unlink
 // an existing destination as a fallback if the OS refuses atomic replacement.
-const replace = async (file: string, content: Buffer | string, expected: string | null): Promise<void> => {
+export const replace = async (file: string, content: Buffer | string, expected: string | null): Promise<void> => {
   await checkedDirectory(path.dirname(file))
   const temp = `${file}.${randomUUID()}.tmp`
   const handle = await fs.open(temp, 'wx')
@@ -173,7 +174,7 @@ const assertOwned = async (folder: string, addition: Addition): Promise<void> =>
 
 // Only inspect configuration lists, never open player databases or map chunks.
 // A required dependency can be active even if it isn't named explicitly.
-const checkReferences = async (target: Target, pending: Addition[]): Promise<void> => {
+export const checkReferences = async (target: Target, pending: Pick<Addition, 'name'>[]): Promise<void> => {
   if (!pending.length) return
   await verifyLayout(target.mods)
   const mods = (await discoverLocalMods(target.mods, target.version)).map(({ record }) => record)
@@ -217,7 +218,7 @@ const checkReferences = async (target: Target, pending: Addition[]): Promise<voi
   for (const name of ['default.txt', 'loaded.txt', 'mods.txt']) await check(path.join(target.mods, name))
 }
 
-const moveVerified = async (from: string, to: string, row: Addition): Promise<void> => {
+export const moveVerified = async (from: string, to: string, row: Addition): Promise<void> => {
   await assertOwned(from, row)
   await checkedDirectory(path.dirname(to))
   if (await inspectPath(to)) throw new Error(`目标已存在，拒绝覆盖：${row.name}`)

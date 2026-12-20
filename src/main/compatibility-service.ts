@@ -156,24 +156,24 @@ const parseIniList = (raw: string, key: 'Mods' | 'WorkshopItems'): string[] | nu
 const buildContexts = async (
   cachePath: string,
   installedModIds: Set<string>,
-  installedWorkshopIds: Set<string>
-): Promise<{ active: CompatibilityContext | null; servers: CompatibilityContext[] }> => {
+  installedWorkshopIds: Set<string>,
+  includeAllSaves = false
+): Promise<{ saves: CompatibilityContext[]; servers: CompatibilityContext[] }> => {
   const saveFiles = await findFiles(path.join(cachePath, 'Saves'), 'mods.txt', 4)
   const saveStats = await Promise.all(saveFiles.map(async (filePath) => ({ filePath, stats: await fs.stat(filePath) })))
-  const latestSave = saveStats.sort((left, right) => right.stats.mtimeMs - left.stats.mtimeMs)[0]
-  const active = latestSave ? (() => null as CompatibilityContext | null)() : null
-  let activeContext = active
-  if (latestSave) {
-    const modIds = await parseSaveMods(latestSave.filePath)
-    activeContext = {
+  saveStats.sort((left, right) => right.stats.mtimeMs - left.stats.mtimeMs || left.filePath.localeCompare(right.filePath))
+  const saves: CompatibilityContext[] = []
+  for (const { filePath } of includeAllSaves ? saveStats : saveStats.slice(0, 1)) {
+    const modIds = await parseSaveMods(filePath)
+    saves.push({
       kind: 'save',
-      name: path.basename(path.dirname(latestSave.filePath)),
-      path: latestSave.filePath,
+      name: path.basename(path.dirname(filePath)),
+      path: filePath,
       modIds,
       workshopIds: [],
       missingModIds: modIds.filter((id) => !installedModIds.has(id)),
       missingWorkshopIds: []
-    }
+    })
   }
 
   const serverRoot = path.join(cachePath, 'Server')
@@ -196,7 +196,7 @@ const buildContexts = async (
       missingWorkshopIds: workshopIds.filter((id) => !installedWorkshopIds.has(id))
     }
   }))
-  return { active: activeContext, servers }
+  return { saves, servers }
 }
 
 const classifyFile = (relativePath: string): FileOverlapClassification => {
@@ -344,7 +344,16 @@ const analyzeFiles = async (
   }
 }
 
-export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
+// Keep the public analysis IPC argument-free. The guard may select only a path
+// returned by discovery for this version, never a caller-supplied file to read.
+export const analyzeCompatibility = (): Promise<CompatibilityReport> => analyzeScope()
+
+export const analyzeLaunchCompatibility = async (contextPath?: string): Promise<{ report: CompatibilityReport; contexts: CompatibilityContext[] }> => {
+  const contexts: CompatibilityContext[] = []
+  return { report: await analyzeScope({ contextPath, contexts }), contexts }
+}
+
+const analyzeScope = async (guard?: { contextPath?: string; contexts: CompatibilityContext[] }): Promise<CompatibilityReport> => {
   const source = await resolveSource()
   const issues: CompatibilityIssue[] = []
 
@@ -368,10 +377,16 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
   const byId = groupModCandidates(mods.map((mod) => mod.record))
   const installedIds = new Set(byId.keys())
   const workshopIds = new Set(mods.flatMap(({ record }) => !record.sourceIssue && record.workshopId ? [record.workshopId] : []))
-  const contexts = await buildContexts(source.cachePath, installedIds, workshopIds)
-  const selectedContext = contexts.active ?? (contexts.servers.length === 1 ? contexts.servers[0] : null)
+  const contexts = await buildContexts(source.cachePath, installedIds, workshopIds, !!guard)
+  guard?.contexts.push(...contexts.saves, ...contexts.servers)
+  const selectedContext = guard?.contextPath !== undefined
+    ? guard.contexts.find(item => item.path === guard.contextPath) ?? null
+    : contexts.saves[0] ?? (contexts.servers.length === 1 ? contexts.servers[0] : null)
+  if (guard?.contextPath !== undefined && !selectedContext) throw new Error('所选存档或服务器配置已变化，请重新检查当前版本。')
   const scopeLabel = selectedContext
-    ? `${selectedContext.kind === 'save' ? '最近修改的存档' : '唯一服务器配置'}：${selectedContext.name}`
+    ? guard?.contextPath
+      ? `${selectedContext.kind === 'save' ? '选定存档' : '选定服务器配置'}：${selectedContext.name}`
+      : `${selectedContext.kind === 'save' ? '最近修改的存档' : '唯一服务器配置'}：${selectedContext.name}`
     : contexts.servers.length > 1
       ? `已安装内容清单（发现 ${contexts.servers.length} 个服务器配置，未擅自选择）`
       : '已安装内容清单（没有可确认的启用上下文）'
@@ -757,7 +772,7 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
       baseGameOverrides: files.baseOverrideCount
     },
     analysisContext: selectedContext,
-    activeContext: contexts.active,
+    activeContext: selectedContext?.kind === 'save' ? selectedContext : contexts.saves[0] ?? null,
     serverContexts: contexts.servers,
     issues,
     overlaps: files.overlaps,

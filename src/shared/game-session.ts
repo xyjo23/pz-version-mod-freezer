@@ -1,0 +1,48 @@
+/** Main-process only. Never accept the history directory from a renderer. */
+export type GameSessionContext = {
+  directory: string
+  /** Ordered IDs from preflight. An unselected (inventory-only) scope has no enabled ID claims. */
+  modIds: string[]
+  context?: 'save' | 'server' | 'installed'
+  /** Used to scope comparisons; the absolute path is never written into session records. */
+  contextPath?: string
+}
+
+export type SessionStatus = 'starting' | 'running' | 'normal' | 'crash' | 'early-exit' | 'launch-failed' | 'unknown' | 'interrupted'
+export type SessionEvidence = {
+  kind: 'memory' | 'native' | 'java' | 'lua' | 'fatal' | 'error'
+  message: string
+  modId: string | null
+  count: number
+}
+
+export type GameSession = {
+  id: string
+  source: 'Steam' | 'Frozen'
+  version: string
+  buildId: string
+  context: 'save' | 'server' | 'installed'
+  modIds: string[]
+  startedAt: string
+  updatedAt: string
+  endedAt: string | null
+  pid: number | null
+  exitCode: number | null
+  status: SessionStatus
+  summary: string
+  suggestion: string
+  menuSeen: boolean
+  worldSeen: boolean
+  evidence: SessionEvidence[]
+  limitations: string[]
+  comparison: {
+    sessionId: string
+    startedAt: string
+    version: string
+    buildId: string
+    versionChanged: boolean
+    added: string[]
+    removed: string[]
+    orderChanged: boolean
+  } | null
+}

@@ -5,6 +5,7 @@ import { app } from 'electron'
 
 import type { MigrationRequest } from '../src/shared/types'
 import { executeMigration, previewMigration } from '../src/main/migration-service'
+import { launchGuard } from '../src/main/launch-guard-service'
 import { activateVersion, getSnapshot, listCurrentMods, runAction } from '../src/main/vault-service'
 
 const testRoot = process.env.PZ_E2E_ROOT
@@ -83,7 +84,10 @@ const main = async (): Promise<void> => {
   console.log(`E2E_VERIFY=${JSON.stringify(verify)}`)
   if (!verify.ok) throw new Error(verify.output)
 
-  const launch = await runAction('Launch')
+  const review = await launchGuard.inspect()
+  console.log('Launch guard', review.scopeLabel, review.findings)
+  if (!review.canLaunch) throw new Error('Launch guard blocked the regression run.')
+  const launch = await launchGuard.launch(review.token, process.env.PZ_E2E_ACKNOWLEDGE_WARNINGS === '1')
   console.log(`E2E_LAUNCH=${JSON.stringify(launch)}`)
   if (!launch.ok) throw new Error(launch.output)
 }
