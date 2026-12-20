@@ -39,6 +39,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { version as launcherVersion } from '../../../package.json'
 import type { ActionResult, AnalysisConfidence, CompatibilityContext, CompatibilityReport, CompatibilitySeverity, FileOverlapClassification, FreezeVersionSummary, IntegrityReport, LauncherAction, LauncherSnapshot, MigrationMode, MigrationPreview, MigrationSourceType, ModCenterEntry, ModCenterSnapshot, ModLoadoutPlan, ModProfile, ModProfileComparison, ModProfileListResult, ModSummary, SharePackageInspection, SteamInstallation } from '../../shared/types'
+import { IncrementWorkspace, SaveWorkspace } from './Preservation'
 import { VaultMark } from './VaultMark'
 import { layoutRadarItems } from './radar-layout'
 
@@ -119,14 +120,23 @@ const helpTutorials: HelpTutorial[] = [
     warning: '薄版本依赖同卷 NTFS 文件关系。不要用会破坏硬链接语义的网盘同步或不明清理工具处理版本库。'
   },
   {
-    id: 'migration', number: '04', eyebrow: 'FAST MIGRATION', title: '创建与快速迁移',
-    summary: '用完整复制或硬链接快速建立新版本，并保护可变数据。',
+    id: 'migration', number: '04', eyebrow: 'MIGRATION & BACKUP', title: '迁移、备份与恢复',
+    summary: '创建版本、保护单个世界，或向现有完整冻结版补充 MOD。',
     prerequisites: ['来源版本健康且游戏已退出', 'Steam 只能创建完整冻结版；快速模式必须选择完整冻结版作为来源', '快速模式的 MOD 硬链接要求来源与目标位于同一个 NTFS 卷', '版本名称必填且目标磁盘空间满足预览要求'],
     sections: [
       { title: '配置迁移任务', intro: '维护工具会在执行前展示来源、目标和预计空间变化。', steps: [
         { title: '选择来源', detail: '从实时 Steam 原版只能做完整复制，可锁定当前 Build；快速迁移必须选择一个非薄版本的完整冻结版。' },
         { title: '选择模式', detail: '需要完全独立或跨盘移动时选“安全完整复制”；同盘快速建版选“快速薄版本”。' },
         { title: '命名并检查预览', detail: '核对计划目标、预计写入、安全余量、当前可用空间、引用游戏核心和挂接 MOD，确认没有阻断警告。' }
+      ] },
+      { title: '备份与恢复', intro: '退出游戏后打开维护工具中的存档中心。', steps: [
+        { title: '备份世界', detail: '按模式和名称选择存档。单档备份保存至管理目录的 save-backups，校验完成后可在历史中查看。旧版 ZIP 可从目录中查看。' },
+        { title: '先恢复副本', detail: '在受管冻结版中选一条历史，预览恢复目标并确认。新世界的名称会加上 _restored 后缀。请核对游戏版本、地图和 MOD。' },
+        { title: '整档替换', detail: '只有来源和版本一致的原存档才可替换。核对变化和移除项，勾选确认后执行。恢复前的原件会保留在历史中。' }
+      ] },
+      { title: '给已有版本添加 MOD', intro: '增量迁移只使用本机已安装的文件。', steps: [
+        { title: '迁入', detail: '切换到完整受管冻结版，打开维护工具中的增量迁移。选择本机工坊或另一个完整冻结版，扫描并勾选 MOD 和所需依赖。迁入后可在 MOD 中心单独启用。' },
+        { title: '撤销', detail: '回到增量迁移，预览最近一次记录并确认。新增内容若被修改、启用或有薄版依赖，系统会阻止撤销。成功时文件保留在该版本 reports/incremental 下。' }
       ] },
       { title: '执行后验收', intro: '迁移完成不等于立即删除来源，必须先验证新版本。', steps: [
         { title: '等待原子提交', detail: '启动器先在隐藏暂存区完成复制与配置，全部成功后才一次性提交到 frozen；终端显示完成后才会登记并切换。' },
@@ -830,7 +840,7 @@ export const App = (): React.JSX.Element => {
   const [showTerminal, setShowTerminal] = useState(() => previewMode?.get('terminal') === 'open' || window.localStorage.getItem('pz-vault-show-terminal') === 'true' || window.localStorage.getItem('pz-vault-show-recent-activity') === 'true')
   const [showVersionRadar, setShowVersionRadar] = useState(() => previewMode?.get('versionView') === 'radar' || window.localStorage.getItem('pz-vault-version-registry-view') === 'radar')
   const [steam, setSteam] = useState<SteamInstallation | null>(null)
-  const [maintenanceSection, setMaintenanceSection] = useState<'version-control' | 'integrity' | 'share'>('version-control')
+  const [maintenanceSection, setMaintenanceSection] = useState<'version-control' | 'integrity' | 'share' | 'saves' | 'increment'>('version-control')
   const [migrationMode, setMigrationMode] = useState<MigrationMode>('SafeCopy')
   const [migrationSourceType, setMigrationSourceType] = useState<MigrationSourceType>('Steam')
   const [migrationSourceId, setMigrationSourceId] = useState('')
@@ -1193,12 +1203,17 @@ export const App = (): React.JSX.Element => {
   const openCurrentVersionPath = (): void => {
     if (detailRoot) void window.vault.openPath(detailRoot)
   }
-  const openVersionData = (kind: 'saves' | 'backups'): void => {
-    const cachePath = isSteamCurrent ? steam?.cachePath : snapshot?.config?.CachePath
-    const target = kind === 'saves'
-      ? cachePath ? `${cachePath}\\Saves` : null
-      : isSteamCurrent ? null : snapshot?.config?.BackupPath
-    if (target) void window.vault.openPath(target)
+  const openSaveCenter = () => {
+    setMaintenanceSection('saves')
+    setActiveView('maintenance')
+  }
+  const workspaceTarget = isSteamCurrent ? 'Steam' : snapshot?.config?.FreezeRoot ?? ''
+  const refreshPreservation = async () => {
+    setIntegrityReport(null)
+    setCompatibilityReport(null)
+    setMigrationPreview(null)
+    setModsDrawerOpen(false)
+    await refresh()
   }
 
   const openMods = async (): Promise<void> => {
@@ -1226,7 +1241,7 @@ export const App = (): React.JSX.Element => {
       {snapshot?.isConfigured ? <PanelRightOpen /> : <ChevronRight />}
     </button>
   )
-  const consoleVersionTools = <section className="console-version-tools single enter delay-3"><button onClick={() => openVersionData('saves')}><div className="console-tool-icon blue"><Database /></div><span><b>存档信息</b><small>查看当前版本独立 Saves</small></span><ChevronRight /></button></section>
+  const consoleVersionTools = <section className="console-version-tools single enter delay-3"><button onClick={openSaveCenter}><div className="console-tool-icon blue"><Database /></div><span><b>存档中心</b><small>选择世界、备份与恢复</small></span><ChevronRight /></button></section>
   const steamMetricGrid = steam?.detected ? <section className="metric-grid enter delay-2">
     <article className="metric-card"><div className="metric-icon safe"><ShieldCheck /></div><div><span>环境状态</span><strong>Steam 托管</strong><small>游戏、Workshop 与用户目录已识别</small></div><CheckCircle2 className="ok" /></article>
     <button className="metric-card interactive" onClick={() => void openMods()}><div className="metric-icon"><Database /></div><div><span>Workshop 项目</span><strong>{steam.workshopProjectCount ?? '—'}</strong><small>点击查看当前可识别模组</small></div><Gamepad2 className="muted" /></button>
@@ -1326,7 +1341,7 @@ export const App = (): React.JSX.Element => {
                   <section className="metric-grid enter delay-2">
                     <article className="metric-card"><div className="metric-icon safe"><ShieldCheck /></div><div><span>环境状态</span><strong>{snapshot.isHealthy ? '安全隔离' : '配置异常'}</strong><small>{snapshot.isHealthy ? '核心路径检查通过' : '需要重新定位环境'}</small></div><CheckCircle2 className={snapshot.isHealthy ? 'ok' : 'muted'} /></article>
                     <button className="metric-card interactive" onClick={() => void openMods()}><div className="metric-icon"><Database /></div><div><span>有效模组</span><strong>{snapshot.config?.EffectiveModCount ?? '—'}</strong><small>点击查看模组名称与标识</small></div><Gamepad2 className="muted" /></button>
-                    <button className="metric-card interactive" disabled={!snapshot.config?.BackupPath} onClick={() => openVersionData('backups')}><div className="metric-icon amber"><Archive /></div><div><span>备份信息</span><strong>{formatDate(snapshot.lastBackup?.createdAt)}</strong><small>{snapshot.lastBackup ? formatBytes(snapshot.lastBackup.size) : '打开当前版本备份目录'}</small></div><FileClock className="muted" /></button>
+                    <button className="metric-card interactive" onClick={openSaveCenter}><div className="metric-icon amber"><Archive /></div><div><span>备份与恢复</span><strong>备份历史</strong><small>手动备份 · 迁移快照</small></div><FileClock className="muted" /></button>
                   </section>
                   {consoleVersionTools}
                 </>
@@ -1345,9 +1360,16 @@ export const App = (): React.JSX.Element => {
             </>
           ) : activeView === 'maintenance' ? (
             <>
-              <section className="page-heading enter"><div><span className="eyebrow">VAULT OPERATIONS</span><h1>维护工具</h1><p>创建受管版本、检查兼容性或导入玩家共享包。</p></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />{snapshot?.managerRoot ? '更换管理目录' : '选择管理目录'}</button></section>
-              <div className="maintenance-mode-tabs enter delay-1"><button className={maintenanceSection === 'version-control' ? 'active' : ''} onClick={() => setMaintenanceSection('version-control')}><Boxes />版本控制</button><button className={maintenanceSection === 'integrity' ? 'active' : ''} onClick={() => setMaintenanceSection('integrity')}><ClipboardCheck />完整性与兼容性</button><button className={maintenanceSection === 'share' ? 'active' : ''} onClick={() => setMaintenanceSection('share')}><PackageOpen />共享包</button></div>
-              {maintenanceSection === 'version-control' ? <section className="migration-workflow enter delay-2">
+              <section className="page-heading enter"><div><span className="eyebrow">VAULT OPERATIONS</span><h1>维护工具</h1><p>管理版本、保护存档、检查 MOD 组合与共享清单。</p></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />{snapshot?.managerRoot ? '更换管理目录' : '选择管理目录'}</button></section>
+              <div className="maintenance-mode-tabs enter delay-1"><button className={maintenanceSection === 'version-control' ? 'active' : ''} onClick={() => setMaintenanceSection('version-control')}><Boxes />版本控制</button><button className={maintenanceSection === 'integrity' ? 'active' : ''} onClick={() => setMaintenanceSection('integrity')}><ClipboardCheck />完整性与兼容性</button><button className={maintenanceSection === 'share' ? 'active' : ''} onClick={() => setMaintenanceSection('share')}><PackageOpen />共享包</button>
+                <button data-utility="saves" className={maintenanceSection === 'saves' ? 'active' : ''} onClick={() => setMaintenanceSection('saves')}><Archive />存档中心</button>
+                <button data-utility="increment" className={maintenanceSection === 'increment' ? 'active' : ''} onClick={() => setMaintenanceSection('increment')}><GitBranch />增量迁移</button>
+              </div>
+              {maintenanceSection === 'saves' ? (
+                <SaveWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} cache={isSteamCurrent ? steam?.cachePath ?? undefined : snapshot?.config?.CachePath} legacy={snapshot?.config?.BackupPath} />
+              ) : maintenanceSection === 'increment' ? (
+                <IncrementWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} versions={versions} workshop={!!steam?.workshopPath} />
+              ) : maintenanceSection === 'version-control' ? <section className="migration-workflow enter delay-2">
                 <div className="workflow-header"><div><span className="eyebrow">NEW MANAGED VERSION</span><h2>创建受管版本</h2><p>明确选择来源、迁移模式和目标库。每次执行都会创建新的版本目录，不要求目标中预先存在文件。</p></div><div className={`workflow-ready ${migrationPreview?.canRun ? 'ready' : ''}`}><span />{migrationPreview?.canRun ? '可以执行' : '等待配置'}</div></div>
                 <div className="workflow-progress" aria-label="迁移配置进度"><div className={migrationStepClass(1)}><span>{migrationSourceReady ? <CheckCircle2 /> : '1'}</span><p><b>选择来源</b><small>{migrationSourceReady ? '来源已识别' : '等待选择'}</small></p></div><i /><div className={migrationStepClass(2)}><span>{migrationSourceReady ? <CheckCircle2 /> : '2'}</span><p><b>选择模式</b><small>{migrationMode === 'SafeCopy' ? '完整复制' : '快速薄版本'}</small></p></div><i /><div className={migrationStepClass(3)}><span>{migrationCanRun ? <CheckCircle2 /> : '3'}</span><p><b>确认执行</b><small>{migrationCanRun ? '预检已通过' : migrationDestinationReady ? '检查迁移条件' : '填写名称与目录'}</small></p></div></div>
                 <div className={`workflow-step ${migrationStepClass(1)}`}><div className="step-index">{migrationSourceReady ? <CheckCircle2 /> : '1'}</div><div className="step-body"><h3>选择迁移来源</h3><p>来源可以是实时 Steam 原版，也可以是版本库中的任意冻结版本。</p><div className="choice-grid source-choices"><button className={migrationSourceType === 'Steam' ? 'selected' : ''} onClick={() => { setMigrationSourceType('Steam'); setMigrationSourceId('') }}><div className="choice-icon steam"><span>ST</span></div><div><b>Steam 原版</b><small>{steam?.detected ? `${steam.version} · Build ${steam.buildId}` : steam?.issue ?? '正在检测'}</small></div>{migrationSourceType === 'Steam' && <CheckCircle2 />}</button><button className={migrationSourceType === 'Frozen' ? 'selected' : ''} disabled={!versions.length} onClick={() => { setMigrationSourceType('Frozen'); setMigrationSourceId((current) => current || versions[0]?.id || '') }}><div className="choice-icon"><Boxes /></div><div><b>已有冻结版本</b><small>{versions.length ? `${versions.length} 个版本可选` : '版本库为空'}</small></div>{migrationSourceType === 'Frozen' && <CheckCircle2 />}</button></div>{migrationSourceType === 'Frozen' && <label className="field-label">具体来源<select value={migrationSourceId} onChange={(event) => setMigrationSourceId(event.target.value)}><option value="">请选择冻结版本</option>{versions.map((version) => <option value={version.id} key={version.id}>{version.name} · {version.version} · Build {version.buildId ?? '—'}{version.isActive ? '（当前）' : ''}</option>)}</select></label>}</div></div>

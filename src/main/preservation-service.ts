@@ -1,0 +1,133 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+
+import type { FreezeConfig } from '../shared/types'
+import type { PreservationApi } from '../shared/preservation'
+import type { SaveContext } from '../shared/save-center'
+import type { IncrementalSource, IncrementalTarget, IncrementalReceipt } from '../shared/incremental'
+import { applyIncremental, previewIncremental, rollbackIncremental } from './incremental-service'
+import { listProcessIds } from './launch-monitor'
+import { discoverLocalMods } from './mod-resolver'
+import { applySaveRestore, createSaveBackup, listSaveCenter, previewSaveRestore } from './save-center'
+import { detectSteamInstallation } from './steam-service'
+import { getSnapshot, listVersions, updateActiveManagedVersionConfig } from './vault-service'
+
+let activeTask = false
+export const isVaultTaskActive = (): boolean => activeTask
+
+// All commands that can change the active library, launch the game or write into
+// the same directories use this gate. Never queue stale user confirmations.
+export async function exclusiveTask<T>(work: () => Promise<T>): Promise<T> {
+  if (activeTask) throw new Error('已有操作正在执行，请等待完成后重新确认。')
+  activeTask = true
+  try { return await work() } finally { activeTask = false }
+}
+
+async function checkGameStopped(): Promise<void> {
+  const matches = await Promise.all(['ProjectZomboid64.exe', 'ProjectZomboid32.exe', 'ProjectZomboid.exe', 'ProjectZomboidServer.exe'].map(listProcessIds))
+  if (matches.some(pids => pids.length)) throw new Error('检测到游戏进程，请先退出游戏并等待保存完成。')
+}
+
+async function stoppedGame<T>(work: () => Promise<T>): Promise<T> {
+  return exclusiveTask(async () => {
+    await checkGameStopped()
+    return work()
+  })
+}
+
+const same = (left: string, right: string): boolean => path.relative(left, right) === ''
+async function requireDirectory(dir: string): Promise<void> {
+  const stat = await fs.lstat(dir)
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !same(dir, await fs.realpath(dir))) {
+    throw new Error('检测到重定向或无效目录，已停止操作。请使用真实路径。')
+  }
+}
+
+async function resolveTarget(expected: string) {
+  const snapshot = await getSnapshot()
+  const { managerRoot, config } = snapshot
+  if (!managerRoot) throw new Error('请先在维护工具中选择版本管理目录。')
+  await requireDirectory(managerRoot)
+  if (snapshot.activeSource === 'Steam') {
+    if (expected !== 'Steam') throw new Error('当前版本已切换，请重新打开存档中心。')
+    const steam = await detectSteamInstallation()
+    if (!steam.detected || !steam.cachePath) throw new Error('未找到 Steam 游戏缓存。')
+    await requireDirectory(steam.cachePath)
+    const saves: SaveContext = { source: 'Steam', managerRoot, cachePath: steam.cachePath, version: steam.version, buildId: steam.buildId, managed: false }
+    return { saves, increment: null }
+  }
+
+  if (!config || !snapshot.isHealthy || expected !== config.FreezeRoot) throw new Error('当前冻结版已切换或不可用，请刷新后重试。')
+  const current = (await listVersions()).find(version => version.isActive && version.isHealthy && same(version.freezeRoot, config.FreezeRoot))
+  if (!current || !same(config.CachePath, path.join(config.FreezeRoot, 'cache'))) throw new Error('版本登记或缓存路径异常。')
+  const managed = current.origin === 'Managed' && !!current.managerRoot && same(current.managerRoot, managerRoot)
+    && same(config.ManagerRoot, managerRoot) && same(path.dirname(config.FreezeRoot), path.join(managerRoot, 'frozen'))
+  if (current.origin === 'Managed' && !managed) throw new Error('该版本不属于当前管理目录。')
+  for (const dir of [config.FreezeRoot, path.join(config.FreezeRoot, 'metadata'), config.CachePath]) await requireDirectory(dir)
+  const saves: SaveContext = {
+    managerRoot, cachePath: config.CachePath, version: config.Version ?? 'unknown', buildId: config.BuildID ?? 'unknown',
+    source: 'Frozen', managed
+  }
+  const increment: IncrementalTarget | null = managed && current.storageMode === 'FullCopy' ? { managerRoot, config } : null
+  return { saves, increment }
+}
+
+async function fullTarget(expected: string) {
+  const { increment } = await resolveTarget(expected)
+  if (!increment) throw new Error('请先切换到本库受管的完整冻结版。')
+  return increment
+}
+
+async function resolveSource(sourceId: string): Promise<IncrementalSource> {
+  if (sourceId === 'Workshop') {
+    const steam = await detectSteamInstallation()
+    if (!steam.detected || !steam.workshopPath) throw new Error('没有找到本机 Steam 工坊。')
+    await requireDirectory(steam.workshopPath)
+    return { kind: 'Workshop', modsPath: steam.workshopPath }
+  }
+  const version = (await listVersions()).find(v => v.id === sourceId && !v.isActive && v.isHealthy && v.storageMode === 'FullCopy')
+  if (!version?.cachePath) throw new Error('请选择另一个健康的完整冻结版作为来源。')
+  const modsPath = path.join(version.freezeRoot, 'cache', 'mods')
+  await requireDirectory(modsPath)
+  return { kind: 'Frozen', modsPath }
+}
+
+async function refreshCount(target: IncrementalTarget, receipt: IncrementalReceipt): Promise<IncrementalReceipt> {
+  // A count refresh is informational. Do not invalidate a successful transaction
+  // or encourage a second apply if metadata was temporarily locked.
+  try {
+    const { CachePath, Version, FreezeRoot } = target.config
+    const mods = await discoverLocalMods(path.join(CachePath, 'mods'), Version ?? 'unknown')
+    await updateActiveManagedVersionConfig(FreezeRoot, current => ({ ...current, EffectiveModCount: mods.length }))
+  } catch {
+    return { ...receipt, warning: '文件事务已完成，版本摘要数量未能刷新，请在 MOD 中心核对实际安装项。' }
+  }
+  return receipt
+}
+
+export const preservation: PreservationApi = {
+  getSaves: target => exclusiveTask(async () => listSaveCenter((await resolveTarget(target)).saves)),
+  backupSave: (target, saveId) => stoppedGame(async () => createSaveBackup((await resolveTarget(target)).saves, saveId, checkGameStopped)),
+  previewRestore: (target, id, mode) => exclusiveTask(async () => previewSaveRestore((await resolveTarget(target)).saves, id, mode)),
+  restoreSave: (target, id, mode, token) => stoppedGame(async () => applySaveRestore((await resolveTarget(target)).saves, id, mode, token, checkGameStopped)),
+  previewIncrement: (target, source) => exclusiveTask(async () => previewIncremental(await fullTarget(target), source === null ? null : await resolveSource(source))),
+  applyIncrement: (target, source, ids, token) => stoppedGame(async () => {
+    const active = await fullTarget(target)
+    return refreshCount(active, await applyIncremental(active, await resolveSource(source), ids, token, checkGameStopped))
+  }),
+  rollbackIncrement: (target, id) => stoppedGame(async () => {
+    const active = await fullTarget(target)
+    // A cross-volume thin copy can still depend on source paths even with no hard links.
+    const { last } = await previewIncremental(active, null)
+    if (!last || last.id !== id) throw new Error('最近一次迁移已变化，请刷新记录。')
+    const moving = last.names.map(name => path.join(active.config.CachePath, 'mods', name))
+    for (const version of (await listVersions()).filter(item => item.storageMode === 'ThinReference')) {
+      const raw = await fs.readFile(path.join(version.freezeRoot, 'metadata', 'freeze.json'), 'utf8')
+      const thin: FreezeConfig = JSON.parse(raw.replace(/^\uFEFF/, ''))
+      if (thin.ReferencedMods?.some(ref => moving.some(dir => same(ref.sourcePath, dir)))) {
+        throw new Error('薄版“' + version.name + '”仍依赖本次新增的 MOD，无法撤销。')
+      }
+    }
+    return refreshCount(active, await rollbackIncremental(active, id, checkGameStopped))
+  })
+}

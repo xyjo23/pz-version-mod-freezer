@@ -498,7 +498,8 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .steam-mark { z-index: 1; width: 92px; height: 92px; display: grid; place-items: center; border: 1px solid rgba(103,190,234,.28); border-radius: 50%; background: radial-gradient(circle, rgba(75,164,209,.18), rgba(75,164,209,.02)); font-size: 27px; font-weight: 900; }
 .steam-source-visual small { z-index: 1; color: #a9b8b0; font-size: 12px; }
 
-.maintenance-mode-tabs { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 7px; margin-bottom: 12px; padding: 6px; border: 1px solid var(--border); border-radius: 13px; background: rgba(13,20,17,.8); }
+.maintenance-mode-tabs { display: grid; grid-template-columns: 1fr 1.25fr .85fr 1fr 1fr; grid-auto-columns: minmax(0,1fr); gap: 7px; margin-bottom: 12px; padding: 6px; border: 1px solid var(--border); border-radius: 13px; background: rgba(13,20,17,.8); }
+.maintenance-mode-tabs button { min-width: 0; }
 .maintenance-mode-tabs button { min-height: 46px; display: flex; align-items: center; justify-content: center; gap: 9px; border: 0; border-radius: 9px; color: #a8b4ae; background: transparent; font-size: 13px; font-weight: 650; transition: .18s; }
 .maintenance-mode-tabs button:hover { color: #e6eee9; background: rgba(255,255,255,.025); }
 .maintenance-mode-tabs button.active { color: #eff5f1; background: rgba(168,230,63,.09); box-shadow: inset 0 0 0 1px rgba(168,230,63,.15); }

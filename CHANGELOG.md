@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.10.0-preview.1 - 2026-12-20
+
+- Added a save center with per-world snapshots, migration history, restore previews, copy recovery and protected whole-world replacement for managed frozen versions.
+- Added selective imports of installed MODs with source verification, dependency checks, a transaction journal, integrity baseline updates and guarded rollback.
+- Removed reuse of completed quick migration plans to prevent immediately created thin versions from missing newly enabled dependencies.
+- Added isolated tests of recovery, interruption and the packaged Electron workflows.
+
 ## 0.9.3 - 2026-12-20
 
 - Distinguished the B42 MOD sources the game can discover from legacy inventory entries. Preserved common-only MODs, version selection and genuine duplicate safeguards.

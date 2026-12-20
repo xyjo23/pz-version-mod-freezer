@@ -796,6 +796,7 @@ export type CompatibilityReport = {
 }
 
 export type VaultApi = {
+  preservation: import('./preservation').PreservationApi
   getSnapshot: () => Promise<LauncherSnapshot>
   detectSteam: () => Promise<SteamInstallation>
   launchSteam: () => Promise<boolean>

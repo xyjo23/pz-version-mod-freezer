@@ -53,7 +53,31 @@ const previewModCenter: ModCenterSnapshot = {
 export const installBrowserPreviewApi = (): void => {
   if (!import.meta.env.DEV || window.vault) return
 
+  const now = new Date().toISOString()
+  const previewOnly = async (): Promise<never> => { throw new Error('界面预览不会写入文件。') }
   const api: VaultApi = {
+    preservation: {
+      getSaves: async () => ({
+        saves: ['河畔镇', '物流中心', '森林营地'].map((name, i) => ({ id: String(i), name, mode: i === 1 ? 'Survivor' : 'Sandbox', modifiedAt: now })),
+        backups: [
+          { id: 'main', name: '河畔镇', mode: 'Sandbox', createdAt: now, kind: 'manual', files: 2800, bytes: 83456000, canCopy: true, canReplace: true, note: '冻结版本 · 42.12.3' },
+          { id: 'old', name: '森林营地', mode: 'Sandbox', createdAt: now, kind: 'migration', files: null, bytes: null, canCopy: true, canReplace: false, note: '仅可恢复为新副本，请核对版本和 MOD。' }
+        ],
+        backupRoot: 'D:/Vault/save-backups', warnings: []
+      }),
+      previewRestore: async (_, backupId, mode) => ({
+        backupId, mode, targetPath: 'D:/Vault/frozen/sample/cache/Saves/Sandbox/河畔镇' + (mode === 'copy' ? '_restored' : ''), token: 'demo',
+        files: 2800, bytes: 83456000, added: 12, changed: 40, removed: 2, unchanged: 2748, warnings: ['原存档会先保留为独立的恢复前备份。']
+      }),
+      previewIncrement: async (_, source) => ({
+        token: source ? 'demo' : '', last: null,
+        items: source ? ['野外工具', '营地补给', '地图笔记'].map((name, i) => ({
+          name, id: String(i), modId: 'SampleMod' + i, workshopId: null, destination: 'SampleMod' + i, files: 24, bytes: 1400000,
+          blocker: i === 2 ? '目标已有同名 MOD' : null, requires: i === 1 ? ['SampleMod0'] : [], incompatible: []
+        })) : []
+      }),
+      backupSave: previewOnly, restoreSave: previewOnly, applyIncrement: previewOnly, rollbackIncrement: previewOnly
+    },
     getSnapshot: async () => previewSnapshot,
     detectSteam: async () => ({ detected: true, issue: null, steamPath: 'E:\\apps\\games', libraryPath: 'E:\\apps\\games', manifestPath: 'E:\\apps\\games\\steamapps\\appmanifest_108600.acf', gamePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid', executablePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid\\ProjectZomboid64.exe', workshopPath: 'E:\\apps\\games\\steamapps\\workshop\\content\\108600', cachePath: 'C:\\Users\\victor\\Zomboid', version: '42.22.2', fullVersion: '42.22.2 3d39148846', revision: '3d39148846', gameJarSha256: 'PREVIEW', identityStatus: 'verified', cachedVersion: '42.22.2', cachedRevision: '3d39148846', buildId: '26486631', installedAt: new Date(Date.now() - 86400000 * 4).toISOString(), workshopProjectCount: 154 }),
     launchSteam: async () => true,

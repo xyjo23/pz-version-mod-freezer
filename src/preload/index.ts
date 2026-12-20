@@ -3,6 +3,15 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { LauncherAction, VaultApi } from '../shared/types'
 
 const api: VaultApi = {
+  preservation: {
+    getSaves: (...args) => ipcRenderer.invoke('preservation:getSaves', ...args),
+    backupSave: (...args) => ipcRenderer.invoke('preservation:backupSave', ...args),
+    previewRestore: (...args) => ipcRenderer.invoke('preservation:previewRestore', ...args),
+    restoreSave: (...args) => ipcRenderer.invoke('preservation:restoreSave', ...args),
+    previewIncrement: (...args) => ipcRenderer.invoke('preservation:previewIncrement', ...args),
+    applyIncrement: (...args) => ipcRenderer.invoke('preservation:applyIncrement', ...args),
+    rollbackIncrement: (...args) => ipcRenderer.invoke('preservation:rollbackIncrement', ...args)
+  },
   getSnapshot: () => ipcRenderer.invoke('vault:get-snapshot'),
   detectSteam: () => ipcRenderer.invoke('vault:detect-steam'),
   launchSteam: () => ipcRenderer.invoke('vault:launch-steam'),

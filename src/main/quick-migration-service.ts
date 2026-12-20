@@ -18,7 +18,9 @@ export type QuickMigrationPlan = {
 
 const generatedDirectories = new Set(['logs', 'recording', 'screenshots'])
 const generatedFiles = new Set(['console.txt', 'logs.zip'])
-const planCache = new Map<string, { expires: number; promise: Promise<QuickMigrationPlan> }>()
+// Share in-flight scans only. A completed plan may already be stale after
+// a save restore, an incremental MOD change or an external configuration edit.
+const planCache = new Map<string, Promise<QuickMigrationPlan>>()
 
 const walkFiles = async (root: string): Promise<TreeFile[]> => {
   if (!existsSync(root)) return []
@@ -218,10 +220,9 @@ const buildPlan = async (sourceRoot: string, config: FreezeConfig): Promise<Quic
 export const analyzeQuickMigration = (sourceRoot: string, config: FreezeConfig): Promise<QuickMigrationPlan> => {
   const key = `${path.resolve(sourceRoot).toLowerCase()}|${config.Version ?? ''}|${config.GameJarSHA256 ?? ''}`
   const cached = planCache.get(key)
-  if (cached && cached.expires > Date.now()) return cached.promise
-  const promise = buildPlan(sourceRoot, config)
-  planCache.set(key, { expires: Date.now() + 30_000, promise })
-  promise.catch(() => planCache.delete(key))
+  if (cached) return cached
+  const promise = buildPlan(sourceRoot, config).finally(() => { planCache.delete(key) })
+  planCache.set(key, promise)
   return promise
 }
 
