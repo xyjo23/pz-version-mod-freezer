@@ -19,6 +19,7 @@ type Stored = { schemaVersion: 1; scope: string; session: GameSession }
 type Completion = 'exit' | 'early-exit' | 'launch-failed' | 'interrupted'
 const watched = new Map<string, Stored & { directory: string }>()
 const activeStatus = (status: SessionStatus): boolean => status === 'starting' || status === 'running'
+export const liveSession = () => [...watched.values()].find(item => activeStatus(item.session.status))?.session
 export const isSessionRunning = (): boolean => watched.size > 0
 const now = (): string => new Date().toISOString()
 const recordLimit = 80

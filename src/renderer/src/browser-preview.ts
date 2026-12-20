@@ -60,6 +60,20 @@ export const installBrowserPreviewApi = (): void => {
   }
   const previewOnly = async (): Promise<never> => { throw new Error('界面预览不会写入文件。') }
   const api: VaultApi = {
+    agents: { list: async () => ({ entries: [] }), preview: previewOnly, install: previewOnly, change: previewOnly },
+    overlay: { configure: async () => {}, preview: previewOnly },
+    updates: { check: previewOnly, download: previewOnly, install: previewOnly },
+    tasks: {
+      list: async () => ({ warning: '', jobs: [
+        { id: 'demo', kind: 'migration', title: '创建版本 · 长期生存主档', state: 'running', phase: '复制独立游戏文件',
+          started: Date.now() - 18000, finished: null, completedBytes: 7230000000, totalBytes: 15700000000,
+          bytesPerSecond: 315000000, etaSeconds: 27, commands: ['pause', 'cancel'], canControl: true, message: '' },
+        { id: 'sample', kind: 'analysis', title: '完整性校验', state: 'completed', phase: '完整性校验',
+          started: Date.now() - 65000, finished: Date.now() - 24000, completedBytes: 0, totalBytes: null,
+          bytesPerSecond: null, etaSeconds: null, commands: [], canControl: false, message: '' }
+      ] }),
+      command: previewOnly
+    },
     servers: {
       list: async () => ({ names: [], last: null }),
       read: previewOnly, preview: previewOnly, preflight: previewOnly, apply: previewOnly, undo: previewOnly

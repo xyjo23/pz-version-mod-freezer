@@ -2,6 +2,11 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 
 import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell } from 'electron'
+import { version } from '../../package.json'
+import { createLauncherUpdate } from './launcher-update'
+import { createGameOverlay } from './game-overlay'
+import { createTaskCenter } from './task-center'
+import { createExperimentalAgents } from './experimental-agents'
 import { createServerManager } from './server-management'
 import { createShareV2 } from './share-v2-service'
 import { createDedupManager } from './dedup-service'
@@ -23,7 +28,7 @@ import { activateSteam, activateVersion, chooseManagerRoot, getSnapshot, importV
 let mainWindow: BrowserWindow | null = null
 const iconPath = join(__dirname, '../../assets/app-icon.png')
 
-const createWindow = (): void => {
+const createWindow = (onClose: () => void): void => {
   mainWindow = new BrowserWindow({
     width: 1240,
     height: 780,
@@ -53,7 +58,7 @@ const createWindow = (): void => {
     if (mainWindow) void dialog.showMessageBox(mainWindow, { type: 'info', message: '任务仍在执行，请在操作完成后关闭启动器。' })
   })
   mainWindow.once('ready-to-show', () => mainWindow?.show())
-  mainWindow.on('closed', () => (mainWindow = null))
+  mainWindow.on('closed', () => { mainWindow = null; onClose() })
 
   if (process.env.ELECTRON_RENDERER_URL) {
     void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
@@ -110,11 +115,11 @@ app.whenReady().then(() => {
     if (!registered || registered.storageMode === 'ThinReference') throw new Error('请选择本库的完整或去重冻结版。')
     return registered.freezeRoot
   }
-  ipcMain.handle('dedup:inspect', (_, target) => exclusiveTask(async () => dedup.inspect(await managedRoot(target))))
-  ipcMain.handle('dedup:apply', (_, target, token) => exclusiveTask(async () => dedup.apply(await managedRoot(target), token)))
-  ipcMain.handle('dedup:recover', (_, target, token) => exclusiveTask(async () => dedup.recover(await managedRoot(target), token)))
-  ipcMain.handle('dedup:audit', () => exclusiveTask(() => dedup.audit()))
-  ipcMain.handle('dedup:collect', (_, token) => exclusiveTask(() => dedup.collect(token)))
+  ipcMain.handle('dedup:inspect', (_, target) => exclusiveTask(() => tasks.run('storage', '核对游戏资源', async () => dedup.inspect(await managedRoot(target)))))
+  ipcMain.handle('dedup:apply', (_, target, token) => exclusiveTask(() => tasks.run('storage', '转换版本存储方式', async () => dedup.apply(await managedRoot(target), token))))
+  ipcMain.handle('dedup:recover', (_, target, token) => exclusiveTask(() => tasks.run('storage', '恢复去重事务', async () => dedup.recover(await managedRoot(target), token))))
+  ipcMain.handle('dedup:audit', () => exclusiveTask(() => tasks.run('storage', '审计去重仓库', () => dedup.audit())))
+  ipcMain.handle('dedup:collect', (_, token) => exclusiveTask(() => tasks.run('storage', '回收未引用对象', () => dedup.collect(token))))
   ipcMain.handle('servers:list', (_, target) => exclusiveTask(() => servers.list(target)))
   ipcMain.handle('servers:read', (_, target, name) => exclusiveTask(() => servers.read(target, name)))
   ipcMain.handle('servers:preview', (_, target, draft) => exclusiveTask(() => servers.preview(target, draft)))
@@ -122,11 +127,11 @@ app.whenReady().then(() => {
   ipcMain.handle('servers:apply', (_, target, token) => exclusiveTask(() => servers.apply(target, token)))
   ipcMain.handle('servers:undo', (_, target, id) => exclusiveTask(() => servers.undo(target, id)))
   ipcMain.handle('shareV2:prepare', (_, target, selection) => exclusiveTask(() => shareV2.prepare(target, selection)))
-  ipcMain.handle('shareV2:create', (_, target, token) => exclusiveTask(() => shareV2.create(target, token)))
+  ipcMain.handle('shareV2:create', (_, target, token) => exclusiveTask(() => tasks.run('share', '导出签名共享包', () => shareV2.create(target, token))))
   ipcMain.handle('shareV2:inspect', (_, target, selection, previous) => exclusiveTask(() => shareV2.inspect(target, selection, previous)))
   ipcMain.handle('shareV2:trust', (_, target, token, fingerprint) => exclusiveTask(() => shareV2.trust(target, token, fingerprint)))
   ipcMain.handle('shareV2:forget', (_, fingerprint) => exclusiveTask(() => shareV2.forget(fingerprint)))
-  ipcMain.handle('shareV2:apply', (_, target, token, action) => exclusiveTask(() => shareV2.apply(target, token, action)))
+  ipcMain.handle('shareV2:apply', (_, target, token, action) => exclusiveTask(() => tasks.run('share', '应用签名共享包', () => shareV2.apply(target, token, action))))
   ipcMain.handle('shareV2:undo', (_, target, id) => exclusiveTask(() => shareV2.undo(target, id)))
   const { api: downloads, packageFor } = createModDownloads({
     root: base, steam: detectSteamInstallation, readNxm: () => clipboard.readText(), openExternal: url => shell.openExternal(url),
@@ -135,6 +140,51 @@ app.whenReady().then(() => {
       return result.canceled ? null : result.filePaths[0] ?? null
     }
   })
+  const tasks = createTaskCenter(base, downloads)
+  const overlay = createGameOverlay()
+  ipcMain.handle('overlay:configure', (_, enabled) => overlay.configure(enabled))
+  ipcMain.handle('overlay:preview', () => overlay.preview())
+  const portable = !!process.env.PORTABLE_EXECUTABLE_FILE || !app.isPackaged
+  const updates = createLauncherUpdate({
+    current: version, base, portable,
+    assertReady: async () => {
+      await checkGameStopped()
+      if ((await downloads.list()).some(t => ['queued', 'downloading', 'verifying'].includes(t.status))) {
+        throw new Error('请先完成或暂停 MOD 下载。')
+      }
+    },
+    confirm: async release => {
+      const { response } = await dialog.showMessageBox({
+        type: 'question', buttons: ['取消', portable ? '显示文件' : '启动安装程序'], defaultId: 0, cancelId: 0,
+        message: portable ? '在文件夹中显示已校验的便携版？' : '启动安装程序并退出当前启动器？',
+        detail: release.name + '\nSHA-256  ' + release.sha256 + '\n校验值来自本项目发布页。请核对文件及来源，系统可能提示未知发布者。'
+      })
+      return response === 1
+    },
+    launch: async file => {
+      if (portable) { shell.showItemInFolder(file); return }
+      const error = await shell.openPath(file)
+      if (error) throw new Error('系统未能打开安装程序。')
+      setImmediate(() => app.quit())
+    }
+  })
+  ipcMain.handle('updates:check', () => updates.check())
+  ipcMain.handle('updates:download', (_, version) => tasks.run('update', '下载并校验启动器', control =>
+    updates.download(version, control.progress)))
+  ipcMain.handle('updates:install', (_, version) => exclusiveTask(() => updates.install(version)))
+  ipcMain.handle('tasks:list', () => tasks.list())
+  ipcMain.handle('tasks:command', (_, id, command) => tasks.command(id, command))
+  const agents = createExperimentalAgents({
+    base, target: fullTarget, check: checkGameStopped,
+    pickJar: async () => {
+      const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Java Agent', extensions: ['jar'] }] })
+      return result.canceled ? null : result.filePaths[0] ?? null
+    }
+  })
+  ipcMain.handle('agents:list', (_, target) => exclusiveTask(() => agents.list(target)))
+  ipcMain.handle('agents:preview', (_, target, source) => exclusiveTask(() => agents.preview(target, source)))
+  ipcMain.handle('agents:install', (_, target, token, trusted) => exclusiveTask(() => agents.install(target, token, trusted === true)))
+  ipcMain.handle('agents:change', (_, target, id, action, trusted) => exclusiveTask(() => agents.change(target, id, action, trusted === true)))
   const packages = createPackageManager({
     base, packageFor, target: fullTarget, check: checkGameStopped, checkThin: assertNoThinReferences, after: refreshModCount
   })
@@ -150,11 +200,17 @@ app.whenReady().then(() => {
   ipcMain.handle('downloads:importZip', () => exclusiveTask(downloads.importZip))
   ipcMain.handle('downloads:control', (_, id, command) => downloads.control(id, command))
   ipcMain.handle('packages:inspect', (_, target, id) => exclusiveTask(() => packages.inspect(target, id)))
-  ipcMain.handle('packages:install', (_, target, token, ids, trusted) => exclusiveTask(() => packages.install(target, token, ids, trusted === true)))
+  ipcMain.handle('packages:install', (_, target, token, ids, trusted) => exclusiveTask(() => tasks.run('mod', '安装 MOD 包', () => packages.install(target, token, ids, trusted === true))))
   ipcMain.handle('packages:installed', (_, target) => packages.installed(target))
-  ipcMain.handle('packages:change', (_, target, id, action) => exclusiveTask(() => packages.change(target, id, action)))
+  ipcMain.handle('packages:change', (_, target, id, action) => exclusiveTask(() => tasks.run('mod', '变更已安装 MOD', () => packages.change(target, id, action))))
+  const protection: Record<string, string> = {
+    backupSave: '备份选中存档', restoreSave: '恢复存档', previewIncrement: '扫描增量来源', applyIncrement: '增量迁入 MOD', rollbackIncrement: '撤销增量迁移'
+  }
   for (const [name, action] of Object.entries(preservation)) {
-    ipcMain.handle('preservation:' + name, (_event, ...args) => Reflect.apply(action, undefined, args))
+    ipcMain.handle('preservation:' + name, (_event, ...args) => {
+      const invoke = () => Reflect.apply(action, undefined, args)
+      return protection[name] ? tasks.run('preservation', protection[name], invoke) : invoke()
+    })
   }
   ipcMain.handle('vault:get-snapshot', getSnapshot)
   ipcMain.handle('vault:detect-steam', detectSteamInstallation)
@@ -171,9 +227,9 @@ app.whenReady().then(() => {
   ipcMain.handle('vault:list-current-mods', listCurrentMods)
   ipcMain.handle('vault:analyze-integrity', () => exclusiveTask(async () => {
     if ((await getSnapshot()).activeSource === 'Steam') await checkGameStopped()
-    return analyzeIntegrity()
+    return tasks.run('analysis', '完整性校验', () => analyzeIntegrity())
   }))
-  ipcMain.handle('vault:analyze-compatibility', analyzeCompatibility)
+  ipcMain.handle('vault:analyze-compatibility', () => tasks.run('analysis', '兼容性分析', () => analyzeCompatibility()))
   ipcMain.handle('vault:load-mod-center', loadModCenter)
   ipcMain.handle('vault:preview-mod-loadout', (_event, contextPath: string, requestedModIds: string[]) => previewModLoadout(contextPath, requestedModIds))
   ipcMain.handle('vault:apply-mod-loadout', (_event, contextPath: string, requestedModIds: string[], previewToken: string) => exclusiveTask(() => applyModLoadout(contextPath, requestedModIds, previewToken)))
@@ -185,14 +241,18 @@ app.whenReady().then(() => {
   ipcMain.handle('vault:export-mod-profile', (_event, profileId: string) => exportModProfile(profileId))
   ipcMain.handle('vault:import-mod-profile', importModProfile)
   ipcMain.handle('vault:list-versions', listVersions)
-  ipcMain.handle('vault:import-version', () => exclusiveTask(importVersion))
+  ipcMain.handle('vault:import-version', () => exclusiveTask(() => tasks.run('share', '登记外部版本', importVersion)))
   ipcMain.handle('vault:create-share-package', createSharePackage)
   ipcMain.handle('vault:inspect-share-package', inspectSharePackage)
-  ipcMain.handle('vault:install-share-package', (_event, filePath: string) => exclusiveTask(() => installSharePackage(filePath)))
+  ipcMain.handle('vault:install-share-package', (_event, filePath: string) => exclusiveTask(() => tasks.run('share', '从共享包重建版本', () => installSharePackage(filePath))))
   ipcMain.handle('vault:activate-version', (_event, versionId: string) => exclusiveTask(() => activateVersion(versionId)))
   ipcMain.handle('vault:activate-steam', () => exclusiveTask(activateSteam))
   ipcMain.handle('vault:preview-migration', (_event, request) => previewMigration(request))
-  ipcMain.handle('vault:execute-migration', (_event, request) => exclusiveTask(() => executeMigration(request)))
+  ipcMain.handle('vault:execute-migration', (_event, request) => exclusiveTask(async () => {
+    const { managerRoot } = await getSnapshot()
+    if (!managerRoot) throw new Error('请先选择版本管理目录。')
+    return tasks.migrate(request, managerRoot, control => executeMigration(request, control))
+  }))
   ipcMain.handle('vault:choose-root', () => exclusiveTask(chooseManagerRoot))
   ipcMain.handle('vault:open-logs', openLogs)
   ipcMain.handle('window:minimize', () => mainWindow?.minimize())
@@ -200,10 +260,10 @@ app.whenReady().then(() => {
     mainWindow?.isMaximized() ? mainWindow.unmaximize() : mainWindow?.maximize()
   )
   ipcMain.handle('window:close', () => mainWindow?.close())
-  if (hasSingleInstanceLock) createWindow()
+  if (hasSingleInstanceLock) createWindow(overlay.dispose)
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (BrowserWindow.getAllWindows().length === 0) createWindow(overlay.dispose)
   })
 })
 

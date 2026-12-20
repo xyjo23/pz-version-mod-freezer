@@ -3,6 +3,25 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { VaultApi } from '../shared/types'
 
 const api: VaultApi = {
+  overlay: {
+    configure: enabled => ipcRenderer.invoke('overlay:configure', enabled),
+    preview: () => ipcRenderer.invoke('overlay:preview')
+  },
+  updates: {
+    check: () => ipcRenderer.invoke('updates:check'),
+    download: version => ipcRenderer.invoke('updates:download', version),
+    install: version => ipcRenderer.invoke('updates:install', version)
+  },
+  tasks: {
+    list: () => ipcRenderer.invoke('tasks:list'),
+    command: (id, command) => ipcRenderer.invoke('tasks:command', id, command)
+  },
+  agents: {
+    list: target => ipcRenderer.invoke('agents:list', target),
+    preview: (target, source) => ipcRenderer.invoke('agents:preview', target, source),
+    install: (target, token, trusted) => ipcRenderer.invoke('agents:install', target, token, trusted),
+    change: (target, id, action, trusted) => ipcRenderer.invoke('agents:change', target, id, action, trusted)
+  },
   servers: {
     list: (...args) => ipcRenderer.invoke('servers:list', ...args),
     read: (...args) => ipcRenderer.invoke('servers:read', ...args),

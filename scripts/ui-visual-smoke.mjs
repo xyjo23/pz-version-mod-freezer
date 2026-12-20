@@ -84,7 +84,7 @@ const main = async () => {
     return captureFrame(name)
   }
   const captures = []
-  for (const view of ['console', 'mods', 'versions', 'maintenance', 'help', 'settings']) captures.push(await capture(view, `view=${view}&versionView=radar`))
+  for (const view of ['console', 'mods', 'versions', 'maintenance', 'help', 'settings', 'tasks']) captures.push(await capture(view, `view=${view}&versionView=radar`))
 
   captures.push(await capture('guardian', 'view=guard'))
   await waitFor(window, "!!document.querySelector('[data-guard-launch]:disabled')", 'guard warning')

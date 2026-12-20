@@ -18,9 +18,9 @@ const logLabels: Record<SessionEvidence['kind'], string> = {
 }
 
 type Nav = { back: () => void; sessions: () => void; mods: () => void; analysis: () => void }
-type GuardProps = Nav & { search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void }
+type GuardProps = Nav & { quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void }
 
-export function GuardWorkspace({ search, label, back, sessions, mods, analysis, launched, changed }: GuardProps) {
+export function GuardWorkspace({ quick, search, label, back, sessions, mods, analysis, launched, changed }: GuardProps) {
   const [report, setReport] = useState<LaunchGuardReport>()
   const [busy, setBusy] = useState('正在检查游戏身份、文件和 MOD 清单…')
   const [error, setError] = useState('')
@@ -31,7 +31,7 @@ export function GuardWorkspace({ search, label, back, sessions, mods, analysis, 
   const [scope, setScope] = useState<string>()
   const fixed = repair && repair.scope === scope
   const [started, setStarted] = useState<ActionResult>()
-  const inspect = async (contextPath?: string, message = '') => {
+  const inspect = async (contextPath?: string, message = '', auto?: () => boolean) => {
     setNote(message)
     setBusy('正在检查游戏身份、文件和 MOD 清单…')
     setReport(undefined)
@@ -41,6 +41,13 @@ export function GuardWorkspace({ search, label, back, sessions, mods, analysis, 
     setScope(contextPath)
     try {
       const fresh = await window.vault.guard.inspect(contextPath)
+      if (auto?.() && fresh.canLaunch && !fresh.requiresAcknowledgement && !fresh.findings.length) {
+        setBusy('检查通过，正在复检并启动…')
+        const result = await window.vault.guard.launch(fresh.token, false)
+        setStarted(result)
+        launched(result)
+        return
+      }
       setLevel(severities.find(s => fresh.findings.some(f => f.severity === s)) ?? 'blocker')
       setReport(fresh)
       setScope(fresh.context?.path)
@@ -48,8 +55,9 @@ export function GuardWorkspace({ search, label, back, sessions, mods, analysis, 
     finally { setBusy('') }
   }
   useEffect(() => {
-    const pending = window.setTimeout(() => void inspect(), 0)
-    return () => window.clearTimeout(pending)
+    let current = true
+    const pending = window.setTimeout(() => void inspect(undefined, '', () => !!quick && current), 0)
+    return () => { current = false; window.clearTimeout(pending) }
   }, [])
 
   const fix = async (undo = false) => {

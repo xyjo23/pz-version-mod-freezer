@@ -19,6 +19,7 @@ import {
   FileCode2,
   GitBranch,
   LayoutDashboard,
+  ListChecks,
   LoaderCircle,
   Maximize2,
   Minus,
@@ -40,6 +41,11 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { LauncherTools, useUpdates } from './LauncherTools'
+import { TaskCenter, JobMeter, useTaskFeed } from './TaskCenter'
+import { AppearanceSettings, useAppearance } from './Appearance'
+import type { VaultJob } from '../../shared/task-center'
+import { isOngoing } from '../../shared/task-center'
 import { version as launcherVersion } from '../../../package.json'
 import type { ActionResult, AnalysisConfidence, CompatibilityContext, CompatibilityReport, CompatibilitySeverity, FileOverlapClassification, FreezeVersionSummary, IntegrityReport, LauncherAction, LauncherSnapshot, MigrationMode, MigrationPreview, MigrationSourceType, ModCenterEntry, ModCenterSnapshot, ModLoadoutPlan, ModProfile, ModProfileComparison, ModProfileListResult, ModSummary, SharePackageInspection, SteamInstallation } from '../../shared/types'
 import { IncrementWorkspace, SaveWorkspace } from './Preservation'
@@ -53,7 +59,7 @@ import { VaultMark } from './VaultMark'
 import { layoutRadarItems } from './radar-layout'
 
 type Notice = { kind: 'success' | 'error'; text: string } | null
-type AppView = 'downloads' | 'guard' | 'sessions' | 'console' | 'mods' | 'versions' | 'maintenance' | 'help' | 'settings'
+type AppView = 'tasks' | 'downloads' | 'guard' | 'sessions' | 'console' | 'mods' | 'versions' | 'maintenance' | 'help' | 'settings'
 type VersionDetailSelection = { kind: 'Steam' } | { kind: 'Frozen'; id: string }
 type HelpTopicId = 'getting-started' | 'console' | 'versions' | 'migration' | 'compatibility' | 'troubleshooting'
 type HelpTutorial = {
@@ -835,10 +841,24 @@ export const App = (): React.JSX.Element => {
   const previewView = previewMode?.get('view')
   const [workshopId, setWorkshopId] = useState<string>()
   const [missingMod, setMissingMod] = useState('')
-  const [activeView, setActiveView] = useState<AppView>(['downloads', 'guard', 'sessions', 'mods', 'versions', 'maintenance', 'help', 'settings'].includes(previewView ?? '') ? previewView as AppView : 'console')
+  const [activeView, setActiveView] = useState<AppView>(['tasks', 'downloads', 'guard', 'sessions', 'mods', 'versions', 'maintenance', 'help', 'settings'].includes(previewView ?? '') ? previewView as AppView : 'console')
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [commandQuery, setCommandQuery] = useState('')
-  const [motionEnabled, setMotionEnabled] = useState(() => window.localStorage.getItem('pz-vault-motion-enabled') !== 'false')
+  const appearance = useAppearance()
+  const { motionEnabled } = appearance
+  const tasks = useTaskFeed(activeView === 'tasks')
+  const activeJobs = tasks.jobs.filter(isOngoing)
+  const currentMigration = activeJobs.find(job => job.kind === 'migration')
+  const [quickStart, setQuickStart] = useState(() => window.localStorage.getItem('pz-quick-start') === 'true')
+  const [quickRequested, requestQuick] = useState(false)
+  const updates = useUpdates()
+  const [overlay, setOverlay] = useState(() => localStorage.getItem('vault-game-overlay') === 'true')
+  useEffect(() => {
+    void window.vault.overlay.configure(overlay).catch(() => setNotice({ kind: 'error', text: '无法设置游戏浮窗。' }))
+  }, [overlay])
+  useEffect(() => {
+    if (updates.release?.ready && updates.automatic) setNotice({ kind: 'success', text: '新版启动器校验通过，请在设置中查看。' })
+  }, [updates.release?.ready, updates.automatic])
   const previewHelpTopic = previewMode?.get('helpTopic') as HelpTopicId | null
   const [activeHelpTopic, setActiveHelpTopic] = useState<HelpTopicId | null>(() => helpTutorials.some((topic) => topic.id === previewHelpTopic) ? previewHelpTopic : null)
   const helpScrollRef = useRef<HTMLDivElement>(null)
@@ -1112,7 +1132,8 @@ export const App = (): React.JSX.Element => {
     setMigrationBusy(true)
     setBusyAction(action)
     setLastResult(null)
-    if (showTerminal) setTerminalOpen(true)
+    setTerminalOpen(false)
+    setActiveView('tasks')
     try {
       const result = await window.vault.executeMigration({ sourceType: migrationSourceType, sourceId: migrationSourceType === 'Frozen' ? migrationSourceId : undefined, mode: migrationMode, label: migrationLabel || undefined, protectSaves: saveProtection })
       setLastResult(result)
@@ -1126,6 +1147,7 @@ export const App = (): React.JSX.Element => {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : '迁移执行失败。' })
     } finally {
       setBusyAction(null)
+      void tasks.refresh()
       setMigrationBusy(false)
     }
   }
@@ -1135,6 +1157,7 @@ export const App = (): React.JSX.Element => {
     setModsDrawerOpen(false)
     setTerminalOpen(false)
     setDetailSelection(null)
+    requestQuick(quickStart)
     setActiveView('guard')
   }
 
@@ -1269,6 +1292,7 @@ export const App = (): React.JSX.Element => {
   const selectedHelpTutorial = helpTutorials.find((topic) => topic.id === activeHelpTopic) ?? null
   const selectedHelpIndex = selectedHelpTutorial ? helpTutorials.findIndex((topic) => topic.id === selectedHelpTutorial.id) : -1
   const viewMeta: Record<AppView, { label: string; context: string }> = {
+    tasks: { label: '任务中心', context: 'BACKGROUND TASKS' },
     downloads: { label: 'MOD 下载', context: 'DOWNLOADS' },
     guard: { label: '启动守卫', context: 'LAUNCH CHECK' },
     sessions: { label: '会话诊断', context: 'SESSION HISTORY' },
@@ -1283,6 +1307,7 @@ export const App = (): React.JSX.Element => {
     { view: 'console' as const, label: '控制台', detail: '当前版本、启动与环境状态', icon: LayoutDashboard },
     { view: 'mods' as const, label: 'MOD 中心', detail: '浏览证据、依赖与启用清单', icon: Database },
     { view: 'versions' as const, label: '版本集合', detail: '切换、导入与检查登记版本', icon: Boxes },
+    { view: 'tasks' as const, label: '任务中心', detail: '后台进度、暂停、恢复与历史记录', icon: ListChecks },
     { view: 'downloads' as const, label: 'MOD 下载', detail: '查找来源、导入 ZIP 和管理安装', icon: Download },
     { view: 'sessions' as const, label: '会话诊断', detail: '启动记录、退出状态和闪退证据', icon: Activity },
     { view: 'maintenance' as const, label: '维护工具', detail: '迁移、完整性、兼容性与共享包', icon: Wrench },
@@ -1300,9 +1325,26 @@ export const App = (): React.JSX.Element => {
     setCommandPaletteOpen(false)
     setCommandQuery('')
   }
-  const updateMotion = (enabled: boolean): void => {
-    setMotionEnabled(enabled)
-    window.localStorage.setItem('pz-vault-motion-enabled', String(enabled))
+  const retryMigration = (job: VaultJob) => {
+    if (!job.migration || migrationBusy) return
+    const { request, managerRoot } = job.migration
+    if (managerRoot !== snapshot?.managerRoot) {
+      setNotice({ kind: 'error', text: '该任务属于其他版本库，请先切换回原管理目录。' })
+      return
+    }
+    if (request.sourceType === 'Frozen' && !versions.some(v => v.id === request.sourceId && v.isHealthy)) {
+      setNotice({ kind: 'error', text: '原始版本已不可用，请核对版本库。' })
+      return
+    }
+    setMigrationPreview(null)
+    setMigrationMode(request.mode)
+    setMigrationSourceType(request.sourceType)
+    setMigrationSourceId(request.sourceId ?? '')
+    setMigrationLabel(request.label ?? '')
+    setSaveProtection(request.protectSaves)
+    setMaintenanceSection('version-control')
+    navigateTo('maintenance')
+    void refresh()
   }
   const migrationSources = versions.filter(v => v.isHealthy && v.storageMode !== 'ThinReference' && v.shareInstallStatus !== 'Quarantined')
   const migrationSourceReady = migrationSourceType === 'Steam' ? Boolean(steam?.detected) : migrationSources.some(v => v.id === migrationSourceId)
@@ -1339,6 +1381,7 @@ export const App = (): React.JSX.Element => {
           </nav>
           <div className="nav-section-label utility-label">快捷入口</div>
           <nav>
+            <button data-nav="tasks" className={'nav-item ' + (activeView === 'tasks' ? 'active' : '')} aria-current={activeView === 'tasks' ? 'page' : undefined} onClick={() => navigateTo('tasks')}><ListChecks /><span>任务中心</span>{activeJobs.length > 0 && <b className="tc-count">{activeJobs.length}</b>}<i /></button>
             <button data-nav="downloads" className={'nav-item ' + (activeView === 'downloads' ? 'active' : '')} aria-current={activeView === 'downloads' ? 'page' : undefined} onClick={() => navigateTo('downloads')}><Download /><span>MOD 下载</span><i /></button>
             <button data-nav="sessions" className={'nav-item ' + (activeView === 'sessions' ? 'active' : '')} aria-current={activeView === 'sessions' ? 'page' : undefined} onClick={() => navigateTo('sessions')}><Activity /><span>会话诊断</span><i /></button>
             <button className={`nav-item ${activeView === 'help' ? 'active' : ''}`} aria-current={activeView === 'help' ? 'page' : undefined} onClick={() => navigateTo('help')}><BookOpen /><span>帮助</span><i /></button>
@@ -1376,11 +1419,13 @@ export const App = (): React.JSX.Element => {
                 </>
               )}
             </>
+          ) : activeView === 'tasks' ? (
+            <TaskCenter {...tasks} retryMigration={retryMigration} downloads={() => navigateTo('downloads')} />
           ) : activeView === 'downloads' ? (
             <DownloadWorkspace missingMod={missingMod} target={workspaceTarget} label={currentDisplayName} versions={versions} changed={refreshPreservation}
               onMods={() => navigateTo('mods')} onIncrement={id => { setMaintenanceSection('increment'); navigateTo('maintenance'); setWorkshopId(id) }} />
           ) : activeView === 'guard' ? (
-            <GuardWorkspace search={id => navigateTo('downloads', id)} label={currentDisplayName} back={() => navigateTo('console')} sessions={() => navigateTo('sessions')}
+            <GuardWorkspace quick={quickRequested} search={id => navigateTo('downloads', id)} label={currentDisplayName} back={() => navigateTo('console')} sessions={() => navigateTo('sessions')}
               mods={() => navigateTo('mods')} analysis={() => { setMaintenanceSection('integrity'); navigateTo('maintenance') }}
               changed={() => { void refreshPreservation() }}
               launched={result => { setLastResult(result); void refresh() }} />
@@ -1419,6 +1464,7 @@ export const App = (): React.JSX.Element => {
                 <IncrementWorkspace workshopId={workshopId} key={workspaceTarget + (workshopId ?? '')} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} versions={versions} workshop={!!steam?.workshopPath} />
               ) : maintenanceSection === 'version-control' ? <section className="migration-workflow enter delay-2">
                 <div className="workflow-header"><div><span className="eyebrow">NEW MANAGED VERSION</span><h2>创建受管版本</h2><p>明确选择来源、迁移模式和目标库。每次执行都会创建新的版本目录，不要求目标中预先存在文件。</p></div><div className={`workflow-ready ${migrationPreview?.canRun ? 'ready' : ''}`}><span />{migrationPreview?.canRun ? '可以执行' : '等待配置'}</div></div>
+                {currentMigration && <section className="tc-current"><JobMeter job={currentMigration} /><button className="secondary-button" onClick={() => navigateTo('tasks')}>在任务中心管理</button></section>}
                 <div className="workflow-progress" aria-label="迁移配置进度"><div className={migrationStepClass(1)}><span>{migrationSourceReady ? <CheckCircle2 /> : '1'}</span><p><b>选择来源</b><small>{migrationSourceReady ? '来源已识别' : '等待选择'}</small></p></div><i /><div className={migrationStepClass(2)}><span>{migrationSourceReady ? <CheckCircle2 /> : '2'}</span><p><b>选择模式</b><small>{migrationMode === 'SafeCopy' ? '完整复制' : migrationMode === 'Deduplicate' ? '去重冻结版' : '快速薄版本'}</small></p></div><i /><div className={migrationStepClass(3)}><span>{migrationCanRun ? <CheckCircle2 /> : '3'}</span><p><b>确认执行</b><small>{migrationCanRun ? '预检已通过' : migrationDestinationReady ? '检查迁移条件' : '填写名称与目录'}</small></p></div></div>
                 <div className={`workflow-step ${migrationStepClass(1)}`}><div className="step-index">{migrationSourceReady ? <CheckCircle2 /> : '1'}</div><div className="step-body"><h3>选择迁移来源</h3><p>来源可以是实时 Steam 原版，也可以是健康的完整或去重冻结版。</p><div className="choice-grid source-choices"><button className={migrationSourceType === 'Steam' ? 'selected' : ''} onClick={() => { setMigrationSourceType('Steam'); setMigrationSourceId('') }}><div className="choice-icon steam"><span>ST</span></div><div><b>Steam 原版</b><small>{steam?.detected ? `${steam.version} · Build ${steam.buildId}` : steam?.issue ?? '正在检测'}</small></div>{migrationSourceType === 'Steam' && <CheckCircle2 />}</button><button className={migrationSourceType === 'Frozen' ? 'selected' : ''} disabled={!migrationSources.length} onClick={() => { setMigrationSourceType('Frozen'); setMigrationSourceId((current) => migrationSources.some(v => v.id === current) ? current : migrationSources[0]?.id || '') }}><div className="choice-icon"><Boxes /></div><div><b>已有冻结版本</b><small>{migrationSources.length ? `${migrationSources.length} 个版本可选` : '暂无可用来源'}</small></div>{migrationSourceType === 'Frozen' && <CheckCircle2 />}</button></div>{migrationSourceType === 'Frozen' && <label className="field-label">具体来源<select value={migrationSourceId} onChange={(event) => setMigrationSourceId(event.target.value)}><option value="">请选择冻结版本</option>{migrationSources.map((version) => <option value={version.id} key={version.id}>{version.name} · {version.version} · Build {version.buildId ?? '—'}{version.isActive ? '（当前）' : ''}</option>)}</select></label>}</div></div>
                 <div className={`workflow-step ${migrationStepClass(2)}`}><div className="step-index">{migrationSourceReady ? <CheckCircle2 /> : '2'}</div><div className="step-body"><h3>选择迁移模式</h3><p>薄版本依赖基础版本。去重版在同一库中共享只读游戏资源，可恢复为独立副本。</p><div className="choice-grid mode-choices"><button className={migrationMode === 'SafeCopy' ? 'selected' : ''} onClick={() => setMigrationMode('SafeCopy')}><div className="choice-icon"><Copy /></div><div><b>安全完整复制</b><small>游戏、MOD、配置和存档全部独立</small><em>可独立归档</em></div>{migrationMode === 'SafeCopy' && <CheckCircle2 />}</button><button className={migrationMode === 'FastLink' ? 'selected risk' : 'risk'} onClick={() => setMigrationMode('FastLink')}><div className="choice-icon amber"><Zap /></div><div><b>快速薄版本</b><small>引用游戏核心与启用 MOD，仅复制存档和配置</small><em>低空间占用</em></div>{migrationMode === 'FastLink' && <CheckCircle2 />}</button>
@@ -1468,8 +1514,11 @@ export const App = (): React.JSX.Element => {
           ) : (
             <>
               <section className="page-heading enter"><div><span className="eyebrow">LAUNCHER PREFERENCES</span><h1>设置</h1><p>调整控制台显示内容和启动器使用偏好。</p></div></section>
+              <AppearanceSettings {...appearance} />
+              <LauncherTools target={workspaceTarget} label={currentDisplayName} updates={updates} quick={quickStart} overlay={overlay}
+                toggleQuick={() => { localStorage.setItem('pz-quick-start', String(!quickStart)); setQuickStart(!quickStart) }}
+                toggleOverlay={() => { localStorage.setItem('vault-game-overlay', String(!overlay)); setOverlay(!overlay) }} />
               <section className="settings-panel enter delay-1"><div className="settings-heading"><div className="settings-icon"><SlidersHorizontal /></div><div><h2>界面模块</h2><p>选择启动器中需要显示的附加信息。</p></div></div><button className={`setting-row ${showVersionRadar ? 'enabled' : ''}`} role="switch" aria-checked={showVersionRadar} onClick={toggleVersionRadar}><div><b>版本管理使用雷达</b><span>开启时显示相对版本雷达；关闭后改用单列版本清单。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><button className={`setting-row ${showTerminal ? 'enabled' : ''}`} role="switch" aria-checked={showTerminal} onClick={toggleTerminal}><div><b>启用“终端”抽屉</b><span>开启后，左侧会出现终端入口；点击入口打开或关闭，不会因鼠标经过而弹出。</span></div><span className="toggle" aria-hidden="true"><i /></span></button></section>
-              <section className="settings-panel enter delay-1"><div className="settings-heading"><div className="settings-icon neutral"><Zap /></div><div><h2>动态体验</h2><p>控制页面转场、环境光效和交互反馈。</p></div></div><button className={`setting-row ${motionEnabled ? 'enabled' : ''}`} role="switch" aria-checked={motionEnabled} onClick={() => updateMotion(!motionEnabled)}><div><b>启用界面动态效果</b><span>关闭后保留所有功能和状态反馈，只移除非必要动画；系统“减少动态效果”设置始终优先。</span></div><span className="toggle" aria-hidden="true"><i /></span></button></section>
               <section className="settings-panel enter delay-2"><div className="settings-heading"><div className="settings-icon amber"><Archive /></div><div><h2>存档保护</h2><p>控制版本迁移前是否额外保存可恢复的安全快照。</p></div></div><button className={`setting-row ${saveProtection ? 'enabled' : ''}`} role="switch" aria-checked={saveProtection} onClick={() => updateSaveProtection(!saveProtection)}><div><b>迁移前创建存档安全快照</b><span>开启后，在复制或复用开始前备份 Saves、数据库与根配置。无论是否开启，可变数据都不会参与硬链接或共享。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><div className="retention-note"><ShieldAlert /><span><b>不会在第三次启动后自动删除</b><small>“启动三次即删除”无法证明三次游戏均正常退出。当前版本保留快照，后续加入明确确认后再清理。</small></span></div></section>
               <section className="settings-panel compact enter delay-3"><div className="settings-heading"><div className="settings-icon"><ScrollText /></div><div><h2>操作日志</h2><p>查看创建、校验、启动和备份的历史日志文件。</p></div></div><button className="secondary-button" onClick={() => void window.vault.openLogs()}><FolderOpen />打开日志目录</button></section>
               <section className="settings-panel compact enter delay-3"><div className="settings-heading"><div className="settings-icon neutral"><ShieldCheck /></div><div><h2>版本管理目录</h2><p>当前目录：{snapshot?.managerRoot ?? '尚未配置'}</p></div></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />重新选择管理器目录</button></section>

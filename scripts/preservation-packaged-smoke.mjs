@@ -52,7 +52,9 @@ write(path.join(user, 'launcher-settings.json'), JSON.stringify({ managerRoot: r
 const handle = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (name, fn) => handle(name, name === 'vault:detect-steam' ? () => ({ detected: false, workshopPath: null, cachePath: null }) : fn)
 let win
+let previewWindow
 app.on('browser-window-created', (_, window) => {
+  if (win) { previewWindow = window; window.showInactive = () => {}; return }
   win = window
   win.webContents.setBackgroundThrottling(false)
   win.show = () => {}
@@ -265,6 +267,12 @@ const run = async () => {
     await exerciseLibrary({ js, click, until, capture, root, target, player, write })
   }
   await packageSmoke()
+  if (process.argv.includes('--p3')) {
+    const { exerciseAgents } = await import('./agent-packaged-fixture.mjs')
+    await exerciseAgents({ js, click, until, capture, root, target, write })
+    const { desktopChecks } = await import('./desktop-packaged-fixture.mjs')
+    await desktopChecks({ js, click, until, capture, root, target, write, overlay: () => previewWindow })
+  }
   if (process.argv.includes('--public')) await publicSources()
   if (process.argv.includes('--workshop')) await workshopPreview()
   assert.equal(fs.readFileSync(player, 'utf8'), 'original')

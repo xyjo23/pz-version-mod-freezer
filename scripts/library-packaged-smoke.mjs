@@ -124,8 +124,18 @@ export async function exerciseLibrary({ js, click, until, capture, root, target,
   await fill('.migration-workflow input', 'QA Share')
   await until("!!document.querySelector('.migration-preview.ready') && document.querySelector('.migration-preview-heading em').textContent === '去重冻结版'")
   await shot('dedup-migration', '.mode-choices')
+  if (process.argv.includes('--p3')) {
+    for (let i = 0; i < 520; i++) write(path.join(cache, 'test-copy', String(i)), 'synthetic file ' + i)
+  }
   await click('.migration-execute')
-  await until("!!document.querySelector('.migration-execute:not(:disabled),.migration-preview.blocked') && document.body.innerText.includes('QA Share')")
+  if (process.argv.includes('--p3')) {
+    await click('[data-kind=migration] [data-job=pause]')
+    await until("!!document.querySelector('[data-kind=migration][data-state=paused]')")
+    await capture('migration-paused')
+    await click('[data-job=resume]')
+  }
+  await until("!!document.querySelector('[data-kind=migration][data-state=completed]')")
+  await click('.sidebar nav:first-of-type .nav-item:nth-child(4)')
   await click('[data-utility=dedup]')
   const active = (await api('listVersions')).find(v => v.isActive)
   assert.notEqual(active.freezeRoot, target)

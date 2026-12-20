@@ -1,0 +1,346 @@
+:root {
+  --panel: rgba(16,24,21,.86);
+  --field: #0c130f;
+  --on-lime: #101708;
+  --tone-ok: var(--lime-bright);
+  --tone-warning: #efbd76;
+  --tone-error: #ffafa4;
+  --tone-info: #79c5eb;
+}
+
+/* The default palette remains the existing Vault palette. */
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] {
+  color-scheme: light;
+  --text: #152f25;
+  --muted: #51675d;
+  --border: rgba(33,67,50,.16);
+  --surface: #fff;
+  --surface-2: #e4eee8;
+  --panel: rgba(255,255,255,.94);
+  --field: #f1f6f3;
+  --lime: #286730;
+  --lime-bright: #1b5327;
+  --on-lime: #fff;
+  --tone-warning: #89500e;
+  --tone-error: #b32b31;
+  --tone-info: #156288;
+  --view-accent: #286730;
+  --view-accent-rgb: 40,103,48;
+  --shadow-soft: 0 8px 26px rgb(36 64 51 / 7%);
+  --shadow-float: 0 18px 54px rgb(14 38 26 / 18%);
+  background: #eff4ef;
+  color: var(--text);
+
+  body { background: #eff4ef; }
+  .app-shell :is(.mod-center-detail, .mod-center-list, .la-history aside) { scrollbar-color: #a5bcae transparent; }
+  .app-shell { background: linear-gradient(122deg,#f3f7f4,#ebf2ed); }
+  .app-shell[data-view="mods"], .app-shell[data-view="downloads"] { --view-accent: #0d6961; --view-accent-rgb: 13,105,97; }
+  .app-shell[data-view="versions"] { --view-accent: #554795; --view-accent-rgb: 85,71,149; }
+  .app-shell[data-view="maintenance"] { --view-accent: #875019; --view-accent-rgb: 135,80,25; }
+  .app-shell[data-view="help"], .app-shell[data-view="sessions"] { --view-accent: #155f81; --view-accent-rgb: 21,95,129; }
+  .app-shell[data-view="settings"] { --view-accent: #3f6250; --view-accent-rgb: 63,98,80; }
+
+  .ambient-orb { opacity: .07; }
+  .ambient-scan { opacity: .08; }
+  .titlebar, .sidebar { background: rgba(251,253,251,.91); border-color: var(--border); box-shadow: none; }
+  .brand-mark { box-shadow: 0 0 0 1px #88ad4c; }
+  .brand-mark::after { border-color: #ccdfc6; }
+  .titlebar-context small, .brand-copy span, .command-trigger, .command-trigger kbd, .window-button,
+  .nav-section-label, .nav-item, .icon-button, .engine-chip span:not(.pulse-dot), .page-heading p,
+  .environment-button small, .environment-button > svg:last-child { color: var(--muted); }
+  .window-button:hover, .nav-item:hover, .icon-button:hover, .command-trigger:hover { color: var(--text); background: var(--field); }
+  .window-button.close:hover { background: #bc323b; color: white; }
+  .nav-item.active { color: var(--view-accent); border-color: rgba(var(--view-accent-rgb),.19); background: rgba(var(--view-accent-rgb),.08); }
+  .command-trigger, .command-trigger kbd, .icon-button, .environment-button { border-color: var(--border); background: var(--panel); }
+  .icon-button.active { color: var(--lime); background: var(--surface-2); }
+
+  /* Main surfaces. Reset the older hard-coded panel gradients without touching layout. */
+  .hero-panel, .steam-console-card, .metric-card, .metric-card:hover, .console-version-tools > button, .operation-card,
+  .activity-card, .maintenance-shortcut, .tool-card, .maintenance-history, .analysis-workspace-heading,
+  .analysis-result-workspace, .analysis-result-workspace.compatibility, .compatibility-report, .version-summary,
+  .version-card, .version-empty, .maintenance-mode-tabs, .migration-workflow, .share-import-panel, .help-card,
+  .settings-panel, .save-onboarding, .mod-profiles-workspace, .mod-center-layout, .mod-center-loading,
+  .mod-center-error, .empty-state, .loading-state, .radar-workspace, .preserve, .la-card, .la-message, .dl-workspace .dl-browser {
+    background: var(--panel); box-shadow: var(--shadow-soft); border-color: var(--border);
+  }
+  .hero-panel, .version-summary, .version-card.active, .help-card.featured {
+    background: linear-gradient(120deg,#fff 35%,#e8f5df);
+    border-color: #bcdbbc;
+  }
+  .hero-glow { opacity: .24; }
+  .version-card.steam, .steam-console-card { background: linear-gradient(120deg,#fff,#e5f3f8); border-color: #bad6df; }
+  .version-card:hover, .console-version-tools > button:hover:not(:disabled), .tool-card:hover, .help-card:hover {
+    border-color: var(--lime); background: #f7fcf3; box-shadow: var(--shadow-soft);
+  }
+  .preserve article, .pv-info, .pv-choice, .pv-backup, .la-history aside button, .la-filter,
+  .setting-row, .appearance-motion, .secondary-button, .tool-action, .choice-grid > button, .command-icon,
+  .profile-card, .mod-center-summary > button, .mod-center-filters button, .mod-center-controls label, .mod-plan-toggle {
+    background: #f8fbf9; border-color: var(--border);
+  }
+  .secondary-button, .tool-action, .choice-grid > button, .la-filter, .mod-center-filters button { color: var(--text); }
+  .setting-row:hover, .pv-choice:hover, .la-filter:hover, .la-history aside button:hover, .tool-action:hover:not(:disabled),
+  .secondary-button:hover:not(:disabled), .choice-grid > button:hover:not(:disabled), .mod-center-row:hover,
+  .profile-card:hover, .mod-center-summary > button:hover, .mod-center-filters button:hover {
+    background: var(--surface-2); color: var(--text); border-color: #97b4a0;
+  }
+  .pv-choice[aria-pressed=true], .pv-choice:has(:checked), .mod-center-filters button.active, .profile-card.selected,
+  .mod-center-row.selected, .la-filter[aria-pressed=true], .la-history aside button[aria-pressed=true],
+  .maintenance-mode-tabs button.active, .mod-plan-toggle.active, .choice-grid > button.selected,
+  .analysis-selectors .analysis-selector.selected {
+    color: var(--lime); background: #e6f2df; border-color: #88b584;
+  }
+  .choice-grid > button.risk.selected { background: #fff4df; border-color: #d2984a; }
+  .app-shell :is(.field-label, .profile-capture-grid, .mod-loadout-bar, .la-card, .preserve, .lib-fields) :is(input:not([type=checkbox],[type=radio]), select, textarea),
+  .mod-center-controls input, .dl-nexus input {
+    color: var(--text); background: var(--field); border-color: #b7cabe;
+  }
+  .app-shell :is(input, textarea)::placeholder { color: #697f74; }
+  .app-shell :is(.pv-search, .mod-center-controls label) input { background: transparent; }
+  .launch-button, .tool-action.primary, .primary-button, .migration-execute:not(:disabled) {
+    color: var(--on-lime); border-color: var(--lime); background: linear-gradient(120deg,#307638,#225d2b); box-shadow: 0 3px 8px #214d2421;
+  }
+  .launch-button:hover:not(:disabled), .tool-action.primary:hover:not(:disabled), .primary-button:hover:not(:disabled), .migration-execute:hover:not(:disabled) {
+    color: var(--on-lime); background: var(--lime-bright); box-shadow: var(--shadow-soft);
+  }
+  .pv-primary, .la-main, .mod-center-filters button.active b, .workflow-progress > div.complete > span,
+  .workflow-step.complete .step-index, .monogram span { color: var(--on-lime); }
+  .dl-workspace .la-main:hover { background: #0a534e; }
+  .dl-record progress::-webkit-progress-bar { background: var(--surface-2); }
+  .toggle { background: #d7e3da; border-color: #a5b9aa; }
+  .toggle i { background: #61786b; }
+  .setting-row.enabled .toggle { border-color: var(--lime); background: var(--lime); }
+  .setting-row.enabled .toggle i { background: white; box-shadow: none; }
+  .appearance-picks label:has(:checked), .appearance-picks label:hover, .setting-row:hover { border-color: var(--lime); }
+  .appearance-picks label:has(:checked) { background: #e6f2df; }
+  .app-shell :is(.secondary-button,.tool-action:not(.primary),.la-filter):focus-visible { outline-color: var(--view-accent); }
+
+  /* Render raised drawers and popovers over an opaque surface. */
+  .version-name-full, .activity-edge-tab, .activity-drawer, .terminal-float-button, .terminal-drawer, .save-onboarding,
+  .analysis-help-popover, .help-modal, .environment-drawer, .command-palette, .toast, .radar-tooltip {
+    color: var(--text); background: var(--surface); border-color: var(--border); box-shadow: var(--shadow-float);
+  }
+  .terminal-float-button.open, .terminal-float-button:hover, .activity-edge-tab:hover { background: var(--surface-2); color: var(--lime); }
+  .help-modal-backdrop, .onboarding-backdrop, .drawer-backdrop.open, .command-backdrop { background: rgb(18 40 28 / 35%); }
+  .help-modal-nav, .help-modal-footer, .drawer-footer, .la-context > div, .la-card code, .dl-context > div, .dl-nexus,
+  .dl-workspace .dl-empty, .pv-search, .preserve code, .terminal-screen, .activity-result pre, .history-result pre,
+  .drawer-activity-result pre, .path-item, .mod-list-item, .version-card dl div, .drawer-section dl div, .radar-selection dl div,
+  .compatibility-stats > div, .issue-meaning p, .issue-evidence[open], .report-method, .preview-plan, .destination-row,
+  .migration-storage-analysis > div, .share-facts > div, .share-principles > div, .share-action-card, .tutorial-section ol li > span,
+  .profile-id-diff, .profile-capture-grid, .profile-diff-stats > div, .mod-loadout-preview ol, .mod-loadout-diff span,
+  .mod-detail-section dl div, .mod-content-facts div, .mod-evidence-map > div, .mod-relations > div,
+  .command-palette > footer, .command-palette kbd, .workflow-progress, .radar-inspector { background: var(--field); }
+  .workflow-step, .mod-center-row, .compatibility-issue, .mod-detail-section, .drawer-section, .command-palette > footer,
+  .command-palette > header, .help-modal-footer, .help-modal-header, .operation-row { border-color: var(--border); }
+  .workflow-progress > i { background: var(--border); }
+  .help-number { color: rgb(19 71 49 / 8%); }
+  .help-modal-nav nav button.active, .help-modal-nav nav button:hover { color: var(--lime); background: var(--surface-2); }
+
+  /* Preserve a distinct radar grid and separate hues for active, Steam and broken versions. */
+  .console-radar, .version-radar {
+    background:
+      repeating-radial-gradient(circle, transparent 0 12%, #447e581b 12.2% 12.5%),
+      linear-gradient(#447e5810 1px, transparent 1px) 0 0/24px 24px,
+      linear-gradient(90deg, #447e5810 1px, transparent 1px) 0 0/24px 24px, #edf5ec;
+    border-color: #95b9a0;
+  }
+  .radar-sweep { background: conic-gradient(transparent 0deg 316deg, #33784435 359deg, transparent); }
+  .radar-ring, .radar-blip::before { border-color: #68927257; }
+  .radar-axis i { background: #68927266; }
+  .radar-dot, .radar-legend i { background: #649625; box-shadow: 0 0 6px #37762a40; }
+  .radar-blip.current .radar-dot, .radar-legend i.current { background: #21572a; box-shadow: 0 0 0 3px #7baf7944; }
+  .radar-blip.steam .radar-dot, .radar-legend i.steam { background: var(--tone-info); }
+  .radar-blip.unhealthy .radar-dot, .radar-legend i.unhealthy { background: var(--tone-warning); }
+
+  /* Main information, supporting copy and status labels were originally dark-theme literals. */
+  .version-name, .version-card h2, .version-empty h2, .version-hover-details b, .console-radar-top b,
+  .activity-empty b, .analysis-empty b, .report-plain-summary p, .report-method section b, .workflow-progress > div.complete b,
+  .migration-storage-analysis b, .migration-space-check b, .share-facts b, .preview-step, .help-modal-version b,
+  .activity-drawer-empty b, .terminal-command, .mod-center-no-selection b, .mod-center-no-results b,
+  .mod-center-loading b, .mod-center-error b, .mods-empty b, .mod-center-summary b, .mod-evidence-map b,
+  .mod-loadout-diff b, .mod-java-list article > div b, .mod-kind-grid b, .mod-center-footnote b, .profile-empty b,
+  .command-palette > header input, .command-empty b, .command-results > button, .command-results > button:hover,
+  .command-results > button:focus-visible, .radar-selection dd, .radar-selection.empty b, .report-decision li span,
+  .preserve code, .la-card code, .lib-tools .lib-fields label, .lib-record, .lib-tools summary, .server-columns label,
+  .save-onboarding code, .tutorial-result span, .tutorial-warning span { color: var(--text); }
+
+  .console-radar-top, .console-radar-hint, .status-pill, .build-line, .hero-description, .metric-card span,
+  .metric-card small, .console-version-tools small, .console-version-tools > button > svg, .console-tool-icon.neutral,
+  .muted, .section-title > svg, .row-icon, .operation-row small, .operation-row > svg, .activity-empty,
+  .activity-result small, .activity-result pre, .maintenance-shortcut > svg, .tool-icon.neutral,
+  .tool-card-head > span, .analysis-help-button, .analysis-help-popover p span, .analysis-empty,
+  .analysis-result-heading span, .report-plain-summary span, .compatibility-stats small, .compatibility-stats span,
+  .identity-evidence span, .catalog-evidence small, .catalog-evidence code, .map-log-report > summary span,
+  .map-log-report > p, .report-section-title span, .report-empty, .compatibility-issue p, .issue-meaning strong,
+  .issue-meaning span, .scope-label, .confidence-label.confirmed, .issue-evidence summary, .issue-evidence summary span,
+  .issue-evidence > small, .compatibility-issue code, .overlap-evidence code, .overlap-evidence small,
+  .report-method summary, .report-method section p, .issue-index, .history-empty, .history-result small,
+  .history-result pre, .radar-count span, .radar-axis, .radar-tooltip small, .radar-heading p, .radar-no-versions,
+  .radar-guide, .radar-selection > small, .radar-selection-status span, .radar-selection dt, .radar-selection.empty,
+  .radar-legend span, .version-card dt, .version-state, .version-build, .version-empty, .version-hover-details span,
+  .version-open-icon, .steam-source-visual small, .maintenance-mode-tabs button:not(.active), .workflow-ready,
+  .workflow-progress small, .workflow-progress > div:not(.complete,.current) > span, .choice-grid small, .field-label,
+  .destination-row span, .preview-path span, .destination-row code, .preview-path code, .migration-execute:disabled,
+  .migration-preview-heading small, .preview-plan > span, .share-principles small, .share-action-heading span,
+  .share-digest code, .share-findings small, .share-footnote, .help-card-eyebrow, .help-modal-brand span,
+  .help-modal-nav nav button:not(.active), .help-modal-nav nav button > span, .help-modal-nav nav button small,
+  .help-modal-nav nav button > svg, .help-modal-version span, .help-modal-header p, .tutorial-prerequisites li,
+  .tutorial-section-heading p, .tutorial-section ol p, .tutorial-result p, .tutorial-warning p, .help-modal-footer > span,
+  .setting-row div span, .retention-note small, .save-onboarding > p, .onboarding-warning small, .activity-drawer-empty,
+  .activity-drawer-empty span, .drawer-activity-result small, .drawer-activity-result pre, .terminal-status small,
+  .terminal-screen, .terminal-screen pre, .terminal-idle, .drawer-header small, .drawer-version span, .drawer-version small,
+  .drawer-health span, .drawer-section dt, .path-item span, .path-item code, .drawer-loading, .mods-empty,
+  .mods-overview span, .mod-index, .mod-copy span, .mods-footer > span, .mod-profiles-heading p, .profile-capture-grid label > span,
+  .profile-card-main span, .profile-card-main small, .profile-card-main code, .profile-empty, .profile-comparison-head span,
+  .profile-comparison-head > b, .profile-comparison > p, .profile-comparison details, .profile-diff-stats span,
+  .mod-center-loading, .mod-center-error, .mod-center-summary span, .mod-center-summary small, .mod-loadout-copy span,
+  .mod-loadout-bar > label > span, .mod-loadout-actions > span, .mod-loadout-diff span, .mod-loadout-preview li code,
+  .mod-loadout-preview li span, .mod-loadout-preview details, .mod-loadout-missing span, .mod-center-controls label, .mod-search-clear,
+  .mod-center-filters button:not(.active) b, .mod-center-result-count, .mod-center-result-count small, .mod-center-row code,
+  .mod-center-row small, .mod-plan-toggle, .mod-center-no-results, .mod-center-detail header p, .mod-detail-active,
+  .mod-evidence-map span, .mod-detail-alerts small, .mod-detail-section dt, .mod-layer-list code, .mod-content-facts span,
+  .mod-java-list header code, .mod-java-list article > div span, .mod-java-list p, .mod-relations span, .mod-relations p,
+  .mod-kind-grid span, .mod-detail-section.technical span, .mod-detail-section.technical code, .mod-center-no-selection,
+  .mod-center-footnote, .mod-detail-verdict small, .empty-state code, .loading-state, .command-group-label,
+  .command-palette > header input::placeholder, .command-results > button small, .command-results > button > svg,
+  .command-icon, .command-empty, .command-palette > footer, .command-palette > footer small, .command-palette kbd,
+  .report-decision > div:nth-child(2) > span, .report-decision > div:nth-child(2) p, .report-decision li { color: var(--muted); }
+  .onboarding-footnote { color: var(--muted) !important; }
+
+  .status-pill.success, .monogram, .workflow-ready.ready, .choice-grid em, .migration-preview-heading em, .help-card-action,
+  .tutorial-section ol li > span, .terminal-complete, .mod-source.local, .profile-message, .mod-evidence-map .pass b,
+  .mod-plan-toggle.active, .preserve h3 small, .analysis-selectors .analysis-selector.selected::before,
+  .analysis-empty > svg { color: var(--tone-ok); }
+  .preserve h3 small { background: #def0d5; }
+  .console-tool-icon.blue, .metric-icon, .tool-icon.blue, .analysis-result-workspace.compatibility .analysis-empty > svg,
+  .compatibility-loading > svg, .report-plain-summary b, .compatibility-verdict.unknown, .compatibility-stats .unknown b,
+  .catalog-evidence > svg, .compatibility-issue.unknown .issue-severity, .confidence-label.unverified, .overlap-kind.unknown,
+  .hash-unavailable, .version-badge.steam, .steam-source-visual, .choice-icon.steam, .share-icon, .share-action-heading > svg,
+  .help-note > svg, .tutorial-prerequisites li svg, .tutorial-section-icon, .settings-icon.neutral, .terminal-plan span,
+  .drawer-monogram.steam, .mod-source, .mod-loadout-copy > svg, .mod-center-flags i.code, .mod-evidence-map .info b,
+  .mod-detail-alerts > div.code, .mod-java-list header i, .report-decision-icon, .issue-state-icon { color: var(--tone-info); }
+  .console-tool-icon.amber, .metric-icon.amber, .status-orb, .tool-icon.amber, .analysis-help-popover > small,
+  .compatibility-verdict.warning, .compatibility-stats .warning b, .catalog-evidence.partial > svg, .map-log-report > summary,
+  .compatibility-issue.warning .issue-severity, .confidence-label.inferred, .overlap-kind.warning, .choice-grid .risk em,
+  .choice-icon.amber, .migration-space-check.insufficient > svg, .migration-space-check.insufficient b, .preview-warning,
+  .share-principles > div:last-child svg, .share-findings .warning svg, .tutorial-warning > svg, .retention-note,
+  .onboarding-icon, .terminal-running, .terminal-running span, .drawer-health, .profile-evidence.warning,
+  .mod-center-summary .warning b, .mod-center-flags i:not(.code), .mod-detail-verdict.warning > span,
+  .mod-evidence-map .warning b, .mod-detail-alerts > div, .mod-java-list article.partial header i, .mod-java-duplicate,
+  .report-decision.warning .report-decision-icon, .issue-state-icon.warning, .migration-preview.blocked .migration-preview-heading > div > span,
+  .preserve .risk, .preserve .warning, .preserve .pv-need, .pv-plan[data-preview=replace] .pv-ack, .la-accept,
+  .launch-space .caution { color: var(--tone-warning); }
+  .status-pill.danger, .issue-line, .result-icon.error, .compatibility-verdict.blocker, .compatibility-stats .danger b,
+  .compatibility-issue.blocker .issue-severity, .base-override, .share-findings .blocker svg, .onboarding-warning, .terminal-error,
+  .terminal-error span, .profile-message.error, .profile-evidence.blocker, .mod-center-error > svg, .mod-center-summary .danger b,
+  .mod-loadout-missing, .mod-loadout-missing button, .mod-center-flags i.danger, .mod-detail-verdict.blocker > span,
+  .mod-evidence-map .blocker b, .mod-detail-alerts > div.danger, .mod-java-list p.danger, .toast.error svg,
+  .report-decision.blocker .report-decision-icon, .issue-state-icon.blocker, .pv-info.failure,
+  .dl-status.failed, .launch-space .bad { color: var(--tone-error); }
+  .app-shell .launch-space .ok, .app-shell .drawer-health.healthy, .app-shell .status-orb.ready,
+  .app-shell .metric-icon.safe, .app-shell .report-decision.pass .report-decision-icon,
+  .app-shell .issue-state-icon.pass { color: var(--tone-ok); }
+}
+
+
+.appearance-themes { margin: 20px 0 0; padding: 0; border: 0; min-width: 0; }
+.appearance-themes legend { font-size: 13px; font-weight: 650; padding: 0; margin: 0 0 10px; }
+.appearance-picks { display: flex; gap: 10px; }
+.appearance-picks label {
+  display: flex; align-items: center; gap: 10px; position: relative; cursor: pointer;
+  min-height: 48px; padding: 9px 13px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--field); color: var(--muted); font-size: 13px; font-weight: 600;
+}
+.appearance-picks input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.appearance-picks label:hover { color: var(--text); border-color: var(--muted); }
+.appearance-picks label:has(:checked) { border-color: var(--lime); background: color-mix(in srgb, var(--lime) 9%, transparent); color: var(--lime-bright); }
+.appearance-picks label:has(:focus-visible) { outline: 2px solid var(--view-accent); outline-offset: 3px; }
+.appearance-themes label { flex: 1 1 0; }
+.appearance-themes label svg { width: 16px; height: 16px; margin-left: auto; visibility: hidden; }
+.appearance-themes label:has(:checked) svg { visibility: visible; }
+.theme-swatch { flex: none; width: 29px; height: 24px; border-radius: 5px; border: 1px solid #728479; }
+.swatch-dark { background: linear-gradient(90deg,#293b31 30%,#0a110d 30%); }
+.swatch-light { background: linear-gradient(90deg,#c7dfcf 30%,#fff 30%); }
+.swatch-system { background: linear-gradient(120deg,#19271f 49%,#edf4f1 50%); }
+.appearance-motion {
+  display: flex; align-items: center; justify-content: space-between; gap: 18px;
+  margin-top: 14px; padding: 17px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.02);
+}
+.appearance-panel .setting-row { margin-top: 14px; }
+.appearance-motion p { margin: 5px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.appearance-motion .appearance-picks { gap: 4px; padding: 3px; flex: none; background: var(--field); border-radius: 10px; }
+.appearance-motion label { min-height: 34px; padding: 7px 14px; font-size: 12px; border-color: transparent; border-radius: 8px; }
+
+/* Keep state and focus changes visible without queued animations or delayed rendering. */
+:root:not([data-motion="full"])[data-motion] {
+  *, *::before, *::after {
+    animation: none !important;
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+  :is(.command-trigger, .nav-item, .nav-item svg, .environment-button, .hero-panel, .launch-button,
+      .secondary-button, .primary-button, .metric-card, .console-version-tools button, .maintenance-shortcut,
+      .tool-card, .tool-action, .version-card, .version-list-card, .migration-execute, .help-card,
+      .mod-center-summary button, .choice-grid button, .command-icon):hover,
+  .maintenance-shortcut:hover > svg, .help-card:hover .help-card-action svg,
+  .command-results > button:hover > svg, .choice-grid > button.selected { transform: none !important; }
+  .ambient-scan, .scan-line, .radar-blip::before { display: none; }
+}
+:root[data-motion="reduced"] .app-shell :is(button, a, label, summary, .toggle, input, select) {
+  transition: color .09s, background-color .09s, border-color .09s !important;
+}
+
+/* Density changes spacing but leaves text sizes and the radar's coordinate system intact. */
+:root[data-density="compact"] {
+  --titlebar-height: 50px;
+  .sidebar { padding-block: 13px 10px; }
+  .sidebar nav { gap: 3px; }
+  .sidebar .nav-item { min-height: 35px; padding: 5px 11px; }
+  .nav-section-label.utility-label { margin-top: 15px; }
+  .main-content { padding: 20px clamp(18px, 2vw, 30px) 30px; }
+  .page-heading, .launch-space .page-heading { margin-bottom: 17px; }
+  .page-heading h1 { margin-block: 5px; }
+  .hero-content { padding: 20px 24px; }
+  .hero-description { margin-block: 10px 14px; }
+  .hero-version-name { margin-top: 12px; }
+  .console-radar-visual { padding-block: 8px; }
+  .metric-grid, .console-version-tools, .help-grid { gap: 8px; }
+  .metric-card, .console-version-tools > button, .operation-row, .profile-card, .share-principles > div { padding: 10px 12px; }
+  .settings-panel, .tool-card, .version-card, .help-card, .share-import-panel, .share-action-card, .report-method,
+  .analysis-result-workspace, .mod-center-detail, .la-card, .preserve, .preserve article { padding: 14px 16px; }
+  .setting-row, .appearance-motion { padding: 10px 13px; margin-top: 10px; }
+  .appearance-themes { margin-top: 12px; }
+  .appearance-themes label { min-height: 40px; padding-block: 6px; }
+  .maintenance-mode-tabs button { min-height: 34px; }
+  .workflow-progress, .workflow-header, .workflow-step { padding: 14px 18px; }
+  .workflow-step { gap: 10px; }
+  .choice-grid > button { min-height: 76px; padding: 10px; }
+  .mod-center-row { padding-block: 7px; }
+  .mod-detail-section { padding-block: 10px; }
+  .launch-space .la-card { margin-bottom: 10px; }
+  .la-context, .la-row, .dl-form { margin-top: 10px; }
+  .dl-record, .dl-result { padding-top: 9px; margin-top: 9px; }
+  .la-context > div, .la-history aside button, .la-message, .pv-choice, .pv-backup { padding: 9px 11px; }
+  .lib-tools fieldset, .preserve, .pv-columns, .server-columns, .la-context { gap: 10px; }
+  .task-center { gap: 10px; }
+  .tc-card, .tc-empty, .agent-workspace article, .tc-current { padding: 13px 15px; gap: 9px; }
+  .tc-bar { padding: 6px 12px; }
+  .agent-workspace article { margin-top: 10px; }
+}
+
+/* Keep actions readable in both densities when a job count or extra editor actions appear. */
+.mod-loadout-actions { flex-wrap: wrap; }
+.mod-loadout-actions > button:is(.secondary-button, .tool-action) { width: auto; flex: none; }
+@media (max-width: 1150px) {
+  .app-shell .mod-loadout-bar { grid-template-columns: 1fr 1fr; }
+  .app-shell .mod-loadout-actions { grid-column: 1 / -1; }
+}
+@media (max-width: 1080px) {
+  :root[data-density] .sidebar .nav-item { gap: 7px; padding-inline: 8px; white-space: nowrap; }
+  .sidebar .nav-item .tc-count + i { display: none; }
+  .sidebar .sidebar-foot { padding-inline: 0; gap: 5px; }
+  .sidebar .engine-chip { gap: 6px; }
+  .sidebar .engine-chip b { font-size: 10px; letter-spacing: .02em; }
+  .sidebar .engine-chip span:not(.pulse-dot) { font-size: 10px; letter-spacing: -.02em; white-space: normal; }
+}
+

@@ -1,0 +1,71 @@
+import { BrowserWindow, screen } from 'electron'
+import { liveSession } from './game-session'
+
+// A click-through desktop window. No access to game memory, input or graphics APIs.
+export function createGameOverlay() {
+  let enabled = false
+  let exampleUntil = 0
+  let window: BrowserWindow | null = null
+  let previous = ''
+  let timer: ReturnType<typeof setInterval> | undefined
+  function hide() {
+    if (window && !window.isDestroyed()) window.destroy()
+    window = null
+    previous = ''
+  }
+  function tick() {
+    const session = enabled ? liveSession() : undefined
+    const preview = !session && exampleUntil > Date.now()
+    if (!session && !preview) {
+      hide()
+      if (!enabled && timer) { clearInterval(timer); timer = undefined }
+      return
+    }
+    const stage = !session ? '浮窗预览' : session.worldSeen ? '已进入世界' : session.menuSeen ? '已到达菜单' :
+      session.status === 'starting' ? '正在启动' : '游戏运行中'
+    const key = [stage, session?.id, exampleUntil].join('/')
+    if (window && !window.isDestroyed() && previous === key) return
+    if (!window || window.isDestroyed()) {
+      const { x, y, width } = screen.getPrimaryDisplay().workArea
+      window = new BrowserWindow({
+        width: 244, height: 54, x: x + width - 264, y: y + 22, frame: false, focusable: false, show: false,
+        skipTaskbar: true, resizable: false, movable: false, backgroundColor: '#111913', opacity: 0.94,
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
+      })
+      window.setIgnoreMouseEvents(true)
+      window.setAlwaysOnTop(true, 'floating')
+      window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      window.webContents.on('will-navigate', event => event.preventDefault())
+    }
+    const start = session ? Date.parse(session.startedAt) : Date.now() - 625000
+    const markup = '<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'">' +
+      '<style>body{margin:0;color:#e2ebdc;display:flex;align-items:center;justify-content:space-between;border-left:3px solid #b8eb59;height:54px;padding:0 16px;font:600 13px system-ui}small{display:block;color:#acbeac;font:10px system-ui;letter-spacing:2px}b{font:600 16px monospace;color:#c4f282}</style>' +
+      '<div><small>PZ VAULT</small>' + stage + '</div><b></b><script>function update(){const n=Math.max(0,Math.floor((Date.now()-' + start +
+      ')/1000));document.querySelector("b").textContent=[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(i=>String(i).padStart(2,"0")).join(":")}update();setInterval(update,1000)</script>'
+    const current = window
+    previous = key
+    void current.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(markup)).then(() => {
+      if (window === current && previous === key && !current.isDestroyed()) current.showInactive()
+    }).catch(() => { if (window === current && previous === key) hide() })
+  }
+  const start = () => {
+    timer ??= setInterval(tick, 1000)
+    tick()
+  }
+  return {
+    configure(value: boolean) {
+      enabled = value === true
+      exampleUntil = 0
+      start()
+    },
+    preview() {
+      exampleUntil = Date.now() + 5000
+      start()
+    },
+    dispose() {
+      if (timer) clearInterval(timer)
+      timer = undefined
+      hide()
+    }
+  }
+}

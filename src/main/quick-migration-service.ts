@@ -2,6 +2,8 @@ import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 
 import type { FreezeConfig, MigrationStorageAnalysis, ReferencedModRoot } from '../shared/types'
+import { MigrationProgress } from './migration-progress'
+import { batches, directory } from './dedup-files'
 import { discoverLocalMods, type ResolvedMod } from './mod-resolver'
 
 type TreeFile = { relativePath: string; fullPath: string; bytes: number }
@@ -226,42 +228,60 @@ export const analyzeQuickMigration = (sourceRoot: string, config: FreezeConfig):
   return promise
 }
 
-export const materializeQuickMigration = async (plan: QuickMigrationPlan, targetCachePath: string): Promise<ReferencedModRoot[]> => {
-  await fs.mkdir(targetCachePath, { recursive: true })
-  const mutableDirectories = [...new Set(plan.mutableFiles.map((file) => path.dirname(file.relativePath)).filter((directory) => directory !== '.'))]
-  for (let index = 0; index < mutableDirectories.length; index += 64) {
-    await Promise.all(mutableDirectories.slice(index, index + 64).map((directory) => fs.mkdir(path.join(targetCachePath, directory), { recursive: true })))
+export const materializeQuickMigration = async (
+  plan: QuickMigrationPlan, targetCachePath: string, progress = new MigrationProgress()
+): Promise<ReferencedModRoot[]> => {
+  const create = async (root: string, files: TreeFile[]) => {
+    const dirs = new Set(['.'])
+    for (const file of files) {
+      for (let dir = path.dirname(file.relativePath); dir !== '.' && !dirs.has(dir); dir = path.dirname(dir)) {
+        if (path.isAbsolute(dir) || dir === '..' || dir.startsWith('..' + path.sep)) throw new Error('薄版来源路径越界。')
+        dirs.add(dir)
+      }
+    }
+    for (const parent of [...dirs].sort()) {
+      await progress.checkpoint()
+      const dir = path.join(root, parent)
+      if (!await directory(dir, true)) await fs.mkdir(dir, { recursive: true })
+      await progress.watchDirectory(dir, false, true)
+    }
   }
-  for (let index = 0; index < plan.mutableFiles.length; index += 32) {
-    await Promise.all(plan.mutableFiles.slice(index, index + 32).map(async (file) => {
-      const destination = path.join(targetCachePath, file.relativePath)
-      await fs.copyFile(file.fullPath, destination)
-    }))
+
+  await progress.begin('复制薄版存档与配置', plan.analysis.copiedMutableBytes)
+  await create(targetCachePath, plan.mutableFiles)
+  for (const file of plan.mutableFiles) {
+    await progress.checkpoint()
+    await progress.transfer(file.fullPath, path.join(targetCachePath, file.relativePath), file.bytes)
   }
+
+  await progress.begin('挂接薄版 MOD，必要时回退复制')
   const targetModsPath = path.join(targetCachePath, 'mods')
-  await fs.mkdir(targetModsPath, { recursive: true })
+  await create(targetModsPath, [])
   const result: ReferencedModRoot[] = []
   for (const mod of plan.referencedMods) {
     const targetPath = path.join(targetModsPath, mod.name)
-    await fs.mkdir(targetPath, { recursive: true })
     const files = plan.modFiles.get(mod.sourcePath) ?? await walkFiles(mod.sourcePath)
-    const directories = [...new Set(files.map((file) => path.dirname(file.relativePath)).filter((directory) => directory !== '.'))]
-    for (let index = 0; index < directories.length; index += 64) {
-      await Promise.all(directories.slice(index, index + 64).map((directory) => fs.mkdir(path.join(targetPath, directory), { recursive: true })))
-    }
+    await create(targetPath, files)
     let linkedFiles = 0
     let copiedFiles = 0
-    for (let index = 0; index < files.length; index += 128) {
-      await Promise.all(files.slice(index, index + 128).map(async (file) => {
+    for (let index = 0; index < files.length; index += 64) {
+      await progress.checkpoint()
+      const fallback = await batches(files.slice(index, index + 64), async file => {
         const destination = path.join(targetPath, file.relativePath)
         try {
           await fs.link(file.fullPath, destination)
-          linkedFiles += 1
         } catch {
-          await fs.copyFile(file.fullPath, destination)
-          copiedFiles += 1
+          return { file, destination }
         }
-      }))
+        linkedFiles++
+        await progress.watchFile(destination)
+      })
+      for (const item of fallback) {
+        if (!item) continue
+        await progress.checkpoint()
+        await progress.transfer(item.file.fullPath, item.destination, item.file.bytes)
+        copiedFiles++
+      }
     }
     result.push({ ...mod, targetPath, linkMode: 'hardlink', linkedFiles, copiedFiles })
   }

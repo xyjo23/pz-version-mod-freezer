@@ -9,6 +9,8 @@ import { app, dialog, shell } from 'electron'
 import type { ActionResult, FreezeConfig, FreezeVersionSummary, LauncherAction, LauncherSnapshot, ModSummary, VersionImportResult } from '../shared/types'
 import type { GameSessionContext } from '../shared/game-session'
 import { recordLaunchFailure } from './game-session'
+import type { AgentLaunch } from '../shared/experimental-agents'
+import { agentEnvironment } from './experimental-agents'
 import { assertDedupSettled } from './dedup-service'
 import { readGameIdentity } from './game-identity'
 import { discoverLocalMods, discoverWorkshopMods, toModSummaries } from './mod-resolver'
@@ -549,7 +551,7 @@ export const activateSteam = async (): Promise<LauncherSnapshot> => {
 }
 
 // Only the main-process guard builds this object, never accept it via IPC.
-export type CheckedLaunch = LaunchMonitorOptions & { session: GameSessionContext; steamPath: string }
+export type CheckedLaunch = LaunchMonitorOptions & { session: GameSessionContext; steamPath: string; agents?: AgentLaunch | null }
 
 export const dispatchCheckedLaunch = async (target: CheckedLaunch, beforeStart: (waitedForSteam?: boolean) => Promise<void>): Promise<ActionResult> => {
   const { source, cachePath, executable, args, session, expectedVersion, expectedBuildId, steamPath } = target
@@ -569,7 +571,10 @@ export const dispatchCheckedLaunch = async (target: CheckedLaunch, beforeStart: 
     // A cold start or user login leaves time for Steam to update referenced files.
     await beforeStart(readiness.waited)
     const before = await snapshotConsole(cachePath)
-    const child = spawn(executable, args, { cwd: path.dirname(executable), detached: true, stdio: 'ignore', windowsHide: false })
+    const child = spawn(executable, args, {
+      cwd: path.dirname(executable), detached: true, stdio: 'ignore', windowsHide: false,
+      env: target.agents ? agentEnvironment(target.agents) : process.env
+    })
     monitoring = true
     const result = await monitorSpawnedLaunch(child, target, before)
     if (result.status === 'running') child.unref()

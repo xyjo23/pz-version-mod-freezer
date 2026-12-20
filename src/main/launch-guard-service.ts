@@ -7,6 +7,7 @@ import { app } from 'electron'
 import type { LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
 import type { CompatibilityContext, CompatibilityReport, LauncherSnapshot, ModLoadoutPlan, SteamInstallation } from '../shared/types'
 import { analyzeLaunchCompatibility } from './compatibility-service'
+import { agentLaunch } from './experimental-agents'
 import { assertServerSettled } from './server-management'
 import { assertDedupSettled } from './dedup-service'
 import { assertPackagesSettled } from './incremental-files'
@@ -140,6 +141,16 @@ const inspect = async (runtime: Runtime, contextPath?: string) => {
   if (!jarSha256) issues.push(explanation('blocker', 'identity', '游戏核心缺失或无法读取', '无法读取 projectzomboid.jar。', '请先恢复可读的游戏核心。'))
   const repair = !issues.length && integrity.verdict !== 'blocker' ? await prepareRepair(report, issues) : null
   if (repair && digest?.toUpperCase() !== repair.sourceFileSha256) throw new Error('扫描期间清单发生变化，请重新检查。')
+  let agents: CheckedLaunch['agents'] = null
+  if (config) {
+    try {
+      agents = await agentLaunch(app.getPath('userData'), config)
+      if (agents) issues.push(explanation('warning', 'agents', '实验性 Java Agent 已启用',
+        agents.names.join('、'), '将随本次游戏进程执行。请核对文件来源，或先到设置中的实验插件停用。'))
+    } catch (error) {
+      return block('无法验证 Java Agent', String(error), '请停用或移除异常插件后再启动。')
+    }
+  }
   const findings = collectGuardFindings(integrity, report, issues)
   const review: Review = {
     ...base, sourceLabel: report.sourceLabel, scopeLabel: report.scopeLabel, version, buildId,
@@ -147,7 +158,7 @@ const inspect = async (runtime: Runtime, contextPath?: string) => {
     context, contexts, findings, repair, integrityPath: integrity.reportPath, compatibilityPath: report.reportPath
   }
   const launch: CheckedLaunch = {
-    source, executable, steamPath: steam.steamPath, expectedVersion: version, expectedBuildId: buildId,
+    agents, source, executable, steamPath: steam.steamPath, expectedVersion: version, expectedBuildId: buildId,
     cachePath, args: config ? frozenLaunchArguments(config.LaunchArguments, cachePath) : [],
     reportRoot: config ? path.join(config.ReportPath, 'launch') : path.join(snapshot.managerRoot ?? app.getPath('userData'), 'reports', 'launch'),
     session: { directory: path.join(app.getPath('userData'), 'game-sessions'), context: context?.kind ?? 'installed', contextPath: context?.path, modIds: context?.modIds ?? [] }
@@ -176,6 +187,8 @@ const verifyReady = async (runtime: Runtime, target: Target, context: Compatibil
     if (StorageMode === 'ThinReference' && BaseFreezeRoot) await assertDedupSettled(BaseFreezeRoot)
     await assertServerSettled(snapshot.config)
     await assertPackagesSettled(FreezeRoot)
+    const agents = await agentLaunch(app.getPath('userData'), snapshot.config)
+    if (agents?.digest !== target.launch.agents?.digest) throw new Error('Java Agent 已变化，请重新检查。')
   }
   await assertGameIdle(runtime.processes)
 }
