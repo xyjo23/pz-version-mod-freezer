@@ -57,6 +57,19 @@ test('the verified ZombieBuddy Lua menu event counts as menu evidence, agent sta
   assert.equal(result.worldSeen, false)
 })
 
+test('older ZombieBuddy and the disabled loader notification establish menu arrival without world entry', async t => {
+  const { cache, log, options, history } = await fixture(t)
+  for (const [pid, message] of [[403, 'ZombieBuddy.getVersion() = 2.3.3'], [404, 'showing installation notification.']] as const) {
+    const tracker = new GameSessionTracker(options, await snapshotConsole(cache), pid)
+    await fs.appendFile(log, 'LOG  : Lua          f:0> [ZombieBuddy] ' + message + '\r\nGameThread exited\n')
+    await tracker.finish('exit', 0)
+    const result = (await history()).find(row => row.pid === pid)!
+    assert.equal(result.menuSeen, true)
+    assert.equal(result.worldSeen, false)
+    assert.equal(result.status, 'normal')
+  }
+})
+
 test('native process remains observed beyond launch, reports stages, links only known MOD IDs and masks sensitive data', async t => {
   const { cache, directory, log, options, until } = await fixture(t)
   await fs.writeFile(log, 'FATAL: stale crash\nSTATE: exit zombie.gameStates.MainScreenState\n')

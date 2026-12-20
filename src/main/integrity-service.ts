@@ -9,6 +9,7 @@ import { readGameIdentity } from './game-identity'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { detectSteamInstallation, validateSteamGame } from './steam-service'
 import { getSnapshot } from './vault-service'
+import { managedNativeExclusions } from './experimental-agents'
 
 type ManifestEntry = { relativePath: string; sha256: string }
 type RootVerification = { checked: number; missing: string[]; changed: string[]; added: string[]; unreadable: string[] }
@@ -215,6 +216,21 @@ const analyzeFullVersion = async (config: FreezeConfig): Promise<{ findings: Int
       }
     } catch (error) {
       findings.push(finding(`baseline-invalid-${target.category}`, 'unknown', 'unverified', 'baseline', `${target.label}基线无法读取`, error instanceof Error ? error.message : '清单解析失败。', `无法对${target.label}进行完整逐文件核对；这不等于文件已经损坏。`, '恢复有效清单，或重新创建该冻结版本。', 'FULL-BASELINE-VALID', [target.manifest]))
+    }
+  }
+  const game = results.find(item => item.category === 'game')?.result
+  if (game) {
+    try {
+      const verified = await managedNativeExclusions(app.getPath('userData'), config)
+      const owned = game.added.filter(name => verified.includes(name))
+      if (owned.length) {
+        game.added = game.added.filter(name => !owned.includes(name))
+        findings.push(finding('zombiebuddy-managed', 'pass', 'confirmed', 'game', 'ZombieBuddy 受管加载器',
+          '已核对原生文件的版本、登记和 SHA-256。', '这些文件单独登记，不属于原始游戏基线。', '可在 ZombieBuddy 页面管理。', 'ZB-MANAGED', owned))
+      }
+    } catch (error) {
+      findings.push(finding('zombiebuddy-mismatch', 'blocker', 'confirmed', 'game', '启动插件登记或原生文件复核失败',
+        error instanceof Error ? error.message : String(error), '未核实的文件不能作为受管例外。', '请在 ZombieBuddy 页面停用并修复，或核对插件登记。', 'ZB-MISMATCH'))
     }
   }
   for (const { label, category, result } of results) {

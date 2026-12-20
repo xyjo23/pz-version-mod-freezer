@@ -1,4 +1,4 @@
-import { Download, FlaskConical, RefreshCw, ShieldCheck, Zap } from 'lucide-react'
+import { Download, FlaskConical, Puzzle, RefreshCw, ShieldCheck, Zap } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Release } from '../../shared/launcher-update'
 import { version as currentVersion } from '../../../package.json'
@@ -67,7 +67,8 @@ function Preference({ label, hint, value, toggle, name }: { label: string; hint:
   </button>
 }
 
-export function LauncherTools({ target, label, quick, toggleQuick, overlay, toggleOverlay, secondary, toggleSecondary, updates }: {
+export function LauncherTools({ target, label, quick, toggleQuick, overlay, toggleOverlay, secondary, toggleSecondary, updates, openZombieBuddy }: {
+  openZombieBuddy(): void
   secondary: boolean; toggleSecondary(): void
   target: string; label: string; quick: boolean; toggleQuick(): void; overlay: boolean; toggleOverlay(): void; updates: ReturnType<typeof useUpdates>
 }) {
@@ -87,7 +88,8 @@ export function LauncherTools({ target, label, quick, toggleQuick, overlay, togg
         setError('')
         void window.vault.overlay.preview().catch(e => setError(explain(e)))
       }}><Zap />预览浮窗 5 秒</button>
-        <button data-experiment="agents" aria-expanded={showAgents} onClick={() => setShowAgents(!showAgents)}><FlaskConical />{showAgents ? '收起插件管理' : '管理 Java Agent 与 ZombieBuddy'}</button></div>
+        <button data-experiment="zombiebuddy" onClick={openZombieBuddy}><Puzzle />管理 ZombieBuddy</button>
+        <button data-experiment="agents" aria-expanded={showAgents} onClick={() => setShowAgents(!showAgents)}><FlaskConical />{showAgents ? '收起插件管理' : '管理 Java Agent'}</button></div>
       {error && <p role="alert">{error}</p>}
       {showAgents && <AgentWorkspace key={target} target={target} label={label} />}
     </section>

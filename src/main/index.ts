@@ -7,6 +7,9 @@ import { createLauncherUpdate } from './launcher-update'
 import { createGameOverlay } from './game-overlay'
 import { createTaskCenter } from './task-center'
 import { createExperimentalAgents } from './experimental-agents'
+import { createZombieBuddy } from './zombiebuddy-service'
+import { resolveWorkshopSource } from './mod-download-workshop'
+import { stageOfficialZombieBuddy } from './zombiebuddy-official'
 import { createServerManager } from './server-management'
 import { createShareV2 } from './share-v2-service'
 import { createDedupManager } from './dedup-service'
@@ -181,6 +184,15 @@ app.whenReady().then(() => {
       return result.canceled ? null : result.filePaths[0] ?? null
     }
   })
+  const zombie = createZombieBuddy({
+    base, target: fullTarget, check: checkGameStopped, checkThin: assertNoThinReferences, after: refreshModCount,
+    workshop: () => resolveWorkshopSource('3619862853', detectSteamInstallation),
+    official: stageOfficialZombieBuddy
+  })
+  ipcMain.handle('zb:inspect', (_, target) => exclusiveTask(() => zombie.inspect(target)))
+  ipcMain.handle('zb:preview', (_, target, action, choice) => exclusiveTask(() => zombie.preview(target, action, choice)))
+  ipcMain.handle('zb:apply', (_, target, token, confirmed) => exclusiveTask(() =>
+    tasks.run('storage', '管理 ZombieBuddy', () => zombie.apply(target, token, confirmed === true))))
   ipcMain.handle('agents:list', (_, target) => exclusiveTask(() => agents.list(target)))
   ipcMain.handle('agents:preview', (_, target, source) => exclusiveTask(() => agents.preview(target, source)))
   ipcMain.handle('agents:install', (_, target, token, trusted) => exclusiveTask(() => agents.install(target, token, trusted === true)))

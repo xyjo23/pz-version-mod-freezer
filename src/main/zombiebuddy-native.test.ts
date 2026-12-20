@@ -21,7 +21,7 @@ const fixtures = import(new URL('../../scripts/agent-packaged-fixture.mjs', impo
 const dummy = Buffer.alloc(5120, 'x')
 const metadata: AgentIdentity = {
   source: 'zombiebuddy-native', name: 'ZombieBuddy.jar', premain: zombiePremain, classMajor: 52,
-  bytes: 100, sha256: zombie234.jar, native: { version: '2.3.4', sha256: zombie234.dll, bytes: 5120 }
+  bytes: zombie234.jarBytes, sha256: zombie234.jar, native: { version: '2.3.4', sha256: zombie234.dll, bytes: 5120 }
 }
 
 async function temporary(t: TestContext) {

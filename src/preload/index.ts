@@ -16,6 +16,11 @@ const api: VaultApi = {
     list: () => ipcRenderer.invoke('tasks:list'),
     command: (id, command) => ipcRenderer.invoke('tasks:command', id, command)
   },
+  zombieBuddy: {
+    inspect: target => ipcRenderer.invoke('zb:inspect', target),
+    preview: (target, action, choice) => ipcRenderer.invoke('zb:preview', target, action, choice),
+    apply: (target, token, confirmed) => ipcRenderer.invoke('zb:apply', target, token, confirmed)
+  },
   agents: {
     list: target => ipcRenderer.invoke('agents:list', target),
     preview: (target, source) => ipcRenderer.invoke('agents:preview', target, source),

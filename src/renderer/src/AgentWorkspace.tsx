@@ -71,13 +71,13 @@ export function AgentWorkspace({ target, label }: { target: string; label: strin
   return <section className="settings-panel agent-workspace enter" data-workspace="agents">
     <div className="settings-heading">
       <div className="settings-icon amber"><FlaskConical /></div>
-    <div><h2>实验插件 · ZombieBuddy 与 Java Agent</h2><p>{label} · 各版本独立管理，安装后默认停用。</p></div>
+      <div><h2>实验插件 · Java Agent</h2><p>{label} · 各版本独立管理，安装后默认停用。</p></div>
     </div>
     {!available ? <p>请先切换到本库受管的完整或去重冻结版。</p> : <>
       <p className="agent-warning"><ShieldAlert />Java 插件拥有与游戏相同的文件及网络权限。静态检查不能证明插件安全或运行兼容。</p>
-      <p>原生安装仅从当前冻结版的 MOD 缓存读取 ZombieBuddy 2.3.4（工坊 3619862853）。安装不会更改 Steam 选项或订阅。请在 MOD 中心另行核对启用清单。</p>
+      <p>此处保留从当前冻结版的 MOD 缓存安装 ZombieBuddy 的入口。如需自动获取、更新或修复加载器，请打开侧栏的 ZombieBuddy。</p>
       <div className="agent-actions">
-        <button className="secondary-button" data-agent="native" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy-native')}><FolderSearch />安装 ZombieBuddy 原生加载器</button>
+        <button className="secondary-button" data-agent="native" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy-native')}><FolderSearch />从缓存安装 ZombieBuddy</button>
         <button className="secondary-button" data-agent="discover" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy')}>仅导入 JAR（旧方式）</button>
         <button className="secondary-button" data-agent="pick" disabled={!!busy || !entries} onClick={() => void inspect('jar')}><Import />选择本地 JAR</button>
         <button className="secondary-button" data-agent="refresh" disabled={!!busy} onClick={refresh}><RefreshCw />复核</button>

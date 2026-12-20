@@ -1,7 +1,7 @@
 {
   "name": "pz-vault-launcher",
   "productName": "Project Zomboid Vault",
-  "version": "0.13.0-preview.2",
+  "version": "0.14.0-preview.1",
   "description": "A modern desktop launcher for isolated Project Zomboid environments.",
   "main": "./out/main/index.js",
   "private": true,
@@ -30,7 +30,8 @@
     "test:preservation": "tsx --test src/main/save-center.test.ts src/main/incremental-service.test.ts",
     "test:preservation:e2e": "set NODE_OPTIONS=--import tsx&& electron scripts/preservation-fixture-e2e.ts",
     "test:p2": "tsx --test src/main/server-management.test.ts src/main/share-v2-service.test.ts src/main/dedup-service.test.ts",
-    "test:p3": "tsx --test src/main/task-center.test.ts src/main/migration-progress.test.ts src/main/experimental-agents.test.ts src/main/zombiebuddy-native.test.ts src/main/launcher-update.test.ts src/renderer/src/appearance-model.test.ts",
+    "test:zombiebuddy": "tsx --test src/main/zombiebuddy-native.test.ts src/main/zombiebuddy-official.test.ts src/main/zombiebuddy-service.test.ts",
+    "test:p3": "pnpm test:zombiebuddy && tsx --test src/main/task-center.test.ts src/main/migration-progress.test.ts src/main/experimental-agents.test.ts src/main/launcher-update.test.ts src/renderer/src/appearance-model.test.ts",
     "test:p3:e2e": "electron scripts/preservation-packaged-smoke.mjs --library --p3",
     "test:migration:progress": "set NODE_OPTIONS=--import tsx&& electron scripts/migration-progress-fixture-e2e.ts",
     "test:qa": "pnpm test:p3 && pnpm test:p2 && pnpm test:preservation && pnpm test:release && pnpm test:safety && pnpm test:share && pnpm test:launch && pnpm test:downloads && pnpm test:mods && pnpm test:mod-center && pnpm test:profiles && pnpm test:migration && pnpm test:translation && pnpm test:lua && pnpm test:scripts && pnpm test:version-impact && pnpm test:radar && pnpm typecheck",

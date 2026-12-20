@@ -39,6 +39,10 @@ export const checkedDirectory = async (root: string, optional = false): Promise<
 // A staged download may have replaced only part of the catalog if the
 // launcher was killed. Do not launch or start a new MOD transaction over it.
 export async function assertPackagesSettled(root: string) {
+  const zombie = path.join(root, 'reports', 'zombiebuddy')
+  if (await checkedDirectory(zombie, true) && await inspectPath(path.join(zombie, 'pending.json'))) {
+    throw new Error('检测到未完成的 ZombieBuddy 事务，请核对原文件备份与操作记录。' + zombie)
+  }
   const directory = path.join(root, 'reports', 'mod-packages')
   const marker = path.join(directory, 'pending.json')
   if (await checkedDirectory(directory, true) && await inspectPath(marker)) {

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.14.0-preview.1 - 2026-12-20
+
+- Manage ZombieBuddy independently for each full or deduplicated Build 42 installation. Install from the current cache, a local Workshop item, the verified offline library or the author's pinned GitHub files without changing subscriptions.
+- Support 2.3.4 and 2.3.3 on Windows x64, including explicit adoption, update, downgrade, repair and removal. Keep activation opt-in and preserve replaced files on uninstall.
+- Back up files before replacing them and roll back failed installations. Check the managed MOD tree at launch and show verified native files separately in integrity reports.
+
 ## 0.13.0-preview.2 - 2026-12-20
 
 - Install the verified ZombieBuddy 2.3.4 Windows x64 JAR and native loader from a managed MOD cache. Keep activation opt-in and recheck both files at launch.

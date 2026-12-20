@@ -1,5 +1,6 @@
 // Synthetic by default. PZ_AGENT_E2E_NATIVE_LIBS optionally adds the two
-// files from a private QA snapshot. Never launch the game or load a plugin.
+// files from a private 2.3.4 QA snapshot and exercises the standalone page.
+// Never launch the game or load a plugin.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -62,6 +63,112 @@ export async function inertJar(entry = 'fixture.EmptyAgent', extra = '') {
   return buffer(archive.outputStream)
 }
 
+async function exerciseZombieBuddy({ js, click, until, capture, target, list, pair }) {
+  const game = path.join(target, 'game')
+  const baseline = path.join(target, 'manifests', 'mods.sha256.csv')
+  const before = fileHash(baseline)
+  const [jar, dll] = pair
+  const manifest = path.join(target, 'manifests', 'game.sha256.csv')
+  if (!fs.existsSync(manifest)) {
+    const sample = path.join(game, 'fixture')
+    fs.writeFileSync(manifest, '"RelativePath","Length","SHA256"\r\n"fixture","' + fs.statSync(sample).size + '","' + fileHash(sample) + '"\r\n', { flag: 'wx' })
+  }
+  const integrity = async damaged => {
+    const snapshot = await js('window.vault.getSnapshot()')
+    assert.equal(snapshot.activeSource, 'Frozen')
+    assert.equal(snapshot.config.FreezeRoot, target)
+    const { findings } = await js('window.vault.analyzeIntegrity()')
+    const managed = findings.find(f => f.id === 'zombiebuddy-managed')
+    const mismatch = findings.find(f => f.id === 'zombiebuddy-mismatch')
+    assert.equal(!!mismatch, damaged)
+    assert.equal(!!managed, !damaged)
+    if (damaged) assert.equal(mismatch.severity, 'blocker')
+    else {
+      assert.deepEqual(managed.evidence.sort(), ['ZombieBuddy.jar', 'zbNative.dll'])
+      const added = findings.find(f => f.id === 'game-added')
+      assert.ok(added.evidence.some(file => file.endsWith('release')))
+      assert.ok(!added.evidence.some(file => managed.evidence.includes(file)))
+    }
+  }
+  const page = '[data-workspace=zombiebuddy][aria-busy=false]'
+  const ready = selector => until(`!!document.querySelector('${page} ${selector}')`)
+  const shot = async (name, element = 'status') => {
+    if (element === 'status') {
+      await js("document.querySelector('[data-workspace=zombiebuddy]').scrollIntoView({block:'start',behavior:'instant'})")
+    } else await js(`document.querySelector('[data-zb=${element}]').scrollIntoView({block:'center',behavior:'instant'})`)
+    await capture('zombiebuddy-' + name)
+  }
+  const state = async (expected, enabled = false) => {
+    await ready(`[data-zb=status][data-state=${expected}][data-enabled="${enabled}"]`)
+    assert.equal(await js("document.querySelector('[data-zb=status] header code').textContent"), game)
+    assert.equal(fileHash(baseline), before)
+    for (const file of pair) {
+      assert.equal(fileHash(file.source), file.hash)
+      assert.equal(fileHash(file.original), file.hash)
+      if (expected === 'absent') assert.ok(!fs.existsSync(file.installed))
+      else if (expected === 'damaged' && file === dll) assert.notEqual(fileHash(file.installed), file.hash)
+      else assert.equal(fileHash(file.installed), file.hash)
+    }
+    const entries = await list()
+    if (expected === 'absent') return assert.deepEqual(entries, [])
+    assert.equal(entries.length, 1)
+    const [entry] = entries
+    assert.equal(entry.source, 'zombiebuddy-native')
+    assert.equal(entry.sha256, jar.hash)
+    assert.equal(entry.native.sha256, dll.hash)
+    assert.equal(entry.enabled, enabled)
+    assert.equal(!!entry.issue, expected === 'damaged')
+  }
+  const apply = async (action, expected, enabled = false) => {
+    if (action === 'install' || action === 'repair') {
+      // Fail before confirmation if the page would fetch a different source.
+      assert.equal(await js("document.querySelector('[data-zb=source] option:checked').dataset.source"), 'cache')
+    }
+    await click('[data-zb=' + action + ']')
+    await ready(`[data-zb=preview][data-action=${action}] [data-zb=confirm]:enabled`)
+    const preview = await js("document.querySelector('[data-zb=preview]').textContent")
+    assert.ok(preview.includes(game))
+    if (action === 'install' || action === 'repair') {
+      assert.ok(preview.includes(jar.hash) && preview.includes(dll.hash))
+      if (action === 'install') assert.ok(pair.every(file => !fs.existsSync(file.installed)))
+      else assert.notEqual(fileHash(dll.installed), dll.hash)
+      await click('[data-zb=preview] summary')
+      await shot(action + '-preview', 'preview')
+    }
+    await click('[data-zb=confirm]')
+    await ready('[data-zb=result]')
+    await state(expected, enabled)
+    await shot(action)
+  }
+
+  await click('[data-nav=zombiebuddy]')
+  await state('absent')
+  await shot('ready')
+  await apply('install', 'installed')
+  await integrity(false)
+  await apply('enable', 'installed', true)
+  assert.equal(await js("!!document.querySelector('[data-zb=remove],[data-zb=repair]')"), false)
+  await apply('disable', 'installed')
+
+  // Damage only the private, newly installed DLL. Leave the verified cache alone.
+  assert.equal(path.relative(path.join(game, 'zbNative.dll'), fs.realpathSync(dll.installed)), '')
+  const stat = fs.lstatSync(dll.installed)
+  assert.ok(stat.isFile() && stat.nlink === 1)
+  fs.writeFileSync(dll.installed, 'damaged QA copy', { flag: 'r+' })
+  await click('[data-zb=refresh]')
+  await state('damaged')
+  await integrity(true)
+  assert.equal(await js("!!document.querySelector('[data-zb=enable]')"), false)
+  await shot('damaged')
+  await apply('repair', 'installed')
+  await integrity(false)
+  await apply('remove', 'absent')
+  await click('[aria-label=设置]')
+  await until("!!document.querySelector('[data-option=auto-update]')")
+  console.log('PACKAGED_ZOMBIEBUDDY_PASS', JSON.stringify({ source: 'cache', defaultOff: true, enabled: true,
+    disabled: true, damageDetected: true, repaired: true, removed: true, baselineUnchanged: true, managedIntegrity: true, pluginExecuted: false }))
+}
+
 export async function exerciseAgents({ js, click, until, capture, root, target, write }) {
   const { dialog } = await import('electron')
   assert.equal(path.resolve(target), path.join(root, 'frozen', 'home'))
@@ -90,6 +197,7 @@ export async function exerciseAgents({ js, click, until, capture, root, target, 
   assert.deepEqual(await list(), [])
   const picker = dialog.showOpenDialog
   const libs = process.env.PZ_AGENT_E2E_NATIVE_LIBS
+  let nativePair
   try {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [local] })
     const cases = [['pick', 'jar', local], ['discover', 'zombiebuddy', zombie]]
@@ -119,6 +227,9 @@ export async function exerciseAgents({ js, click, until, capture, root, target, 
       assert.equal(installed.issue, null)
       if (pair.length) {
         assert.equal(installed.native.sha256, pair[1].hash)
+        // This smoke uses the latest verified cache so inspection skips Steam discovery.
+        assert.equal(installed.native.version, '2.3.4')
+        nativePair = pair
         for (const file of pair) assert.equal(fileHash(file.installed), file.hash)
       }
       await action('enable')
@@ -145,5 +256,6 @@ export async function exerciseAgents({ js, click, until, capture, root, target, 
       }
     }
   } finally { dialog.showOpenDialog = picker }
+  if (nativePair) await exerciseZombieBuddy({ js, click, until, capture, target, list, pair: nativePair })
   console.log('PACKAGED_AGENTS_PASS', JSON.stringify({ local: true, syntheticZombieBuddy: true, nativePair: !!libs, defaultOff: true, optIn: true, disabled: true, removed: true, pluginExecuted: false }))
 }

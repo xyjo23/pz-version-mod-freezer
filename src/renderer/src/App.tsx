@@ -25,6 +25,7 @@ import {
   Minus,
   PanelRightOpen,
   PackageOpen,
+  Puzzle,
   Play,
   RefreshCw,
   ScrollText,
@@ -42,6 +43,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { LauncherTools, useUpdates } from './LauncherTools'
+import { ZombieBuddyWorkspace } from './ZombieBuddyWorkspace'
 import { TaskCenter, JobMeter, useTaskFeed } from './TaskCenter'
 import { AppearanceSettings, useAppearance } from './Appearance'
 import type { VaultJob } from '../../shared/task-center'
@@ -59,7 +61,7 @@ import { VaultMark } from './VaultMark'
 import { layoutRadarItems } from './radar-layout'
 
 type Notice = { kind: 'success' | 'error'; text: string } | null
-type AppView = 'tasks' | 'downloads' | 'guard' | 'sessions' | 'console' | 'mods' | 'versions' | 'maintenance' | 'help' | 'settings'
+type AppView = 'tasks' | 'downloads' | 'guard' | 'sessions' | 'console' | 'mods' | 'versions' | 'maintenance' | 'help' | 'settings' | 'zombiebuddy'
 type VersionDetailSelection = { kind: 'Steam' } | { kind: 'Frozen'; id: string }
 type HelpTopicId = 'getting-started' | 'console' | 'versions' | 'migration' | 'compatibility' | 'troubleshooting'
 type HelpTutorial = {
@@ -841,7 +843,7 @@ export const App = (): React.JSX.Element => {
   const previewView = previewMode?.get('view')
   const [workshopId, setWorkshopId] = useState<string>()
   const [missingMod, setMissingMod] = useState('')
-  const [activeView, setActiveView] = useState<AppView>(['tasks', 'downloads', 'guard', 'sessions', 'mods', 'versions', 'maintenance', 'help', 'settings'].includes(previewView ?? '') ? previewView as AppView : 'console')
+  const [activeView, setActiveView] = useState<AppView>(['tasks', 'downloads', 'guard', 'sessions', 'mods', 'versions', 'maintenance', 'help', 'settings', 'zombiebuddy'].includes(previewView ?? '') ? previewView as AppView : 'console')
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [commandQuery, setCommandQuery] = useState('')
   const appearance = useAppearance()
@@ -1293,6 +1295,7 @@ export const App = (): React.JSX.Element => {
   const selectedHelpTutorial = helpTutorials.find((topic) => topic.id === activeHelpTopic) ?? null
   const selectedHelpIndex = selectedHelpTutorial ? helpTutorials.findIndex((topic) => topic.id === selectedHelpTutorial.id) : -1
   const viewMeta: Record<AppView, { label: string; context: string }> = {
+    zombiebuddy: { label: 'ZombieBuddy', context: 'NATIVE LOADER' },
     tasks: { label: '任务中心', context: 'BACKGROUND TASKS' },
     downloads: { label: 'MOD 下载', context: 'DOWNLOADS' },
     guard: { label: '启动守卫', context: 'LAUNCH CHECK' },
@@ -1308,6 +1311,7 @@ export const App = (): React.JSX.Element => {
     { view: 'console' as const, label: '控制台', detail: '当前版本、启动与环境状态', icon: LayoutDashboard },
     { view: 'mods' as const, label: 'MOD 中心', detail: '浏览证据、依赖与启用清单', icon: Database },
     { view: 'versions' as const, label: '版本集合', detail: '切换、导入与检查登记版本', icon: Boxes },
+    { view: 'zombiebuddy' as const, label: 'ZombieBuddy', detail: '自动安装、更新、修复与卸载原生加载器', icon: Puzzle },
     { view: 'tasks' as const, label: '任务中心', detail: '后台进度、暂停、恢复与历史记录', icon: ListChecks },
     { view: 'downloads' as const, label: 'MOD 下载', detail: '查找来源、导入 ZIP 和管理安装', icon: Download },
     { view: 'sessions' as const, label: '会话诊断', detail: '启动记录、退出状态和闪退证据', icon: Activity },
@@ -1383,6 +1387,7 @@ export const App = (): React.JSX.Element => {
             <button className={`nav-item ${activeView === 'mods' ? 'active' : ''}`} aria-current={activeView === 'mods' ? 'page' : undefined} onClick={() => navigateTo('mods')}><Database /><span>MOD 中心</span><i /></button>
             <button className={`nav-item ${activeView === 'versions' ? 'active' : ''}`} aria-current={activeView === 'versions' ? 'page' : undefined} onClick={() => navigateTo('versions')}><Boxes /><span>版本管理</span><i /></button>
             <button className={`nav-item ${activeView === 'maintenance' ? 'active' : ''}`} aria-current={activeView === 'maintenance' ? 'page' : undefined} onClick={() => navigateTo('maintenance')}><Wrench /><span>维护工具</span><i /></button>
+            <button data-nav="zombiebuddy" className={'nav-item ' + (activeView === 'zombiebuddy' ? 'active' : '')} aria-current={activeView === 'zombiebuddy' ? 'page' : undefined} onClick={() => navigateTo('zombiebuddy')}><Puzzle /><span>ZombieBuddy</span><i /></button>
           </nav>
           <div className="nav-section-label utility-label">快捷入口</div>
           <nav>
@@ -1426,6 +1431,11 @@ export const App = (): React.JSX.Element => {
             </>
           ) : activeView === 'tasks' ? (
             <TaskCenter {...tasks} retryMigration={retryMigration} downloads={() => navigateTo('downloads')} />
+          ) : activeView === 'zombiebuddy' ? (
+            <ZombieBuddyWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} versions={versions}
+              switching={switchingId !== null} activate={activateVersion} changed={refreshPreservation}
+              prepareVersion={() => { setMaintenanceSection('version-control'); navigateTo('maintenance') }}
+              openVersions={() => navigateTo('versions')} openMods={() => navigateTo('mods')} />
           ) : activeView === 'downloads' ? (
             <DownloadWorkspace missingMod={missingMod} target={workspaceTarget} label={currentDisplayName} versions={versions} changed={refreshPreservation}
               onMods={() => navigateTo('mods')} onIncrement={id => { setMaintenanceSection('increment'); navigateTo('maintenance'); setWorkshopId(id) }} />
@@ -1521,6 +1531,7 @@ export const App = (): React.JSX.Element => {
               <section className="page-heading enter"><div><span className="eyebrow">LAUNCHER PREFERENCES</span><h1>设置</h1><p>调整控制台显示内容和启动器使用偏好。</p></div></section>
               <AppearanceSettings {...appearance} />
               <LauncherTools target={workspaceTarget} label={currentDisplayName} updates={updates} quick={quickStart} overlay={overlay}
+                openZombieBuddy={() => navigateTo('zombiebuddy')}
                 secondary={secondary} toggleSecondary={() => { localStorage.setItem('vault-overlay-secondary', String(!secondary)); setSecondary(!secondary) }}
                 toggleQuick={() => { localStorage.setItem('pz-quick-start', String(!quickStart)); setQuickStart(!quickStart) }}
                 toggleOverlay={() => { localStorage.setItem('vault-game-overlay', String(!overlay)); setOverlay(!overlay) }} />
@@ -1565,6 +1576,12 @@ export const App = (): React.JSX.Element => {
       <div className={`drawer-backdrop ${isDrawerOpen ? 'open' : ''}`} aria-hidden={!isDrawerOpen} inert={!isDrawerOpen} onMouseDown={(event) => { if (event.currentTarget === event.target) { setDrawerOpen(false); setDetailSelection(null) } }}>
         <aside className="environment-drawer" ref={detailDrawerRef} role="dialog" aria-modal="true" aria-label="版本详情" tabIndex={-1}>
           <header className="drawer-header"><div><span className="eyebrow">VERSION DETAILS</span><h2>版本详情</h2></div><button className="icon-button" onClick={() => { setDrawerOpen(false); setDetailSelection(null) }} aria-label="关闭详情"><X /></button></header>
+          {detailIsCurrent && detailHealthy && detailFrozen?.origin === 'Managed' && detailFrozen.storageMode !== 'ThinReference' &&
+            <button className="secondary-button zb-drawer-link" data-zb="open" onClick={() => {
+              setDrawerOpen(false)
+              setDetailSelection(null)
+              navigateTo('zombiebuddy')
+            }}><Puzzle />管理本版 ZombieBuddy</button>}
           <div className="drawer-scroll"><div className={`drawer-health ${detailHealthy ? 'healthy' : 'warning'}`}><ShieldCheck /><div><b>{detailHealthTitle}</b><span>{detailHealthText}</span></div></div><div className="drawer-version"><div className={`drawer-monogram ${detailIsSteam ? 'steam' : ''}`}>{detailIsSteam ? 'ST' : 'PZ'}</div><div><span>{detailBuildKind}</span><h3>{detailName}</h3><small>版本 {detailTechnicalVersion ?? '未知'} · Build {detailBuildId ?? '—'}</small></div></div><section className="drawer-section"><h4>版本摘要</h4><dl><div><dt>有效模组</dt><dd>{detailIsSteam ? '由 Steam 管理' : detailFrozen?.effectiveModCount ?? '—'}</dd></div><div><dt>Workshop 项目</dt><dd>{detailIsSteam ? steam?.workshopProjectCount ?? '—' : detailFrozen?.workshopProjectCount ?? '—'}</dd></div><div><dt>{detailIsSteam ? '清单更新' : '冻结时间'}</dt><dd>{formatDate(detailIsSteam ? steam?.installedAt : detailFrozen?.created)}</dd></div></dl></section><section className="drawer-section"><h4>文件位置</h4>{detailIsSteam ? <><div className="path-item"><span>Steam 游戏</span><code>{compactPath(steam?.gamePath)}</code></div><div className="path-item"><span>Workshop</span><code>{compactPath(steam?.workshopPath)}</code></div><div className="path-item"><span>用户数据</span><code>{compactPath(steam?.cachePath)}</code></div></> : <><div className="path-item"><span>版本目录</span><code>{compactPath(detailFrozen?.freezeRoot)}</code></div><div className="path-item"><span>{detailFrozen?.storageMode === 'ThinReference' ? '引用游戏' : '冻结游戏'}</span><code>{compactPath(detailFrozen?.gamePath)}</code></div><div className="path-item"><span>独立缓存</span><code>{compactPath(detailFrozen?.cachePath)}</code></div><div className="path-item"><span>备份目录</span><code>{compactPath(detailFrozen?.backupPath)}</code></div></>}</section></div>
           <footer className="drawer-footer"><button className="secondary-button" disabled={!detailHealthy} onClick={openCurrentVersionPath}><FolderOpen />打开版本目录</button><button className="launch-button compact" disabled={!detailHealthy || isBusy || switchingId !== null} onClick={() => { if (detailIsCurrent) openGuard(); else if (detailIsSteam) void activateSteam(); else if (detailFrozen) void activateVersion(detailFrozen.id) }}>{detailIsCurrent ? <Play fill="currentColor" /> : <RefreshCw />}{detailIsCurrent ? '启动当前版本' : '切换到此版本'}</button></footer>
         </aside>

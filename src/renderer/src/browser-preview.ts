@@ -60,6 +60,14 @@ export const installBrowserPreviewApi = (): void => {
   }
   const previewOnly = async (): Promise<never> => { throw new Error('界面预览不会写入文件。') }
   const api: VaultApi = {
+    zombieBuddy: {
+      inspect: async () => ({
+        state: 'absent', enabled: false, version: null, game: previewSnapshot.config!.GamePath, cache: previewSnapshot.config!.CachePath,
+        choices: [{ id: 'sample', version: '2.3.4', source: 'cache', label: '当前版本缓存（示例）', jar: 'A'.repeat(64), dll: 'B'.repeat(64) }],
+        recommended: 'sample', supported: ['2.3.4'], notes: ['界面预览仅展示示例数据。']
+      }),
+      preview: previewOnly, apply: previewOnly
+    },
     agents: { list: async () => ({ entries: [] }), preview: previewOnly, install: previewOnly, change: previewOnly },
     overlay: { configure: async () => {}, preview: previewOnly },
     updates: { check: previewOnly, download: previewOnly, install: previewOnly },

@@ -147,9 +147,10 @@ export class SessionLog {
   private line(text: string): void {
     const line = text.slice(0, 8192)
     // 42.21 can reach the menu without logging a MainScreenState transition.
-    // ZombieBuddy 2.3.4 emits this exact Lua message in OnMainMenuEnter.
+    // Both reviewed versions also enter this callback with the loader off.
+    // A notification proves menu arrival only, never successful activation.
     if (/\bSTATE:\s*(?:enter|exit)\s+(?:zombie\.gameStates\.)?MainScreenState\b|\btriggerEvent\s+OnMainMenuEnter\b/i.test(line) ||
-        /^LOG\s*:\s*Lua\s+f:\d+>\s*\[ZombieBuddy\] ZombieBuddy\.getVersion\(\) = 2\.3\.4\s*$/.test(line)) {
+        /^LOG\s*:\s*Lua\s+f:\d+>\s*\[ZombieBuddy\] (?:ZombieBuddy\.getVersion\(\) = 2\.3\.[34]|showing installation notification\.)\s*$/.test(line)) {
       this.session.menuSeen = true
       this.loaded = false
     }
