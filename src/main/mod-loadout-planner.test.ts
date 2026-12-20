@@ -10,6 +10,15 @@ const mod = (modId: string, value: Partial<CompatibilityModRecord> = {}): Compat
   require: [], incompatible: [], loadAfter: [], loadBefore: [], active: false, ...value
 })
 
+test('自由排序保留拖排顺序，并优先遵守依赖与作者先后约束', () => {
+  const mods = [mod('A'), mod('B'), mod('C')]
+  const order = planModLoadout(mods, ['A', 'B', 'C'], ['B', 'C', 'A'])
+  assert.deepEqual(order.orderedModIds, ['B', 'C', 'A'])
+  assert.equal(order.orderChanged, true)
+  const constrained = planModLoadout([mod('A', { require: ['B'] }), mod('B', { loadAfter: ['C'] }), mod('C')], [], ['A', 'B', 'C'])
+  assert.deepEqual(constrained.orderedModIds, ['C', 'B', 'A'])
+})
+
 test('规划器递归补齐依赖并按约束生成稳定顺序', () => {
   const result = planModLoadout([
     mod('Core', { workshopId: '100' }),

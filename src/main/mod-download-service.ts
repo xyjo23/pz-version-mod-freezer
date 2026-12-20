@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { installedWorkshop } from './mod-download-steam'
+import { authorizeNexus, hasNexusApplication, type SocketFactory } from './mod-download-sso'
 import { clearNexusAuthorizations, findNexusDownloads, nexusAccess, openNexusAsset } from './mod-download-nexus'
 import type { DownloadApi, DownloadCommand, DownloadTask, NexusAccess } from '../shared/mod-download'
 import { checkedDirectory, inspectPath, readRegularFile } from './incremental-files'
@@ -15,6 +16,8 @@ type Options = {
   openExternal: (url: string) => Promise<void>
   pickZip: () => Promise<string | null>
   readNxm?: () => string
+  nexusApplication?: string | null
+  socketFor?: SocketFactory
   request?: Request
 }
 type Job = { task: DownloadTask; expected: string | null }
@@ -84,6 +87,7 @@ export function createModDownloads(options: Options) {
   const finished = (job: Job) => path.join(folder(job), 'package.zip')
   const partial = (job: Job) => path.join(folder(job), 'package.part')
   let nexusKey: string | undefined
+  let sso: AbortController | undefined
   let access: NexusAccess = 'unconfigured'
   let initialized: Promise<void> | undefined
   let current: Worker | undefined
@@ -322,22 +326,43 @@ export function createModDownloads(options: Options) {
     clearNexusAuthorizations()
     for (const [id, result] of results) if (result.item.source === 'Nexus') results.delete(id)
   }
+  async function connectAccount(key: string, signal?: AbortSignal) {
+    if (typeof key !== 'string' || !/^[!-~]{12,1024}$/.test(key)) throw new DownloadError('请输入有效的 Nexus API Key。')
+    if (signal?.aborted) throw new DownloadError('本次 Nexus 登录已取消。')
+    if (access !== 'unconfigured') throw new DownloadError('请先断开当前 Nexus 账号。')
+    let verified: NexusAccess
+    try { verified = await nexusAccess(request, key, signal) }
+    catch { throw new DownloadError(signal?.aborted ? '本次 Nexus 登录已取消。' : '无法验证 Nexus 授权。请核对授权、网络和 API 限额。') }
+    if (signal?.aborted) throw new DownloadError('本次 Nexus 登录已取消。')
+    if (verified === 'unconfigured') throw new DownloadError('Nexus 授权无效。')
+    forgetNexus()
+    nexusKey = key
+    access = verified
+    return access
+  }
   const api: DownloadApi = {
-    async workshop() { return remember(await installedWorkshop(options.steam)) },
+    async workshop(includeIncomplete) { return remember(await installedWorkshop(options.steam, includeIncomplete === true)) },
     async nexusStatus() { return access },
-    connectNexus: key => serial(async () => {
-      if (typeof key !== 'string' || !/^[!-~]{12,1024}$/.test(key)) throw new DownloadError('请输入有效的 Nexus API Key。')
-      if (access !== 'unconfigured') throw new DownloadError('请先断开当前 Nexus 账号。')
-      let verified: NexusAccess
-      try { verified = await nexusAccess(request, key) }
-      catch { throw new DownloadError('无法验证 Nexus 授权。请核对密钥、网络和 API 限额。') }
-      if (verified === 'unconfigured') throw new DownloadError('Nexus 授权无效。')
-      forgetNexus()
-      nexusKey = key
-      access = verified
-      return access
+    async nexusSsoStatus() {
+      return !hasNexusApplication(options.nexusApplication) ? 'unavailable' : sso ? 'waiting' : 'ready'
+    },
+    async connectNexusSso() {
+      const slug = options.nexusApplication
+      if (!hasNexusApplication(slug)) throw new DownloadError('此版本未配置 Nexus 官方应用标识。')
+      if (sso || access !== 'unconfigured') throw new DownloadError('已连接 Nexus 或有正在进行的授权。')
+      const controller = sso = new AbortController()
+      try {
+        const key = await authorizeNexus(slug, options.openExternal, controller.signal, options.socketFor)
+        return await serial(() => connectAccount(key, controller.signal))
+      } finally { if (controller === sso) sso = undefined }
+    },
+    async cancelNexusSso() { sso?.abort() },
+    connectNexus: key => serial(() => {
+      if (sso) throw new DownloadError('请先取消正在进行的 Nexus 登录。')
+      return connectAccount(key)
     }),
     disconnectNexus: () => serial(async () => {
+      sso?.abort()
       forgetNexus()
       // Pause waiting tasks first so finishing an abort cannot activate the next one.
       for (const job of jobs.values()) {

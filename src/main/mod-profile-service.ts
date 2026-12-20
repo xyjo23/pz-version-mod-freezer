@@ -113,7 +113,7 @@ export const listModProfiles = async (): Promise<ModProfileListResult> => {
 }
 
 const allContexts = (report: CompatibilityReport): CompatibilityContext[] => {
-  const result = [report.activeContext, ...report.serverContexts].filter((context): context is CompatibilityContext => context !== null)
+  const result = [...(report.saveContexts ?? [report.activeContext]), ...report.serverContexts].filter((context): context is CompatibilityContext => context !== null)
   const seen = new Set<string>()
   return result.filter((context) => {
     const key = normalizeRoot(context.path).toLowerCase()
@@ -155,7 +155,7 @@ const hasVerifiedTarget = ({ identity }: CompatibilityReport): boolean =>
 
 export const createModProfile = async (name: string, contextPath?: string): Promise<ModProfile> => {
   const normalizedName = validateModProfileName(name)
-  const report = await analyzeCompatibility()
+  const report = await analyzeCompatibility(contextPath)
   const context = selectContext(report, contextPath)
   if (!context) throw new Error(contextPath ? '重新分析后没有找到所选存档或服务器配置。' : '没有唯一的存档或服务器上下文，无法建立配置档案。')
   if (!hasVerifiedTarget(report) && context.modIds.length && !hasDeclaredWorkshopItems(context)) {
@@ -247,7 +247,7 @@ const buildComparison = async (profile: ModProfile, report: CompatibilityReport,
 }
 
 export const compareModProfile = async (profileId: string, contextPath?: string): Promise<ModProfileComparison> => (
-  buildComparison(await readProfile(profileId), await analyzeCompatibility(), contextPath)
+  buildComparison(await readProfile(profileId), await analyzeCompatibility(contextPath), contextPath)
 )
 
 const validatePlannerRequest = (value: unknown): string[] => {
@@ -306,7 +306,7 @@ export const buildModLoadoutPreview = async (report: CompatibilityReport, contex
 
 export const previewModLoadout = async (contextPath: string, requestedModIds: string[]): Promise<ModLoadoutPlan> => {
   if (typeof contextPath !== 'string' || !contextPath.trim()) throw new Error('必须选择明确的存档或服务器配置。')
-  return buildModLoadoutPreview(await analyzeCompatibility(), contextPath, requestedModIds)
+  return buildModLoadoutPreview(await analyzeCompatibility(contextPath), contextPath, requestedModIds)
 }
 
 const writeLoadoutChange = async (
@@ -362,7 +362,7 @@ const writeLoadoutChange = async (
 export const applyModProfile = async (profileId: string, previewToken: string, contextPath?: string): Promise<ModProfileMutationResult> => {
   if (!MOD_PROFILE_SHA256.test(previewToken)) throw new Error('预览令牌无效，请重新比较。')
   const profile = await readProfile(profileId)
-  const report = await analyzeCompatibility()
+  const report = await analyzeCompatibility(contextPath)
   const comparison = await buildComparison(profile, report, contextPath)
   if (!comparison.canApply || !comparison.target || !comparison.previewToken) return { ok: false, message: comparison.summary, operationId: null, backupPath: null, comparison }
   if (comparison.previewToken !== previewToken.toUpperCase()) throw new Error('上下文或游戏状态在预览后发生变化，请重新比较。')
@@ -374,7 +374,7 @@ export const applyModProfile = async (profileId: string, previewToken: string, c
 
 export const applyModLoadout = async (contextPath: string, requestedModIds: string[], previewToken: string): Promise<ModLoadoutMutationResult> => {
   if (!MOD_PROFILE_SHA256.test(previewToken)) throw new Error('预览令牌无效，请重新生成安全预览。')
-  const plan = await buildModLoadoutPreview(await analyzeCompatibility(), contextPath, requestedModIds)
+  const plan = await buildModLoadoutPreview(await analyzeCompatibility(contextPath), contextPath, requestedModIds)
   return commitVerifiedModLoadout(plan, previewToken)
 }
 
@@ -406,8 +406,13 @@ const readReceipts = async (): Promise<Array<{ path: string; receipt: ProfileOpe
   return result.sort((left, right) => right.receipt.appliedAt.localeCompare(left.receipt.appliedAt))
 }
 
-export const undoModProfile = async (expectedOperationId?: string, processes?: typeof listProcessIds): Promise<ModProfileMutationResult> => {
-  const latest = (await readReceipts())[0]
+export const undoModProfile = async (expectedOperationId?: string, processes?: typeof listProcessIds, contextPath?: string): Promise<ModProfileMutationResult> => {
+  const receipts = await readReceipts()
+  if (contextPath !== undefined) {
+    if (typeof contextPath !== 'string' || !contextPath) throw new Error('撤销前请明确选择清单。')
+    await assertPathWithin(await currentCacheRoot(), contextPath, '所选清单不在当前版本内，拒绝撤销')
+  }
+  const latest = contextPath === undefined ? receipts[0] : receipts.find(item => item.receipt.targetPath === contextPath)
   if (!latest) return { ok: false, message: '没有可撤销的 MOD 清单操作。', operationId: null, backupPath: null }
   const { receipt } = latest
   if (expectedOperationId !== undefined && receipt.operationId !== expectedOperationId) {

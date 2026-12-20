@@ -7,7 +7,7 @@ export type SaveContext = {
   managed: boolean
 }
 
-export type SaveEntry = { id: string; name: string; mode: string; modifiedAt: string }
+export type SaveEntry = { id: string; contextPath?: string; name: string; mode: string; modifiedAt: string }
 export type SaveBackup = {
   id: string
   kind: 'manual' | 'safety' | 'migration' | 'legacy'

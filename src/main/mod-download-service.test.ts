@@ -307,7 +307,7 @@ test('只允许对应平台页面，工坊交给客户端，未授权 Nexus 只�
   assert.deepEqual(await api.list(), [])
 })
 
-test('工坊多库 ACF、下载中、已安装、更新、损坏和缺失目录的只读判别', async (t) => {
+test('工坊多库 ACF、仅详情、已安装、更新、损坏和缺失目录的只读判别', async (t) => {
   const { tmp } = await fixture(t)
   const steamPath = path.join(tmp, 'mock-client')
   const second = path.join(tmp, 'secondary')
@@ -326,7 +326,7 @@ test('工坊多库 ACF、下载中、已安装、更新、损坏和缺失目录�
   const complete = header + record + ' } "WorkshopItemDetails" { ' + record + ' }}'
   assert.equal(await state(), 'not-found')
   await fs.writeFile(manifest, header + ' } "WorkshopItemDetails" { ' + record + ' }}')
-  assert.equal(await state(), 'downloading')
+  assert.equal(await state(), 'details-only')
   await fs.writeFile(manifest, complete)
   assert.equal(await state(), 'unknown')
   await fs.mkdir(path.join(other, 'content', '108600', '456', 'mods', 'Demo'), { recursive: true })

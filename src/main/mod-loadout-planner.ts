@@ -86,9 +86,9 @@ export const planModLoadout = (
     }
   }
 
-  const currentRank = new Map(currentModIds.map((id, index) => [id, index]))
-  const requestedRank = new Map(requestedModIds.map((id, index) => [id, index]))
-  const rank = (id: string): number => currentRank.get(id) ?? currentModIds.length + (requestedRank.get(id) ?? requestedModIds.length)
+  // Manual order is the tie-breaker among entries whose prerequisites are ready.
+  const requestedRank = new Map(selectedIds.map((id, index) => [id, index]))
+  const rank = (id: string): number => requestedRank.get(id) ?? selectedIds.length
   const compareIds = (left: string, right: string): number => rank(left) - rank(right) || left.localeCompare(right, 'en')
   const adjacency = new Map(selectedIds.map((id) => [id, new Set<string>()]))
   const indegree = new Map(selectedIds.map((id) => [id, 0]))

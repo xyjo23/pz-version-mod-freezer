@@ -44,6 +44,15 @@ const api: VaultApi = {
     apply: (...args) => ipcRenderer.invoke('shareV2:apply', ...args),
     undo: (...args) => ipcRenderer.invoke('shareV2:undo', ...args)
   },
+  thin: {
+    scan: () => ipcRenderer.invoke('thin:scan'),
+    preview: (...args) => ipcRenderer.invoke('thin:preview', ...args),
+    apply: (...args) => ipcRenderer.invoke('thin:apply', ...args)
+  },
+  gameRepair: {
+    preview: (...args) => ipcRenderer.invoke('game-repair:preview', ...args),
+    apply: (...args) => ipcRenderer.invoke('game-repair:apply', ...args)
+  },
   dedup: {
     inspect: (...args) => ipcRenderer.invoke('dedup:inspect', ...args),
     apply: (...args) => ipcRenderer.invoke('dedup:apply', ...args),
@@ -63,8 +72,11 @@ const api: VaultApi = {
   getSnapshot: () => ipcRenderer.invoke('vault:get-snapshot'),
   detectSteam: () => ipcRenderer.invoke('vault:detect-steam'),
   downloads: {
-    workshop: () => ipcRenderer.invoke('downloads:workshop'),
+    workshop: all => ipcRenderer.invoke('downloads:workshop', all),
     nexusStatus: () => ipcRenderer.invoke('downloads:nexusStatus'),
+    nexusSsoStatus: () => ipcRenderer.invoke('downloads:nexusSsoStatus'),
+    connectNexusSso: () => ipcRenderer.invoke('downloads:connectNexusSso'),
+    cancelNexusSso: () => ipcRenderer.invoke('downloads:cancelNexusSso'),
     connectNexus: key => ipcRenderer.invoke('downloads:connectNexus', key),
     disconnectNexus: () => ipcRenderer.invoke('downloads:disconnectNexus'),
     nexusLink: () => ipcRenderer.invoke('downloads:nexusLink'),
@@ -76,6 +88,7 @@ const api: VaultApi = {
     importZip: (...args) => ipcRenderer.invoke('downloads:importZip', ...args)
   },
   packages: {
+    dependencies: (...args) => ipcRenderer.invoke('packages:dependencies', ...args),
     inspect: (...args) => ipcRenderer.invoke('packages:inspect', ...args),
     install: (...args) => ipcRenderer.invoke('packages:install', ...args),
     installed: (...args) => ipcRenderer.invoke('packages:installed', ...args),
@@ -91,15 +104,15 @@ const api: VaultApi = {
   openPath: (targetPath: string) => ipcRenderer.invoke('vault:open-path', targetPath),
   listCurrentMods: () => ipcRenderer.invoke('vault:list-current-mods'),
   analyzeIntegrity: () => ipcRenderer.invoke('vault:analyze-integrity'),
-  analyzeCompatibility: () => ipcRenderer.invoke('vault:analyze-compatibility'),
-  loadModCenter: () => ipcRenderer.invoke('vault:load-mod-center'),
+  analyzeCompatibility: context => ipcRenderer.invoke('vault:analyze-compatibility', context),
+  loadModCenter: context => ipcRenderer.invoke('vault:load-mod-center', context),
   previewModLoadout: (contextPath: string, requestedModIds: string[]) => ipcRenderer.invoke('vault:preview-mod-loadout', contextPath, requestedModIds),
   applyModLoadout: (contextPath: string, requestedModIds: string[], previewToken: string) => ipcRenderer.invoke('vault:apply-mod-loadout', contextPath, requestedModIds, previewToken),
   listModProfiles: () => ipcRenderer.invoke('vault:list-mod-profiles'),
   createModProfile: (name: string, contextPath?: string) => ipcRenderer.invoke('vault:create-mod-profile', name, contextPath),
   compareModProfile: (profileId: string, contextPath?: string) => ipcRenderer.invoke('vault:compare-mod-profile', profileId, contextPath),
   applyModProfile: (profileId: string, previewToken: string, contextPath?: string) => ipcRenderer.invoke('vault:apply-mod-profile', profileId, previewToken, contextPath),
-  undoModProfile: id => ipcRenderer.invoke('vault:undo-mod-profile', id),
+  undoModProfile: (id, context) => ipcRenderer.invoke('vault:undo-mod-profile', id, context),
   exportModProfile: (profileId: string) => ipcRenderer.invoke('vault:export-mod-profile', profileId),
   importModProfile: () => ipcRenderer.invoke('vault:import-mod-profile'),
   listVersions: () => ipcRenderer.invoke('vault:list-versions'),

@@ -150,7 +150,8 @@ export class SessionLog {
     // Both reviewed versions also enter this callback with the loader off.
     // A notification proves menu arrival only, never successful activation.
     if (/\bSTATE:\s*(?:enter|exit)\s+(?:zombie\.gameStates\.)?MainScreenState\b|\btriggerEvent\s+OnMainMenuEnter\b/i.test(line) ||
-        /^LOG\s*:\s*Lua\s+f:\d+>\s*\[ZombieBuddy\] (?:ZombieBuddy\.getVersion\(\) = 2\.3\.[34]|showing installation notification\.)\s*$/.test(line)) {
+        // Some B42 MOD loggers re-emit Lua under General with the MOD tag repeated.
+        /^LOG\s*:\s*(?:Lua\s+f:\d+>|General\s+f:\d+>\s*\[ZombieBuddy\])\s*\[ZombieBuddy\] (?:ZombieBuddy\.getVersion\(\) = 2\.3\.[34]|showing installation notification\.)\s*$/.test(line)) {
       this.session.menuSeen = true
       this.loaded = false
     }

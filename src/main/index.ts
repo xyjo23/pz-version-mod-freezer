@@ -2,16 +2,19 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 
 import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell } from 'electron'
-import { version } from '../../package.json'
+import { nexusApplication, version } from '../../package.json'
 import { createLauncherUpdate } from './launcher-update'
 import { createGameOverlay } from './game-overlay'
 import { createTaskCenter } from './task-center'
 import { createExperimentalAgents } from './experimental-agents'
 import { createZombieBuddy } from './zombiebuddy-service'
 import { resolveWorkshopSource } from './mod-download-workshop'
+import { workshopClient } from './mod-download-steam-client'
 import { stageOfficialZombieBuddy } from './zombiebuddy-official'
 import { createServerManager } from './server-management'
 import { createShareV2 } from './share-v2-service'
+import { createGameRepair } from './game-repair-service'
+import { createThinMaintenance } from './thin-maintenance'
 import { createDedupManager } from './dedup-service'
 import { createModDownloads } from './mod-download-service'
 import { createPackageManager } from './mod-package-service'
@@ -105,14 +108,23 @@ app.whenReady().then(() => {
       return result.filePath
     }
   })
-  const dedup = createDedupManager({
-    managerRoot: async () => {
-      const { managerRoot } = await getSnapshot()
-      if (!managerRoot) throw new Error('请先选择版本管理目录。')
-      return managerRoot
-    },
-    check: checkGameStopped
-  })
+  const managerRoot = async () => {
+    const { managerRoot } = await getSnapshot()
+    if (!managerRoot) throw new Error('请先选择版本管理目录。')
+    return managerRoot
+  }
+  const dedup = createDedupManager({ managerRoot, check: checkGameStopped })
+  const thin = createThinMaintenance({ managerRoot, versions: listVersions, check: checkGameStopped, base })
+  ipcMain.handle('thin:scan', () => exclusiveTask(() => thin.scan()))
+  ipcMain.handle('thin:preview', (_, action, target, replacement) => exclusiveTask(() =>
+    tasks.run('storage', '核对薄版依赖', () => thin.preview(action, target, replacement))))
+  ipcMain.handle('thin:apply', (_, token, confirmed) => exclusiveTask(() =>
+    tasks.run('storage', '维护薄版依赖', () => thin.apply(token, confirmed === true))))
+  const gameRepair = createGameRepair({ snapshot: getSnapshot, versions: listVersions, steam: detectSteamInstallation, check: checkGameStopped })
+  ipcMain.handle('game-repair:preview', (_, target, sourceId) => exclusiveTask(() =>
+    tasks.run('storage', '核对同版游戏文件', () => gameRepair.preview(target, sourceId))))
+  ipcMain.handle('game-repair:apply', (_, target, token, confirmed) => exclusiveTask(() =>
+    tasks.run('storage', '补齐游戏文件', () => gameRepair.apply(target, token, confirmed === true))))
   async function managedRoot(target: string) {
     const registered = (await listVersions()).find(v => v.freezeRoot === target && v.origin === 'Managed')
     if (!registered || registered.storageMode === 'ThinReference') throw new Error('请选择本库的完整或去重冻结版。')
@@ -137,7 +149,9 @@ app.whenReady().then(() => {
   ipcMain.handle('shareV2:apply', (_, target, token, action) => exclusiveTask(() => tasks.run('share', '应用签名共享包', () => shareV2.apply(target, token, action))))
   ipcMain.handle('shareV2:undo', (_, target, id) => exclusiveTask(() => shareV2.undo(target, id)))
   const { api: downloads, packageFor } = createModDownloads({
-    root: base, steam: detectSteamInstallation, readNxm: () => clipboard.readText(), openExternal: url => shell.openExternal(url),
+    nexusApplication,
+    root: base, steam: async () => ({ ...await detectSteamInstallation(), client: await workshopClient() }),
+    readNxm: () => clipboard.readText(), openExternal: url => shell.openExternal(url),
     pickZip: async () => {
       const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'MOD ZIP', extensions: ['zip'] }] })
       return result.canceled ? null : result.filePaths[0] ?? null
@@ -198,10 +212,14 @@ app.whenReady().then(() => {
   ipcMain.handle('agents:install', (_, target, token, trusted) => exclusiveTask(() => agents.install(target, token, trusted === true)))
   ipcMain.handle('agents:change', (_, target, id, action, trusted) => exclusiveTask(() => agents.change(target, id, action, trusted === true)))
   const packages = createPackageManager({
+    steam: detectSteamInstallation, downloads: downloads.list,
     base, packageFor, target: fullTarget, check: checkGameStopped, checkThin: assertNoThinReferences, after: refreshModCount
   })
-  ipcMain.handle('downloads:workshop', () => downloads.workshop())
+  ipcMain.handle('downloads:workshop', (_, all) => downloads.workshop(all === true))
   ipcMain.handle('downloads:nexusStatus', () => downloads.nexusStatus())
+  ipcMain.handle('downloads:nexusSsoStatus', () => downloads.nexusSsoStatus())
+  ipcMain.handle('downloads:connectNexusSso', () => downloads.connectNexusSso())
+  ipcMain.handle('downloads:cancelNexusSso', () => downloads.cancelNexusSso())
   ipcMain.handle('downloads:connectNexus', (_, key) => downloads.connectNexus(key))
   ipcMain.handle('downloads:disconnectNexus', () => downloads.disconnectNexus())
   ipcMain.handle('downloads:nexusLink', () => downloads.nexusLink())
@@ -212,6 +230,7 @@ app.whenReady().then(() => {
   ipcMain.handle('downloads:importZip', () => exclusiveTask(downloads.importZip))
   ipcMain.handle('downloads:control', (_, id, command) => downloads.control(id, command))
   ipcMain.handle('packages:inspect', (_, target, id) => exclusiveTask(() => packages.inspect(target, id)))
+  ipcMain.handle('packages:dependencies', (_, target, token) => exclusiveTask(() => packages.dependencies(target, token)))
   ipcMain.handle('packages:install', (_, target, token, ids, trusted) => exclusiveTask(() => tasks.run('mod', '安装 MOD 包', () => packages.install(target, token, ids, trusted === true))))
   ipcMain.handle('packages:installed', (_, target) => packages.installed(target))
   ipcMain.handle('packages:change', (_, target, id, action) => exclusiveTask(() => tasks.run('mod', '变更已安装 MOD', () => packages.change(target, id, action))))
@@ -241,15 +260,15 @@ app.whenReady().then(() => {
     if ((await getSnapshot()).activeSource === 'Steam') await checkGameStopped()
     return tasks.run('analysis', '完整性校验', () => analyzeIntegrity())
   }))
-  ipcMain.handle('vault:analyze-compatibility', () => tasks.run('analysis', '兼容性分析', () => analyzeCompatibility()))
-  ipcMain.handle('vault:load-mod-center', loadModCenter)
+  ipcMain.handle('vault:analyze-compatibility', (_, context?: string) => tasks.run('analysis', '兼容性分析', () => analyzeCompatibility(context)))
+  ipcMain.handle('vault:load-mod-center', (_, context?: string) => loadModCenter(context))
   ipcMain.handle('vault:preview-mod-loadout', (_event, contextPath: string, requestedModIds: string[]) => previewModLoadout(contextPath, requestedModIds))
   ipcMain.handle('vault:apply-mod-loadout', (_event, contextPath: string, requestedModIds: string[], previewToken: string) => exclusiveTask(() => applyModLoadout(contextPath, requestedModIds, previewToken)))
   ipcMain.handle('vault:list-mod-profiles', listModProfiles)
   ipcMain.handle('vault:create-mod-profile', (_event, name: string, contextPath?: string) => createModProfile(name, contextPath))
   ipcMain.handle('vault:compare-mod-profile', (_event, profileId: string, contextPath?: string) => compareModProfile(profileId, contextPath))
   ipcMain.handle('vault:apply-mod-profile', (_event, profileId: string, previewToken: string, contextPath?: string) => exclusiveTask(() => applyModProfile(profileId, previewToken, contextPath)))
-  ipcMain.handle('vault:undo-mod-profile', (_, id?: string) => exclusiveTask(() => undoModProfile(id)))
+  ipcMain.handle('vault:undo-mod-profile', (_, id?: string, context?: string) => exclusiveTask(() => undoModProfile(id, undefined, context)))
   ipcMain.handle('vault:export-mod-profile', (_event, profileId: string) => exportModProfile(profileId))
   ipcMain.handle('vault:import-mod-profile', importModProfile)
   ipcMain.handle('vault:list-versions', listVersions)

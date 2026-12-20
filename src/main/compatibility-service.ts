@@ -157,13 +157,12 @@ const buildContexts = async (
   cachePath: string,
   installedModIds: Set<string>,
   installedWorkshopIds: Set<string>,
-  includeAllSaves = false
 ): Promise<{ saves: CompatibilityContext[]; servers: CompatibilityContext[] }> => {
   const saveFiles = await findFiles(path.join(cachePath, 'Saves'), 'mods.txt', 4)
   const saveStats = await Promise.all(saveFiles.map(async (filePath) => ({ filePath, stats: await fs.stat(filePath) })))
   saveStats.sort((left, right) => right.stats.mtimeMs - left.stats.mtimeMs || left.filePath.localeCompare(right.filePath))
   const saves: CompatibilityContext[] = []
-  for (const { filePath } of includeAllSaves ? saveStats : saveStats.slice(0, 1)) {
+  for (const { filePath } of saveStats) {
     const modIds = await parseSaveMods(filePath)
     saves.push({
       kind: 'save',
@@ -344,16 +343,16 @@ const analyzeFiles = async (
   }
 }
 
-// Keep the public analysis IPC argument-free. The guard may select only a path
-// returned by discovery for this version, never a caller-supplied file to read.
-export const analyzeCompatibility = (): Promise<CompatibilityReport> => analyzeScope()
+// Only accept a path rediscovered in this version, never read an IPC path directly.
+export const analyzeCompatibility = (contextPath?: string): Promise<CompatibilityReport> => analyzeScope(contextPath)
 
 export const analyzeLaunchCompatibility = async (contextPath?: string): Promise<{ report: CompatibilityReport; contexts: CompatibilityContext[] }> => {
-  const contexts: CompatibilityContext[] = []
-  return { report: await analyzeScope({ contextPath, contexts }), contexts }
+  const report = await analyzeScope(contextPath)
+  return { report, contexts: [...(report.saveContexts ?? []), ...report.serverContexts] }
 }
 
-const analyzeScope = async (guard?: { contextPath?: string; contexts: CompatibilityContext[] }): Promise<CompatibilityReport> => {
+const analyzeScope = async (contextPath?: string): Promise<CompatibilityReport> => {
+  if (contextPath !== undefined && (typeof contextPath !== 'string' || !contextPath.trim())) throw new Error('请选择当前版本中有效的清单。')
   const source = await resolveSource()
   const issues: CompatibilityIssue[] = []
 
@@ -377,14 +376,13 @@ const analyzeScope = async (guard?: { contextPath?: string; contexts: Compatibil
   const byId = groupModCandidates(mods.map((mod) => mod.record))
   const installedIds = new Set(byId.keys())
   const workshopIds = new Set(mods.flatMap(({ record }) => !record.sourceIssue && record.workshopId ? [record.workshopId] : []))
-  const contexts = await buildContexts(source.cachePath, installedIds, workshopIds, !!guard)
-  guard?.contexts.push(...contexts.saves, ...contexts.servers)
-  const selectedContext = guard?.contextPath !== undefined
-    ? guard.contexts.find(item => item.path === guard.contextPath) ?? null
+  const contexts = await buildContexts(source.cachePath, installedIds, workshopIds)
+  const selectedContext = contextPath !== undefined
+    ? [...contexts.saves, ...contexts.servers].find(item => item.path === contextPath) ?? null
     : contexts.saves[0] ?? (contexts.servers.length === 1 ? contexts.servers[0] : null)
-  if (guard?.contextPath !== undefined && !selectedContext) throw new Error('所选存档或服务器配置已变化，请重新检查当前版本。')
+  if (contextPath !== undefined && !selectedContext) throw new Error('所选存档或服务器配置已变化，请重新检查当前版本。')
   const scopeLabel = selectedContext
-    ? guard?.contextPath
+    ? contextPath
       ? `${selectedContext.kind === 'save' ? '选定存档' : '选定服务器配置'}：${selectedContext.name}`
       : `${selectedContext.kind === 'save' ? '最近修改的存档' : '唯一服务器配置'}：${selectedContext.name}`
     : contexts.servers.length > 1
@@ -773,6 +771,7 @@ const analyzeScope = async (guard?: { contextPath?: string; contexts: Compatibil
     },
     analysisContext: selectedContext,
     activeContext: selectedContext?.kind === 'save' ? selectedContext : contexts.saves[0] ?? null,
+    saveContexts: contexts.saves,
     serverContexts: contexts.servers,
     issues,
     overlaps: files.overlaps,

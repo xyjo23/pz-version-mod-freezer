@@ -1,6 +1,8 @@
 export type DownloadSource = 'GitHub' | 'Steam' | 'Nexus'
 export type NexusAccess = 'unconfigured' | 'standard' | 'premium'
-export type WorkshopState = 'not-found' | 'downloading' | 'installed' | 'needs-update' | 'unknown'
+export type NexusSsoStatus = 'unavailable' | 'ready' | 'waiting'
+export type WorkshopState = 'not-found' | 'details-only' | 'installed' | 'needs-update' | 'unknown'
+export type WorkshopClient = 'not-running' | 'unassigned' | 'assigned' | 'unknown'
 export type DownloadEntry = {
   id: string
   source: DownloadSource
@@ -15,10 +17,17 @@ export type DownloadEntry = {
   version?: string
   repositoryId?: string
   assetId?: string
+  /** Public metadata eligibility is distinct from a user's authorization to download. */
+  candidate?: boolean
+  upstreamSha256?: string
   workshopId?: string
   workshopVerified?: boolean
   modIds?: string[]
   workshopState?: WorkshopState
+  workshopClient?: WorkshopClient
+  workshopSubscription?: 'unknown'
+  workshopManifest?: string
+  workshopLatest?: string
 }
 export type DownloadStatus = 'queued' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'failed' | 'cancelled'
 export type DownloadCommand = 'pause' | 'resume' | 'retry' | 'cancel'
@@ -38,8 +47,11 @@ export type DownloadTask = {
   createdAt: string
 }
 export type DownloadApi = {
-  workshop(): Promise<DownloadEntry[]>
+  workshop(includeIncomplete?: boolean): Promise<DownloadEntry[]>
   nexusStatus(): Promise<NexusAccess>
+  nexusSsoStatus(): Promise<NexusSsoStatus>
+  connectNexusSso(): Promise<NexusAccess>
+  cancelNexusSso(): Promise<void>
   connectNexus(key: string): Promise<NexusAccess>
   disconnectNexus(): Promise<void>
   nexusLink(): Promise<DownloadEntry[]>

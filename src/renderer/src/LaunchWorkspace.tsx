@@ -18,9 +18,9 @@ const logLabels: Record<SessionEvidence['kind'], string> = {
 }
 
 type Nav = { back: () => void; sessions: () => void; mods: () => void; analysis: () => void }
-type GuardProps = Nav & { quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void }
+type GuardProps = Nav & { initialPath?: string; select(path?: string): void; quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void }
 
-export function GuardWorkspace({ quick, search, label, back, sessions, mods, analysis, launched, changed }: GuardProps) {
+export function GuardWorkspace({ initialPath, select, quick, search, label, back, sessions, mods, analysis, launched, changed }: GuardProps) {
   const [report, setReport] = useState<LaunchGuardReport>()
   const [busy, setBusy] = useState('正在检查游戏身份、文件和 MOD 清单…')
   const [error, setError] = useState('')
@@ -51,12 +51,13 @@ export function GuardWorkspace({ quick, search, label, back, sessions, mods, ana
       setLevel(severities.find(s => fresh.findings.some(f => f.severity === s)) ?? 'blocker')
       setReport(fresh)
       setScope(fresh.context?.path)
+      select(fresh.context?.path)
     } catch (e) { setError(errorText(e)) }
     finally { setBusy('') }
   }
   useEffect(() => {
     let current = true
-    const pending = window.setTimeout(() => void inspect(undefined, '', () => !!quick && current), 0)
+    const pending = window.setTimeout(() => void inspect(initialPath, '', () => !!quick && current), 0)
     return () => { current = false; window.clearTimeout(pending) }
   }, [])
 
@@ -66,7 +67,7 @@ export function GuardWorkspace({ quick, search, label, back, sessions, mods, ana
     setError('')
     setNote('')
     try {
-      const result = undo ? await window.vault.undoModProfile(repair!.id) : await window.vault.guard.repair(report!.token)
+      const result = undo ? await window.vault.undoModProfile(repair!.id, scope) : await window.vault.guard.repair(report!.token)
       if (!result.ok) throw new Error(result.message)
       setRepair(!undo && result.operationId ? { id: result.operationId, scope } : undefined)
       changed()
@@ -96,7 +97,7 @@ export function GuardWorkspace({ quick, search, label, back, sessions, mods, ana
     {error && <div className="la-message bad" role="alert">{error}</div>}
     {started && <article className="la-card"><h2>{started.ok ? '已完成启动观察' : '启动未完成'}</h2><p>{started.message}</p>
       <div className="la-row"><button className="la-main" onClick={sessions}><Activity />查看会话与诊断</button></div></article>}
-    {!busy && !report && !started?.ok && <div className="la-row"><button className="secondary-button" onClick={() => void inspect()}><RefreshCw />重新检查当前版本</button>
+    {!busy && !report && !started?.ok && <div className="la-row"><button className="secondary-button" onClick={() => { select(undefined); void inspect() }}><RefreshCw />重新发现当前版本的清单</button>
       {fixed && <button className="secondary-button" onClick={() => void fix(true)}><RotateCcw />撤销清单修复</button>}
       <button className="la-link" onClick={sessions}>查看会话记录</button></div>}
     {report && !busy && <>

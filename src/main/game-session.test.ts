@@ -70,6 +70,19 @@ test('older ZombieBuddy and the disabled loader notification establish menu arri
   }
 })
 
+test('42.23 re-tagged menu callback survives a MOD-requested restart without implying world entry', async t => {
+  const { cache, log, options, history } = await fixture(t)
+  for (const [pid, tag, seen] of [[405, 'ZombieBuddy', true], [406, 'Other', false]] as const) {
+    const tracker = new GameSessionTracker(options, await snapshotConsole(cache), pid)
+    await fs.appendFile(log, 'LOG  : General      f:0> [' + tag + ']     [ZombieBuddy] ZombieBuddy.getVersion() = 2.3.4\r\nGameThread exited.\r\n')
+    await tracker.finish('exit', 0)
+    const result = (await history()).find(row => row.pid === pid)!
+    assert.equal(result.menuSeen, seen)
+    assert.equal(result.worldSeen, false)
+    assert.equal(result.status, 'normal')
+  }
+})
+
 test('native process remains observed beyond launch, reports stages, links only known MOD IDs and masks sensitive data', async t => {
   const { cache, directory, log, options, until } = await fixture(t)
   await fs.writeFile(log, 'FATAL: stale crash\nSTATE: exit zombie.gameStates.MainScreenState\n')

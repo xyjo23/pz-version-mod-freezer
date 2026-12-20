@@ -4,6 +4,8 @@ import path from 'node:path'
 
 import { app } from 'electron'
 
+import { analyzeCompatibility, analyzeLaunchCompatibility } from '../src/main/compatibility-service'
+import { loadModCenter } from '../src/main/mod-center-service'
 import { readGameIdentity } from '../src/main/game-identity'
 import { digestModProfile } from '../src/main/mod-profile-format'
 import {
@@ -150,6 +152,41 @@ const main = async (): Promise<void> => {
     assert.match(mismatchPlan.blockers.join(' '), /WorkshopItems.*Profile\.A.*200/)
     assert.equal(await fs.readFile(mismatchPath, 'utf8'), text)
   }
+
+  // An older world with the same visible name must not be resolved by basename or mtime.
+  const older = path.join(cachePath, 'Saves', 'Apocalypse', 'ProfileFixture', 'mods.txt')
+  const historical = saveText(['Profile.Local', 'Profile.A'], '# original order\n')
+  const sandboxBefore = await fs.readFile(savePath, 'utf8')
+  await write(older, historical)
+  await fs.utimes(older, 100, 100)
+  const recent = await analyzeCompatibility()
+  assert.equal(recent.analysisContext?.path, savePath)
+  assert.equal(recent.saveContexts?.length, 2)
+  const scoped = await loadModCenter(older)
+  assert.equal(scoped.analysisContext?.path, older)
+  assert.deepEqual(scoped.mods.filter(row => row.active).map(row => row.modId).sort(), ['Profile.A', 'Profile.Local'])
+  assert.equal((await analyzeLaunchCompatibility(older)).report.analysisContext?.path, older)
+  const archive = await createModProfile('Same name, older save', older)
+  assert.deepEqual(archive.loadout.modIds, ['Profile.Local', 'Profile.A'])
+  assert.equal((await compareModProfile(archive.id, older)).status, 'exact')
+  const moved = ['Profile.A', 'Profile.Local']
+  const sorted = await previewModLoadout(older, moved)
+  assert.equal(sorted.status, 'different')
+  assert.deepEqual(sorted.orderedModIds, moved)
+  await assert.rejects(applyModLoadout(savePath, moved, sorted.previewToken!))
+  assert.ok((await applyModLoadout(older, moved, sorted.previewToken!)).ok)
+  assert.deepEqual((await analyzeCompatibility(older)).analysisContext?.modIds, moved)
+  assert.equal((await undoModProfile(undefined, undefined, savePath)).ok, false)
+  assert.equal((await compareModProfile(archive.id, older)).status, 'different')
+  assert.ok((await undoModProfile(undefined, undefined, older)).ok)
+  assert.equal(await fs.readFile(older, 'utf8'), historical)
+  assert.equal(await fs.readFile(savePath, 'utf8'), sandboxBefore)
+  await fs.rename(older, older + '.parked')
+  await assert.rejects(loadModCenter(older), /已变化/)
+  await assert.rejects(previewModLoadout(older, moved), /已变化/)
+  await assert.rejects(analyzeCompatibility(path.join(testRoot, 'mods.txt')), /已变化/)
+  assert.equal(await fs.readFile(savePath, 'utf8'), sandboxBefore)
+  console.log('WORLD_SELECTION_PASS', JSON.stringify({ sameName: true, scopedUndo: true, staleBlocked: true, order: moved }))
 
   const changedBeforeApply = saveText(['Profile.B'], '# user change before apply\n')
   await write(savePath, changedBeforeApply)

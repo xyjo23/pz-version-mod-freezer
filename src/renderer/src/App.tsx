@@ -53,6 +53,9 @@ import type { ActionResult, AnalysisConfidence, CompatibilityContext, Compatibil
 import { IncrementWorkspace, SaveWorkspace } from './Preservation'
 import { ServerWorkspace } from './ServerWorkspace'
 import { ShareV2Workspace } from './ShareV2Workspace'
+import { GameRepairWorkspace } from './GameRepairWorkspace'
+import { ThinMaintenanceWorkspace } from './ThinMaintenanceWorkspace'
+import { WorldOrder, contextLabel } from './WorldOrder'
 import { DedupWorkspace } from './DedupWorkspace'
 import './library-tools.css'
 import { DownloadWorkspace } from './DownloadWorkspace'
@@ -516,9 +519,9 @@ const IntegrityResults = ({ report }: { report: IntegrityReport }): React.JSX.El
   </section>
 )
 
-const ModProfilesWorkspace = ({ report, onContentChanged }: { report: CompatibilityReport; onContentChanged: () => Promise<void> }): React.JSX.Element => {
+const ModProfilesWorkspace = ({ report, onContentChanged }: { report: CompatibilityReport; onContentChanged: (context?: string) => Promise<void> }): React.JSX.Element => {
   const contexts = useMemo(() => {
-    const candidates = [report.activeContext, ...report.serverContexts].filter((context): context is CompatibilityContext => context !== null)
+    const candidates = [...(report.saveContexts ?? [report.activeContext]), ...report.serverContexts].filter((context): context is CompatibilityContext => context !== null)
     const seen = new Set<string>()
     return candidates.filter((context) => {
       const key = context.path.toLowerCase()
@@ -526,11 +529,11 @@ const ModProfilesWorkspace = ({ report, onContentChanged }: { report: Compatibil
       seen.add(key)
       return true
     })
-  }, [report.activeContext, report.serverContexts])
+  }, [report.activeContext, report.saveContexts, report.serverContexts])
   const [profiles, setProfiles] = useState<ModProfileListResult>({ profiles: [], invalid: [] })
   const [selectedId, setSelectedId] = useState('')
-  const [contextPath, setContextPath] = useState(report.analysisContext?.path ?? contexts[0]?.path ?? '')
-  const [name, setName] = useState(`${report.analysisContext?.name ?? contexts[0]?.name ?? '当前组合'} MOD 配置`)
+  const contextPath = report.analysisContext?.path ?? ''
+  const [name, setName] = useState(`${report.analysisContext?.name ?? '当前组合'} MOD 配置`)
   const [comparison, setComparison] = useState<ModProfileComparison | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
@@ -542,11 +545,6 @@ const ModProfilesWorkspace = ({ report, onContentChanged }: { report: Compatibil
   }, [])
 
   useEffect(() => { void reload().catch((error) => setMessage({ tone: 'error', text: error instanceof Error ? error.message : String(error) })) }, [reload, report.generatedAt])
-  useEffect(() => {
-    if (contexts.some((context) => context.path === contextPath)) return
-    setContextPath(report.analysisContext?.path ?? contexts[0]?.path ?? '')
-  }, [contexts, contextPath, report.analysisContext?.path])
-
   const run = async (key: string, operation: () => Promise<void>): Promise<void> => {
     setBusy(key)
     setMessage(null)
@@ -576,7 +574,7 @@ const ModProfilesWorkspace = ({ report, onContentChanged }: { report: Compatibil
   }) }
 
   const undo = (): void => { void run('undo', async () => {
-    const result = await window.vault.undoModProfile()
+    const result = await window.vault.undoModProfile(undefined, contextPath)
     setMessage({ tone: result.ok ? 'success' : 'error', text: result.message })
     setComparison(null)
     if (result.ok) await onContentChanged()
@@ -597,9 +595,9 @@ const ModProfilesWorkspace = ({ report, onContentChanged }: { report: Compatibil
   }) }
 
   return <section className="mod-profiles-workspace">
-    <div className="mod-profiles-heading"><div><span className="eyebrow">MOD PROFILES · SAFE APPLY</span><h2>MOD 配置档案</h2><p>把明确的游戏身份、存档或服务器上下文、Mod ID 顺序与 Workshop 项目保存为可比较档案。</p></div><div className="profile-toolbar"><button className="secondary-button" disabled={busy !== null} onClick={importProfile}><Archive />导入</button><button className="secondary-button" disabled={busy !== null} onClick={undo}><RefreshCw />撤销上次应用</button></div></div>
+    <div className="mod-profiles-heading"><div><span className="eyebrow">MOD PROFILES · SAFE APPLY</span><h2>MOD 配置档案</h2><p>把明确的游戏身份、存档或服务器上下文、Mod ID 顺序与 Workshop 项目保存为可比较档案。</p></div><div className="profile-toolbar"><button className="secondary-button" disabled={busy !== null} onClick={importProfile}><Archive />导入</button><button className="secondary-button" disabled={busy !== null || !contextPath} onClick={undo}><RefreshCw />撤销上次应用</button></div></div>
     <div className="profile-capture-grid">
-      <label><span>目标上下文</span><select value={contextPath} onChange={(event) => { setContextPath(event.target.value); setComparison(null) }} disabled={!contexts.length || busy !== null}>{contexts.length ? contexts.map((context) => <option value={context.path} key={context.path}>{context.kind === 'save' ? '存档' : '服务器'} · {context.name} · {context.modIds.length} MOD</option>) : <option value="">没有明确上下文</option>}</select></label>
+      <label><span>目标上下文</span><select data-scope="profile" value={contextPath} onChange={(event) => { setComparison(null); void onContentChanged(event.target.value) }} disabled={!contexts.length || busy !== null}>{!contextPath && contexts.length > 0 && <option value="" disabled>请选择目标</option>}{contexts.length ? contexts.map((context) => <option value={context.path} key={context.path}>{contextLabel(context)}</option>) : <option value="">没有明确上下文</option>}</select></label>
       <label><span>新档案名称</span><input value={name} maxLength={80} onChange={(event) => setName(event.target.value)} placeholder="例如：长期生存稳定组合" /></label>
       <button className="tool-action primary" disabled={!contextPath || !name.trim() || busy !== null} onClick={createProfile}>{busy === 'create' ? <LoaderCircle className="spin" /> : <Copy />}{busy === 'create' ? '正在重新分析并捕获' : '捕获当前配置'}</button>
     </div>
@@ -608,7 +606,7 @@ const ModProfilesWorkspace = ({ report, onContentChanged }: { report: Compatibil
     <div className="profile-list">
       {profiles.profiles.length ? profiles.profiles.map((profile) => <article className={`profile-card ${selectedId === profile.id ? 'selected' : ''}`} key={profile.id} onClick={() => { setSelectedId(profile.id); setComparison(null) }}>
         <div className="profile-card-main"><div><b>{profile.name}</b><span>{profile.binding.kind === 'save' ? '存档' : '服务器'} · {profile.binding.name}</span></div><code>{profile.game.version} · Build {profile.game.buildId}</code><small>{profile.loadout.modIds.length} Mod ID · {profile.loadout.workshopIds.length} Workshop · {profile.catalog.completeness === 'complete' ? '完整证据' : '不完整证据'}</small></div>
-        <div className="profile-card-actions"><button className="secondary-button" disabled={busy !== null} onClick={(event) => { event.stopPropagation(); compare(profile.id) }}>{busy === 'compare' && selectedId === profile.id ? <LoaderCircle className="spin" /> : <SlidersHorizontal />}比较</button><button className="icon-button" aria-label={`导出 ${profile.name}`} disabled={busy !== null} onClick={(event) => { event.stopPropagation(); exportProfile(profile.id) }}><Archive /></button></div>
+        <div className="profile-card-actions"><button className="secondary-button" disabled={!contextPath || busy !== null} onClick={(event) => { event.stopPropagation(); compare(profile.id) }}>{busy === 'compare' && selectedId === profile.id ? <LoaderCircle className="spin" /> : <SlidersHorizontal />}比较</button><button className="icon-button" aria-label={`导出 ${profile.name}`} disabled={busy !== null} onClick={(event) => { event.stopPropagation(); exportProfile(profile.id) }}><Archive /></button></div>
       </article>) : <div className="profile-empty"><Database /><b>还没有 MOD 配置档案</b><span>先选择上方存档或服务器，再捕获当前配置。</span></div>}
     </div>
     {comparison && <div className={`profile-comparison ${comparison.status}`}>
@@ -634,7 +632,10 @@ const hasModCenterIssue = (mod: ModCenterEntry): boolean => (
   mod.flags.duplicateModId || mod.flags.unresolved || mod.flags.incompleteEvidence || mod.dependencies.missingRequired.length > 0 || mod.dependencies.activeIncompatible.length > 0
 )
 
-const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () => void }): React.JSX.Element => {
+type WorldView = 'mods' | 'analysis' | 'guard'
+type WorldLinks = { scope?: string; select(path?: string): void; route(view: WorldView, path?: string): void }
+
+const ModCenterWorkspace = ({ scope, select, route }: WorldLinks): React.JSX.Element => {
   const [snapshot, setSnapshot] = useState<ModCenterSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -649,25 +650,29 @@ const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () =
   const [plannerMessage, setPlannerMessage] = useState<{ tone: 'success' | 'error'; text: string } | null>(null)
   const detailRef = useRef<HTMLElement>(null)
 
-  const reload = useCallback(async (): Promise<void> => {
+  const reload = async (contextPath = scope): Promise<void> => {
     setLoading(true)
     setError(null)
     try {
-      const next = await window.vault.loadModCenter()
+      const next = await window.vault.loadModCenter(contextPath || undefined)
       setSnapshot(next)
       setSelectedId((current) => next.mods.some((mod) => mod.catalogId === current) ? current : next.mods[0]?.catalogId ?? '')
-      const nextContexts = [next.activeContext, ...next.serverContexts].filter((context): context is CompatibilityContext => context !== null)
-      setPlannerContextPath((current) => nextContexts.some((context) => context.path === current) ? current : nextContexts[0]?.path ?? '')
+      const chosen = next.analysisContext?.path ?? (next.analysisContext === undefined ? next.activeContext?.path : undefined)
+      setPlannerContextPath(chosen ?? '')
+      select(chosen)
     } catch (caught) {
+      setSnapshot(null)
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
       setLoading(false)
     }
+  }
+  useEffect(() => {
+    const timer = window.setTimeout(() => void reload(), 0)
+    return () => window.clearTimeout(timer)
   }, [])
-
-  useEffect(() => { void reload() }, [reload])
   const plannerContexts = useMemo(() => {
-    const candidates = [snapshot?.activeContext ?? null, ...(snapshot?.serverContexts ?? [])].filter((context): context is CompatibilityContext => context !== null)
+    const candidates = [...(snapshot?.saveContexts ?? [snapshot?.activeContext ?? null]), ...(snapshot?.serverContexts ?? [])].filter((context): context is CompatibilityContext => context !== null)
     const seen = new Set<string>()
     return candidates.filter((context) => {
       const key = context.path.toLowerCase()
@@ -747,7 +752,7 @@ const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () =
     setPlannerMessage(null)
     void window.vault.previewModLoadout(plannerContext.path, plannedModIds).then((next) => {
       setLoadoutPlan(next)
-      setPlannedModIds(next.orderedModIds)
+      if (next.status !== 'blocked') setPlannedModIds(next.orderedModIds)
       setPlannerMessage({ tone: next.status === 'blocked' ? 'error' : 'success', text: next.status === 'blocked' ? `发现 ${next.blockers.length} 个阻断条件。` : next.status === 'exact' ? '目标清单已经与当前配置一致。' : '安全预览已生成，请核对差异后再应用。' })
     }).catch((caught) => setPlannerMessage({ tone: 'error', text: caught instanceof Error ? caught.message : String(caught) })).finally(() => setPlannerBusy(null))
   }
@@ -765,9 +770,10 @@ const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () =
     }).catch((caught) => setPlannerMessage({ tone: 'error', text: caught instanceof Error ? caught.message : String(caught) })).finally(() => setPlannerBusy(null))
   }
   const undoLoadout = (): void => {
+    if (!plannerContext) return
     setPlannerBusy('undo')
     setPlannerMessage(null)
-    void window.vault.undoModProfile().then(async (result) => {
+    void window.vault.undoModProfile(undefined, plannerContext.path).then(async (result) => {
       setPlannerMessage({ tone: result.ok ? 'success' : 'error', text: result.message })
       if (result.ok) {
         setEditingLoadout(false)
@@ -779,10 +785,10 @@ const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () =
 
   if (loading && !snapshot) return <><section className="page-heading enter"><div><span className="eyebrow">MOD CENTER · EVIDENCE DATABASE</span><h1>MOD 中心</h1><p>正在按当前游戏版本重建统一数据库。</p></div></section><div className="mod-center-loading"><LoaderCircle className="spin" /><div><b>正在扫描 B42 版本层与有效文件</b><span>会计算内容摘要、依赖关系与二进制证据；不会执行或修改 MOD。</span></div></div></>
 
-  if (error && !snapshot) return <><section className="page-heading enter"><div><span className="eyebrow">MOD CENTER · EVIDENCE DATABASE</span><h1>MOD 中心</h1><p>统一查看当前版本的 MOD 内容和关系。</p></div></section><div className="mod-center-error"><ShieldAlert /><div><b>无法建立 MOD 中心数据库</b><span>{error}</span></div><button className="secondary-button" onClick={() => void reload()}><RefreshCw />重新扫描</button></div></>
+  if (error && !snapshot) return <><section className="page-heading enter"><div><span className="eyebrow">MOD CENTER · EVIDENCE DATABASE</span><h1>MOD 中心</h1><p>统一查看当前版本的 MOD 内容和关系。</p></div></section><div className="mod-center-error"><ShieldAlert /><div><b>无法建立 MOD 中心数据库</b><span>{error}</span></div><button className="secondary-button" onClick={() => void reload()}><RefreshCw />重新扫描</button>{scope && <button className="secondary-button" onClick={() => { select(undefined); void reload('') }}>重新发现清单</button>}</div></>
 
   return <>
-    <section className="page-heading mod-center-page-heading enter"><div><span className="eyebrow">MOD CENTER · EVIDENCE DATABASE</span><h1>MOD 中心</h1><p>{snapshot?.sourceLabel} · 游戏 {snapshot?.game.version} · Build {snapshot?.game.buildId}</p></div><div className="mod-center-heading-actions"><button className="secondary-button" onClick={onOpenCompatibility}><ShieldCheck />查看兼容性报告</button><button className="secondary-button" disabled={loading || editingLoadout || plannerBusy !== null} onClick={() => void reload()}>{loading ? <LoaderCircle className="spin" /> : <RefreshCw />}{loading ? '正在重建' : '重新建立数据库'}</button></div></section>
+    <section className="page-heading mod-center-page-heading enter"><div><span className="eyebrow">MOD CENTER · EVIDENCE DATABASE</span><h1>MOD 中心</h1><p>{snapshot?.sourceLabel} · 游戏 {snapshot?.game.version} · Build {snapshot?.game.buildId}</p></div><div className="mod-center-heading-actions"><button className="secondary-button" disabled={loading || editingLoadout} onClick={() => route('guard', plannerContext?.path)}>启动检查</button><button className="secondary-button" disabled={loading || editingLoadout} onClick={() => route('analysis', plannerContext?.path)}><ShieldCheck />查看兼容性报告</button><button className="secondary-button" disabled={loading || editingLoadout || plannerBusy !== null} onClick={() => void reload()}>{loading ? <LoaderCircle className="spin" /> : <RefreshCw />}{loading ? '正在重建' : '重新建立数据库'}</button></div></section>
     {snapshot && <>
       <section className="mod-center-summary enter delay-1">
         <button type="button" className={filter === 'all' ? 'selected' : ''} onClick={() => setFilter('all')}><span>已识别</span><b>{snapshot.summary.discoveredMods}</b><small>{snapshot.summary.workshopProjects} 个 Workshop 项目 · 点击查看全部</small></button>
@@ -794,10 +800,16 @@ const ModCenterWorkspace = ({ onOpenCompatibility }: { onOpenCompatibility: () =
       </section>
       <section className={`mod-loadout-bar ${editingLoadout ? 'editing' : ''}`}>
         <div className="mod-loadout-copy"><SlidersHorizontal /><div><b>{editingLoadout ? '正在规划 MOD 启用清单' : '安全启用规划器'}</b><span>{editingLoadout ? '点击列表右侧开关选择目标，生成预览前不会写入文件。' : '只修改所选存档或服务器的启用清单，不删除任何 MOD 文件。'}</span></div></div>
-        <label><span>目标上下文</span><select value={plannerContextPath} disabled={editingLoadout || plannerBusy !== null || !plannerContexts.length} onChange={(event) => { setPlannerContextPath(event.target.value); setLoadoutPlan(null); setPlannerMessage(null) }}>{plannerContexts.length ? plannerContexts.map((context) => <option value={context.path} key={context.path}>{context.kind === 'save' ? '存档' : '服务器'} · {context.name} · {context.modIds.length} MOD</option>) : <option value="">没有明确上下文</option>}</select></label>
-        {editingLoadout ? <div className="mod-loadout-actions"><span><b>{plannedModIds.length}</b> 个目标 Mod ID</span><button className="secondary-button" disabled={plannerBusy !== null} onClick={() => { setPlannedModIds([...(plannerContext?.modIds ?? [])]); setLoadoutPlan(null); setPlannerMessage(null) }}>重置</button><button className="secondary-button" disabled={plannerBusy !== null} onClick={() => { setEditingLoadout(false); setLoadoutPlan(null); setPlannerMessage(null) }}>取消</button><button className="tool-action primary" disabled={!plannerContext || plannerBusy !== null} onClick={previewLoadout}>{plannerBusy === 'preview' ? <LoaderCircle className="spin" /> : <ShieldCheck />}{plannerBusy === 'preview' ? '正在重新分析' : '生成安全预览'}</button></div> : <div className="mod-loadout-actions"><button className="secondary-button" disabled={plannerBusy !== null} onClick={undoLoadout}>{plannerBusy === 'undo' ? <LoaderCircle className="spin" /> : <RefreshCw />}撤销上次清单变更</button><button className="tool-action primary" disabled={!plannerContext || loading} onClick={beginLoadoutEdit}><SlidersHorizontal />编辑启用清单</button></div>}
+        <label><span>目标上下文</span><select data-scope="mods" value={plannerContextPath} disabled={loading || editingLoadout || plannerBusy !== null || !plannerContexts.length} onChange={(event) => {
+          setLoadoutPlan(null); setPlannerMessage(null); setSnapshot(null)
+          select(event.target.value); void reload(event.target.value)
+        }}>{!plannerContextPath && plannerContexts.length > 0 && <option value="" disabled>请选择要分析的清单</option>}{plannerContexts.length ? plannerContexts.map((context) => <option value={context.path} key={context.path}>{contextLabel(context)}</option>) : <option value="">没有明确上下文</option>}</select></label>
+        {editingLoadout ? <div className="mod-loadout-actions"><span><b>{plannedModIds.length}</b> 个目标 Mod ID</span><button className="secondary-button" disabled={plannerBusy !== null} onClick={() => { setPlannedModIds([...(plannerContext?.modIds ?? [])]); setLoadoutPlan(null); setPlannerMessage(null) }}>重置</button><button className="secondary-button" disabled={plannerBusy !== null} onClick={() => { setEditingLoadout(false); setLoadoutPlan(null); setPlannerMessage(null) }}>取消</button><button className="tool-action primary" disabled={!plannerContext || plannerBusy !== null} onClick={previewLoadout}>{plannerBusy === 'preview' ? <LoaderCircle className="spin" /> : <ShieldCheck />}{plannerBusy === 'preview' ? '正在重新分析' : '生成安全预览'}</button></div> : <div className="mod-loadout-actions"><button className="secondary-button" disabled={!plannerContext || loading || plannerBusy !== null} onClick={undoLoadout}>{plannerBusy === 'undo' ? <LoaderCircle className="spin" /> : <RefreshCw />}撤销上次清单变更</button><button className="tool-action primary" disabled={!plannerContext || loading} onClick={beginLoadoutEdit}><SlidersHorizontal />编辑启用清单</button></div>}
       </section>
       {plannerMessage && <div className={`profile-message ${plannerMessage.tone}`}>{plannerMessage.tone === 'success' ? <CheckCircle2 /> : <CircleAlert />}<span>{plannerMessage.text}</span></div>}
+      {editingLoadout && <WorldOrder ids={plannedModIds} busy={plannerBusy !== null} change={ids => {
+        setPlannedModIds(ids); setLoadoutPlan(null); setPlannerMessage(null)
+      }} />}
       {editingLoadout && missingPlannedIds.length > 0 && <div className="mod-loadout-missing"><ShieldAlert /><div><b>当前配置中有 {missingPlannedIds.length} 个未安装 Mod ID</b><span>必须移除或恢复文件后才能应用：{missingPlannedIds.map((id) => <button key={id} onClick={() => { setPlannedModIds((current) => current.filter((entry) => entry !== id)); setLoadoutPlan(null) }}>{id}<X /></button>)}</span></div></div>}
       {loadoutPlan && <section className={`mod-loadout-preview ${loadoutPlan.status}`}>
         <div className="mod-loadout-preview-head"><div><span className="eyebrow">LOADOUT DIFF · VERIFIED PREVIEW</span><h3>{loadoutPlan.status === 'blocked' ? '存在阻断条件' : loadoutPlan.status === 'exact' ? '清单已经一致' : '等待确认应用'}</h3></div><div className="mod-loadout-diff"><span>启用 <b>+{loadoutPlan.addedModIds.length}</b></span><span>停用 <b>-{loadoutPlan.removedModIds.length}</b></span><span>依赖补全 <b>{loadoutPlan.autoAddedDependencies.length}</b></span><span>顺序 <b>{loadoutPlan.orderChanged || loadoutPlan.workshopOrderChanged ? '调整' : '不变'}</b></span></div></div>
@@ -886,7 +898,7 @@ export const App = (): React.JSX.Element => {
   const [showTerminal, setShowTerminal] = useState(() => previewMode?.get('terminal') === 'open' || window.localStorage.getItem('pz-vault-show-terminal') === 'true' || window.localStorage.getItem('pz-vault-show-recent-activity') === 'true')
   const [showVersionRadar, setShowVersionRadar] = useState(() => previewMode?.get('versionView') === 'radar' || window.localStorage.getItem('pz-vault-version-registry-view') === 'radar')
   const [steam, setSteam] = useState<SteamInstallation | null>(null)
-  const [maintenanceSection, setMaintenanceSection] = useState<'version-control' | 'integrity' | 'share' | 'saves' | 'increment' | 'servers' | 'shareV2' | 'dedup'>('version-control')
+  const [maintenanceSection, setMaintenanceSection] = useState<'version-control' | 'integrity' | 'share' | 'saves' | 'increment' | 'servers' | 'shareV2' | 'dedup' | 'thin' | 'repair'>('version-control')
   const [shareSource, setShareSource] = useState<{ target: string; server?: string }>()
   const [migrationMode, setMigrationMode] = useState<MigrationMode>('SafeCopy')
   const [migrationSourceType, setMigrationSourceType] = useState<MigrationSourceType>('Steam')
@@ -1164,19 +1176,24 @@ export const App = (): React.JSX.Element => {
     setActiveView('guard')
   }
 
-  const runCompatibilityAnalysis = async (): Promise<void> => {
+  const [chosenWorld, setChosenWorld] = useState<{ target: string; path: string }>()
+  const analysisSerial = useRef(0)
+  const runCompatibilityAnalysis = async (path = worldPath): Promise<void> => {
+    const serial = ++analysisSerial.current
     setAnalysisMode('compatibility')
     setCompatibilityLoading(true)
     setCompatibilityReport(null)
     try {
-      const report = await window.vault.analyzeCompatibility()
+      const report = await window.vault.analyzeCompatibility(path || undefined)
+      if (serial !== analysisSerial.current) return
+      selectWorld(report.analysisContext?.path)
       setCompatibilityReport(report)
       setNotice({ kind: report.verdict === 'blocker' ? 'error' : 'success', text: report.verdict === 'blocker' ? `兼容性分析完成：发现 ${report.summary.blockers} 个阻断项` : '兼容性分析完成' })
       await refresh()
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : '兼容性分析失败。' })
     } finally {
-      setCompatibilityLoading(false)
+      if (serial === analysisSerial.current) setCompatibilityLoading(false)
     }
   }
 
@@ -1253,6 +1270,28 @@ export const App = (): React.JSX.Element => {
     setActiveView('maintenance')
   }
   const workspaceTarget = isSteamCurrent ? 'Steam' : snapshot?.config?.FreezeRoot ?? ''
+  const worldPath = chosenWorld?.target === workspaceTarget ? chosenWorld.path : undefined
+  const selectWorld = (path?: string) => {
+    if (worldPath !== path) setCompatibilityReport(null)
+    setChosenWorld(path ? { target: workspaceTarget, path } : undefined)
+  }
+  const routeWorld = (view: WorldView, path?: string) => {
+    selectWorld(path)
+    if (view === 'analysis') {
+      setMaintenanceSection('integrity')
+      navigateTo('maintenance')
+      void runCompatibilityAnalysis(path ?? '')
+    } else {
+      requestQuick(false)
+      navigateTo(view)
+    }
+  }
+  useEffect(() => {
+    analysisSerial.current++
+    setCompatibilityLoading(false)
+    setCompatibilityReport(null)
+    setChosenWorld(current => current?.target === workspaceTarget ? current : undefined)
+  }, [workspaceTarget])
   const refreshPreservation = async () => {
     setIntegrityReport(null)
     setCompatibilityReport(null)
@@ -1384,9 +1423,9 @@ export const App = (): React.JSX.Element => {
           <div className="nav-section-label">工作区</div>
           <nav>
             <button className={`nav-item ${activeView === 'console' ? 'active' : ''}`} aria-current={activeView === 'console' ? 'page' : undefined} onClick={() => navigateTo('console')}><LayoutDashboard /><span>控制台</span><i /></button>
-            <button className={`nav-item ${activeView === 'mods' ? 'active' : ''}`} aria-current={activeView === 'mods' ? 'page' : undefined} onClick={() => navigateTo('mods')}><Database /><span>MOD 中心</span><i /></button>
+            <button data-nav="mods" className={`nav-item ${activeView === 'mods' ? 'active' : ''}`} aria-current={activeView === 'mods' ? 'page' : undefined} onClick={() => navigateTo('mods')}><Database /><span>MOD 中心</span><i /></button>
             <button className={`nav-item ${activeView === 'versions' ? 'active' : ''}`} aria-current={activeView === 'versions' ? 'page' : undefined} onClick={() => navigateTo('versions')}><Boxes /><span>版本管理</span><i /></button>
-            <button className={`nav-item ${activeView === 'maintenance' ? 'active' : ''}`} aria-current={activeView === 'maintenance' ? 'page' : undefined} onClick={() => navigateTo('maintenance')}><Wrench /><span>维护工具</span><i /></button>
+            <button data-nav="maintenance" className={`nav-item ${activeView === 'maintenance' ? 'active' : ''}`} aria-current={activeView === 'maintenance' ? 'page' : undefined} onClick={() => navigateTo('maintenance')}><Wrench /><span>维护工具</span><i /></button>
             <button data-nav="zombiebuddy" className={'nav-item ' + (activeView === 'zombiebuddy' ? 'active' : '')} aria-current={activeView === 'zombiebuddy' ? 'page' : undefined} onClick={() => navigateTo('zombiebuddy')}><Puzzle /><span>ZombieBuddy</span><i /></button>
           </nav>
           <div className="nav-section-label utility-label">快捷入口</div>
@@ -1440,14 +1479,14 @@ export const App = (): React.JSX.Element => {
             <DownloadWorkspace missingMod={missingMod} target={workspaceTarget} label={currentDisplayName} versions={versions} changed={refreshPreservation}
               onMods={() => navigateTo('mods')} onIncrement={id => { setMaintenanceSection('increment'); navigateTo('maintenance'); setWorkshopId(id) }} />
           ) : activeView === 'guard' ? (
-            <GuardWorkspace quick={quickRequested} search={id => navigateTo('downloads', id)} label={currentDisplayName} back={() => navigateTo('console')} sessions={() => navigateTo('sessions')}
-              mods={() => navigateTo('mods')} analysis={() => { setMaintenanceSection('integrity'); navigateTo('maintenance') }}
+            <GuardWorkspace key={workspaceTarget} initialPath={worldPath} select={selectWorld} quick={quickRequested} search={id => navigateTo('downloads', id)} label={currentDisplayName} back={() => navigateTo('console')} sessions={() => navigateTo('sessions')}
+              mods={() => navigateTo('mods')} analysis={() => routeWorld('analysis', worldPath)}
               changed={() => { void refreshPreservation() }}
               launched={result => { setLastResult(result); void refresh() }} />
           ) : activeView === 'sessions' ? (
             <SessionWorkspace back={() => navigateTo('console')} />
           ) : activeView === 'mods' ? (
-            <ModCenterWorkspace onOpenCompatibility={() => { setMaintenanceSection('integrity'); setAnalysisMode('compatibility'); setActiveView('maintenance') }} />
+            <ModCenterWorkspace key={workspaceTarget} scope={worldPath} select={selectWorld} route={routeWorld} />
           ) : activeView === 'versions' ? (
             <>
               <section className="page-heading enter"><div><span className="eyebrow">GLOBAL VERSION REGISTRY</span><h1>版本集合</h1><p>集中登记 Steam 原版、所有管理器制作版本和外部导入版本；迁移目标目录不再限制这里的可见范围。</p></div><div className="page-heading-actions"><button className="secondary-button" disabled={versionImportBusy} onClick={() => void importExternalVersion()}>{versionImportBusy ? <LoaderCircle className="spin" /> : <PackageOpen />}导入外部版本</button><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />设置迁移目标目录</button></div></section>
@@ -1460,21 +1499,28 @@ export const App = (): React.JSX.Element => {
           ) : activeView === 'maintenance' ? (
             <>
               <section className="page-heading enter"><div><span className="eyebrow">VAULT OPERATIONS</span><h1>维护工具</h1><p>管理版本、保护存档、检查 MOD 组合与共享清单。</p></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />{snapshot?.managerRoot ? '更换管理目录' : '选择管理目录'}</button></section>
-              <div className="maintenance-mode-tabs enter delay-1"><button className={maintenanceSection === 'version-control' ? 'active' : ''} onClick={() => setMaintenanceSection('version-control')}><Boxes />版本控制</button><button className={maintenanceSection === 'integrity' ? 'active' : ''} onClick={() => setMaintenanceSection('integrity')}><ClipboardCheck />完整性与兼容性</button><button className={maintenanceSection === 'share' ? 'active' : ''} onClick={() => setMaintenanceSection('share')}><PackageOpen />共享包 v1</button>
+              <div className="maintenance-mode-tabs p1-tabs enter delay-1"><button className={maintenanceSection === 'version-control' ? 'active' : ''} onClick={() => setMaintenanceSection('version-control')}><Boxes />版本控制</button><button className={maintenanceSection === 'integrity' ? 'active' : ''} onClick={() => setMaintenanceSection('integrity')}><ClipboardCheck />完整性与兼容性</button><button className={maintenanceSection === 'share' ? 'active' : ''} onClick={() => setMaintenanceSection('share')}><PackageOpen />共享包 v1</button>
                 <button data-utility="saves" className={maintenanceSection === 'saves' ? 'active' : ''} onClick={() => setMaintenanceSection('saves')}><Archive />存档中心</button>
                 <button data-utility="increment" className={maintenanceSection === 'increment' ? 'active' : ''} onClick={() => setMaintenanceSection('increment')}><GitBranch />增量迁移</button>
                 <button data-utility="servers" className={maintenanceSection === 'servers' ? 'active' : ''} onClick={() => setMaintenanceSection('servers')}><Server />服务器管理</button>
                 <button data-utility="shareV2" className={maintenanceSection === 'shareV2' ? 'active' : ''} onClick={() => { setShareSource(undefined); setMaintenanceSection('shareV2') }}><ShieldCheck />配置共享 v2</button>
                 <button data-utility="dedup" className={maintenanceSection === 'dedup' ? 'active' : ''} onClick={() => setMaintenanceSection('dedup')}><Database />去重仓库</button>
+                <button data-utility="thin" className={maintenanceSection === 'thin' ? 'active' : ''} onClick={() => setMaintenanceSection('thin')}><Boxes />薄版维护</button>
+                <button data-utility="repair" className={maintenanceSection === 'repair' ? 'active' : ''} onClick={() => setMaintenanceSection('repair')}><Wrench />游戏补缺</button>
               </div>
-              {maintenanceSection === 'servers' ? (
+              {maintenanceSection === 'thin' ? (
+                <ThinMaintenanceWorkspace key={snapshot?.managerRoot} changed={refreshPreservation} />
+              ) : maintenanceSection === 'repair' ? (
+                <GameRepairWorkspace key={workspaceTarget} target={workspaceTarget} versions={versions} changed={refreshPreservation}
+                  openMigration={() => { setMigrationMode('SafeCopy'); setMigrationPreview(null); setMaintenanceSection('version-control') }} />
+              ) : maintenanceSection === 'servers' ? (
                 <ServerWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} onShare={(server?: string) => { setShareSource({ target: workspaceTarget, server }); setMaintenanceSection('shareV2') }} />
               ) : maintenanceSection === 'shareV2' ? (
                 <ShareV2Workspace key={workspaceTarget} initialServer={shareSource?.target === workspaceTarget ? shareSource.server : undefined} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} onServer={() => setMaintenanceSection('servers')} />
               ) : maintenanceSection === 'dedup' ? (
                 <DedupWorkspace key={snapshot?.managerRoot} managerRoot={snapshot?.managerRoot ?? ''} versions={versions} changed={refreshPreservation} />
               ) : maintenanceSection === 'saves' ? (
-                <SaveWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} cache={isSteamCurrent ? steam?.cachePath ?? undefined : snapshot?.config?.CachePath} legacy={snapshot?.config?.BackupPath} />
+                <SaveWorkspace scope={worldPath} select={selectWorld} route={routeWorld} key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} cache={isSteamCurrent ? steam?.cachePath ?? undefined : snapshot?.config?.CachePath} legacy={snapshot?.config?.BackupPath} />
               ) : maintenanceSection === 'increment' ? (
                 <IncrementWorkspace workshopId={workshopId} key={workspaceTarget + (workshopId ?? '')} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} versions={versions} workshop={!!steam?.workshopPath} />
               ) : maintenanceSection === 'version-control' ? <section className="migration-workflow enter delay-2">
@@ -1499,6 +1545,18 @@ export const App = (): React.JSX.Element => {
                 </section>
                 <section className={`analysis-result-workspace ${analysisMode}`} role="tabpanel">
                   <div className="analysis-result-heading"><div className={`tool-icon ${analysisMode === 'compatibility' ? 'blue' : ''}`}>{analysisMode === 'integrity' ? <ClipboardCheck /> : <ShieldCheck />}</div><div><span>{analysisMode === 'integrity' ? 'INTEGRITY WORKSPACE' : 'COMPATIBILITY WORKSPACE'}</span><h3>{analysisMode === 'integrity' ? '完整性分析结果' : '兼容性分析结果'}</h3></div></div>
+                  {analysisMode === 'compatibility' && !compatibilityLoading && (compatibilityReport || worldPath) && <section className="world-route">
+                    <label htmlFor="world-review">分析和配置档案</label>
+                    {compatibilityReport ? <select data-scope="analysis" id="world-review" value={compatibilityReport.analysisContext?.path ?? ''}
+                      onChange={e => { selectWorld(e.target.value); void runCompatibilityAnalysis(e.target.value) }}>
+                      {!compatibilityReport.analysisContext && <option disabled value="">选择清单</option>}
+                      {[...(compatibilityReport.saveContexts ?? (compatibilityReport.activeContext ? [compatibilityReport.activeContext] : [])), ...compatibilityReport.serverContexts]
+                        .map(item => <option value={item.path} key={item.path}>{contextLabel(item)}</option>)}
+                    </select> : <code>{worldPath?.split(/[\\/]/).slice(-3).join(' / ')}</code>}
+                    <button className="secondary-button" onClick={() => routeWorld('mods', worldPath)}>MOD 排序</button>
+                    <button className="secondary-button" onClick={() => routeWorld('guard', worldPath)}>启动检查</button>
+                    {!compatibilityReport && <button className="secondary-button" onClick={() => { selectWorld(undefined); void runCompatibilityAnalysis('') }}>重新发现清单</button>}
+                  </section>}
                   {analysisMode === 'integrity' ? <>{integrityLoading ? <div className="compatibility-loading"><LoaderCircle className="spin" /><div><b>正在核对版本实体</b><span>读取基线清单、计算 SHA-256 并验证快速版引用</span></div></div> : integrityReport ? <IntegrityResults report={integrityReport} /> : <div className="analysis-empty"><ClipboardCheck /><b>尚未分析当前版本的完整性</b><span>运行后，这里只显示文件、基线、目录和引用关系的证据。</span><button className="secondary-button" disabled={snapshot?.activeSource === 'Steam' ? !steam?.detected : !snapshot?.isHealthy} onClick={() => void runIntegrityAnalysis()}><RefreshCw />开始完整性分析</button></div>}</> : <>{compatibilityLoading ? <div className="compatibility-loading"><LoaderCircle className="spin" /><div><b>正在建立 MOD 关系数据库</b><span>扫描版本变体、依赖、存档、服务器和有效文件层</span></div></div> : compatibilityReport ? <><CompatibilityResults report={compatibilityReport} /><ModProfilesWorkspace report={compatibilityReport} onContentChanged={runCompatibilityAnalysis} /></> : <div className="analysis-empty"><ShieldCheck /><b>尚未分析当前 MOD 组合</b><span>运行后，这里只显示版本规则、依赖、顺序、配置和文件覆盖结论。</span><button className="secondary-button" disabled={snapshot?.activeSource === 'Steam' ? !steam?.detected : !snapshot?.isHealthy} onClick={() => void runCompatibilityAnalysis()}><Wrench />开始兼容性分析</button></div>}</>}
                 </section>
               </div> : <section className="share-import-panel enter delay-2">

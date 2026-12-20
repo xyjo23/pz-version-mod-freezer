@@ -592,6 +592,8 @@ export type ModCenterSnapshot = {
   methodology: string[]
   limitations: string[]
   activeContext: CompatibilityContext | null
+  analysisContext?: CompatibilityContext | null
+  saveContexts?: CompatibilityContext[]
   serverContexts: CompatibilityContext[]
   mods: ModCenterEntry[]
 }
@@ -789,6 +791,7 @@ export type CompatibilityReport = {
   }
   analysisContext: CompatibilityContext | null
   activeContext: CompatibilityContext | null
+  saveContexts?: CompatibilityContext[]
   serverContexts: CompatibilityContext[]
   issues: CompatibilityIssue[]
   overlaps: FileOverlap[]
@@ -806,6 +809,8 @@ export type VaultApi = {
   detectSteam: () => Promise<SteamInstallation>
   servers: import('./server-management').ServerApi
   shareV2: import('./share-v2').ShareV2Api
+  thin: import('./thin-maintenance').ThinMaintenanceApi
+  gameRepair: import('./game-repair').GameRepairApi
   dedup: import('./dedup').DedupApi
   downloads: import('./mod-download').DownloadApi
   packages: import('./mod-package').PackageApi
@@ -815,15 +820,15 @@ export type VaultApi = {
   openPath: (targetPath: string) => Promise<boolean>
   listCurrentMods: () => Promise<ModSummary[]>
   analyzeIntegrity: () => Promise<IntegrityReport>
-  analyzeCompatibility: () => Promise<CompatibilityReport>
-  loadModCenter: () => Promise<ModCenterSnapshot>
+  analyzeCompatibility: (contextPath?: string) => Promise<CompatibilityReport>
+  loadModCenter: (contextPath?: string) => Promise<ModCenterSnapshot>
   previewModLoadout: (contextPath: string, requestedModIds: string[]) => Promise<ModLoadoutPlan>
   applyModLoadout: (contextPath: string, requestedModIds: string[], previewToken: string) => Promise<ModLoadoutMutationResult>
   listModProfiles: () => Promise<ModProfileListResult>
   createModProfile: (name: string, contextPath?: string) => Promise<ModProfile>
   compareModProfile: (profileId: string, contextPath?: string) => Promise<ModProfileComparison>
   applyModProfile: (profileId: string, previewToken: string, contextPath?: string) => Promise<ModProfileMutationResult>
-  undoModProfile: (expectedOperationId?: string) => Promise<ModProfileMutationResult>
+  undoModProfile: (expectedOperationId?: string, contextPath?: string) => Promise<ModProfileMutationResult>
   exportModProfile: (profileId: string) => Promise<ModProfileTransferResult>
   importModProfile: () => Promise<ModProfileTransferResult>
   listVersions: () => Promise<FreezeVersionSummary[]>

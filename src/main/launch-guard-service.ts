@@ -106,7 +106,10 @@ const inspect = async (runtime: Runtime, contextPath?: string) => {
     } catch (error) { return block('去重状态无法确认', String(error), '请在维护工具的去重仓库检查并恢复对应版本。') }
     try { await assertServerSettled(config) }
     catch (error) { return block('服务器配置状态无法确认', String(error), '请在服务器管理中核对并恢复上次变更。') }
-    try { await assertPackagesSettled(config.FreezeRoot) }
+    try {
+      await assertPackagesSettled(config.FreezeRoot)
+      if (config.StorageMode === 'ThinReference' && config.BaseFreezeRoot) await assertPackagesSettled(config.BaseFreezeRoot)
+    }
     catch (error) { return block('MOD 安装状态无法确认', String(error), '先核对上次安装的文件和基线，再重新检查。') }
   }
   const steam = await runtime.steam()
@@ -191,6 +194,7 @@ const verifyReady = async (runtime: Runtime, target: Target, context: Compatibil
     if (StorageMode === 'ThinReference' && BaseFreezeRoot) await assertDedupSettled(BaseFreezeRoot)
     await assertServerSettled(snapshot.config)
     await assertPackagesSettled(FreezeRoot)
+    if (StorageMode === 'ThinReference' && BaseFreezeRoot) await assertPackagesSettled(BaseFreezeRoot)
     const agents = await agentLaunch(app.getPath('userData'), snapshot.config)
     if (agents?.digest !== target.launch.agents?.digest) throw new Error('Java Agent 已变化，请重新检查。')
   }

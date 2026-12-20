@@ -13,8 +13,12 @@ import { withPackage } from './mod-package-archive'
 import { commitPackages, directoryFor, readStore, summary, verifyRevision, type Destination, type Incoming, type Ownership } from './mod-package-store'
 import { discoverLocalMods } from './mod-resolver'
 import { groupModCandidates } from './mod-sources'
+import { findDependencies } from './mod-download-dependencies'
+import type { SteamLocations } from './mod-download-workshop'
 
 type Options = {
+  steam?: () => Promise<SteamLocations>
+  downloads?: () => Promise<DownloadTask[]>
   base: string
   packageFor: (id: string) => Promise<{ path: string; task: DownloadTask }>
   target: (expected: string) => Promise<IncrementalTarget>
@@ -54,7 +58,7 @@ function checkSelection(current: CompatibilityModRecord[], removed: Ownership[],
 export function createPackageManager(options: Options): PackageApi {
   // The renderer receives only a nonce. Neither install roots nor archive paths
   // can be supplied by the renderer, a ZIP entry or a downloaded release.
-  let preview: { token: string; taskId: string; fingerprint: string; created: number } | undefined
+  let preview: { token: string; taskId: string; fingerprint: string; created: number; target: string } | undefined
 
   async function prepare(active: IncrementalTarget, task: DownloadTask, source: string, luaFiles: number) {
     const target = await resolveTarget(active)
@@ -68,12 +72,19 @@ export function createPackageManager(options: Options): PackageApi {
       const tree = await fingerprintTree(record.rootPath, true)
       const prior = state.store.rows.find(row => row.current.modId === modId)
       const sameId = modId ? existing.get(modId) ?? [] : []
-      const missing = requires.find(id => !existing.has(id) && !available.get(id)?.some(mod => !mod.sourceUncertainty))
+      const external = requires.filter(id => !existing.has(id))
+      const missing = external.filter(id => !available.has(id))
+      const bundled = external.filter(id => available.has(id))
+      const conflict = requires.find(id => {
+        const found = existing.get(id) ?? available.get(id)
+        return found && (found.length !== 1 || found[0].sourceUncertainty)
+      })
       let blocker = record.sourceIssue || record.sourceUncertainty || null
       if (!blocker) {
         if (!modId || /[;,\r\n\u0000-\u001f]/.test(modId) || record.workshopId) blocker = '无法确认独立的本地 MOD 身份。'
         else if (available.get(modId)?.length !== 1) blocker = '包中有重复的 Mod ID。'
-        else if (missing) blocker = '未找到必需依赖。' + missing
+        else if (conflict) blocker = '依赖来源存在冲突或不适用。' + conflict
+        else if (missing.length) blocker = '未找到必需依赖。' + missing.join('、')
         else if (prior) {
           if (sameId.length !== 1 || sameId[0].rootPath !== path.join(target.mods, prior.current.directory)) blocker = '受管目录缺失或 Mod ID 有冲突。'
           else if (!sameOrigin(prior.current.task, task)) blocker = '来源与原安装不同，拒绝替换。'
@@ -86,11 +97,25 @@ export function createPackageManager(options: Options): PackageApi {
       }
       const id = sha(JSON.stringify([path.basename(record.rootPath), modId, tree.digest]))
       const item: PackageItem = {
-        id, name, modId, files: tree.entries.length, bytes: tree.bytes, requires, blocker, update: prior ? summary(prior) : null
+        id, name, modId, files: tree.entries.length, bytes: tree.bytes, requires, bundled, missing, blocker, update: prior ? summary(prior) : null
       }
       candidates.push({ item, prior, record, tree })
     }
     const items = candidates.map(c => c.item)
+    // Propagate blockers through the packaged dependency graph. Never allow
+    // an otherwise valid add-on to bypass a blocked library in the same ZIP.
+    const blocked = new Set(items.filter(item => item.blocker).map(item => item.modId))
+    for (let i = 0; i < items.length; i++) {
+      const prior = blocked.size
+      for (const item of items) {
+        if (item.blocker) continue
+        const dependency = item.bundled.find(id => blocked.has(id))
+        if (!dependency) continue
+        item.blocker = '包内依赖不可安装。' + dependency
+        blocked.add(item.modId)
+      }
+      if (prior === blocked.size) break
+    }
     const fingerprint = sha(JSON.stringify([state.fingerprint, task, items, luaFiles]))
     return { state, target, items, candidates, fingerprint }
   }
@@ -124,11 +149,23 @@ export function createPackageManager(options: Options): PackageApi {
       return withPackage(options.base, archive, task.sha256!, async (dir, luaFiles): Promise<PackagePlan> => {
         const { items, fingerprint, target } = await prepare(active, task, dir, luaFiles)
         const token = randomUUID()
-        preview = { token, taskId, fingerprint, created: Date.now() }
+        preview = { token, taskId, fingerprint, created: Date.now(), target: expected }
         const warnings = ['仅复制选中的 MOD，不会自动启用。更新前会检查引用并保留原目录。']
         if (task.source === 'Local') warnings.push('本地 ZIP 的作者身份未核实。更新同 ID 项前，请确认新旧包来自同一作者。')
         return { token, task, target: target.root, items, luaFiles, warnings }
       })
+    },
+    async dependencies(expected, token) {
+      const saved = preview
+      if (!saved || saved.token !== token || saved.target !== expected || Date.now() - saved.created > 10 * 60_000) {
+        throw new Error('安装预览已过期，请重新预览。')
+      }
+      const active = await options.target(expected)
+      const { path: archive, task } = await options.packageFor(saved.taskId)
+      const { fingerprint, target, items } = await withPackage(options.base, archive, task.sha256!,
+        (dir, luaFiles) => prepare(active, task, dir, luaFiles))
+      if (fingerprint !== saved.fingerprint) throw new Error('安装包、目标或基线已变化，请重新预览。')
+      return findDependencies(options, target.version, task, [...new Set(items.flatMap(item => item.missing))])
     },
     async install(expected, token, ids, trusted) {
       const saved = preview

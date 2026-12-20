@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.15.0-preview.1 - 2026-12-20
+
+- Select an older world across the save center, MOD editor, compatibility analysis, profiles and launch guard. Reorder enabled IDs with the mouse or keyboard and scope undo to the selected file.
+- Show local Workshop evidence separately from account state. Find dependency candidates, select bundled dependencies and check managed sources in batches. Include the Nexus SSO client, disabled until an approved application identifier is configured.
+- Create independent copies of thin installations, rebind moved base versions and block archival when dependencies are unresolved.
+- Check whether missing game files can be restored incrementally. Verify the donor against the original manifest, preserve existing files and recover interrupted writes.
+
 ## 0.14.0-preview.1 - 2026-12-20
 
 - Manage ZombieBuddy independently for each full or deduplicated Build 42 installation. Install from the current cache, a local Workshop item, the verified offline library or the author's pinned GitHub files without changing subscriptions.

@@ -47,6 +47,22 @@ async function fixture(t: TestContext) {
   return { file, base, clean, reject }
 }
 
+test('dependency metadata mode retains version folders and rejects executable or changed ZIPs without extracting code', async t => {
+  const { file, base, clean } = await fixture(t)
+  const bytes = await zip(manifest, ['demo/42/media/lua/main.lua', '-- withheld'])
+  await fs.writeFile(file, bytes)
+  await withPackage(base, file, digest(bytes), async root => {
+    assert.deepEqual(await fs.readdir(path.join(root, 'mod-0', '42')), [])
+    assert.ok((await fs.stat(path.join(root, 'mod-0', 'mod.info'))).isFile())
+  }, 'metadata')
+  await clean()
+  const bad = await zip(manifest, ['demo/payload.exe', 'no'])
+  await fs.writeFile(file, bad)
+  await assert.rejects(withPackage(base, file, digest(bad), async () => {}, 'metadata'), /可执行/)
+  await assert.rejects(withPackage(base, file, digest(bytes), async () => {}, 'metadata'), /替换/)
+  await clean()
+})
+
 test('inspects only independent MOD roots, groups build variants, and removes temporary files', async t => {
   const { file, base, clean } = await fixture(t)
   const bytes = await zip(

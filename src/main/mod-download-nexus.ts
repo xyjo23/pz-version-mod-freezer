@@ -129,9 +129,10 @@ async function accountFor(request: Request, apiKey: string, signal: AbortSignal)
   return { user, access: info.is_premium ? 'premium' : 'standard' }
 }
 
-export async function nexusAccess(request: Request, apiKey?: string): Promise<NexusAccess> {
+export async function nexusAccess(request: Request, apiKey?: string, signal?: AbortSignal): Promise<NexusAccess> {
   if (!apiKey) return 'unconfigured'
-  return (await accountFor(request, apiKey, AbortSignal.timeout(15_000))).access
+  const timeout = AbortSignal.timeout(15_000)
+  return (await accountFor(request, apiKey, signal ? AbortSignal.any([timeout, signal]) : timeout)).access
 }
 
 async function publicInfo(request: Request, signal: AbortSignal, query: string, variables: Row) {
@@ -172,7 +173,7 @@ function fileInfo(value: unknown, mod: string) {
     : f.manager !== 1 ? '此文件未开放管理器下载' : ''
   const name = title.replace(/[\\/:*?"<>|]/g, '_').replace(/\.zip$/i, '') + '-nexus-' + file + '.zip'
   const asset: Asset = { source: 'Nexus', repository: domain, repositoryId: mod, assetId: file, bytes, version, name, expected: null }
-  return { asset, reason, title: title || '文件 ' + file }
+  return { asset, reason, title: title || '文件 ' + file, candidate: !reason && (f.category === 'MAIN' || f.category === 'UPDATE') }
 }
 
 async function filesFor(request: Request, lookup: Lookup, signal: AbortSignal) {
@@ -229,7 +230,7 @@ export async function findNexusDownloads(value: string, request: Request, apiKey
   const account = apiKey ? await accountFor(request, apiKey, signal) : null
   assertCurrent(token)
   if (grant && (grant.user !== account?.user || expired(grant.expires))) throw new DownloadError('NXM 授权已过期或与当前账号不一致。')
-  return files.sort((a, b) => Number(!!a.reason) - Number(!!b.reason)).map(({ asset, title, reason }) => {
+  return files.sort((a, b) => Number(!!a.reason) - Number(!!b.reason)).map(({ asset, title, reason, candidate }) => {
     const id = account && apiKey ? grantId(account, asset, apiKey) : ''
     if (grant && id && !reason) rememberGrant(id, grant)
     const allowed = !reason && (account?.access === 'premium' || !expired(grants.get(id)?.expires ?? 0))
@@ -239,6 +240,7 @@ export async function findNexusDownloads(value: string, request: Request, apiKey
     entry.version = asset.version
     entry.repositoryId = modId
     entry.assetId = asset.assetId
+    entry.candidate = candidate
     if (asset.bytes) entry.bytes = asset.bytes
     if (!allowed) return { item: entry }
     entry.canDownload = true

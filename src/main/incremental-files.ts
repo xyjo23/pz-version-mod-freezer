@@ -39,6 +39,14 @@ export const checkedDirectory = async (root: string, optional = false): Promise<
 // A staged download may have replaced only part of the catalog if the
 // launcher was killed. Do not launch or start a new MOD transaction over it.
 export async function assertPackagesSettled(root: string) {
+  const thin = path.join(root, 'metadata', 'thin-maintenance-pending.json')
+  if (await checkedDirectory(path.dirname(thin), true) && await inspectPath(thin)) {
+    throw new Error('存在未完成的薄版维护，请核对维护备份。' + thin)
+  }
+  const repair = path.join(root, 'reports', 'game-repair')
+  if (await checkedDirectory(repair, true) && await inspectPath(path.join(repair, 'pending.json'))) {
+    throw new Error('检测到未完成的游戏文件补缺，请在维护工具中复核。' + repair)
+  }
   const zombie = path.join(root, 'reports', 'zombiebuddy')
   if (await checkedDirectory(zombie, true) && await inspectPath(path.join(zombie, 'pending.json'))) {
     throw new Error('检测到未完成的 ZombieBuddy 事务，请核对原文件备份与操作记录。' + zombie)

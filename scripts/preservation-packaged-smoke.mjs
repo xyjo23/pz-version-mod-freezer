@@ -278,6 +278,16 @@ const run = async () => {
   if (process.argv.includes('--workshop')) await workshopPreview()
   assert.equal(fs.readFileSync(player, 'utf8'), 'original')
   assert.equal(fs.readFileSync(path.join(target, 'manifests', 'mods.sha256.csv'), 'utf8'), csv)
+  if (process.argv.includes('--p1-worlds')) {
+    const tools = { js, click, until, capture, root, target, write }
+    const { exerciseGameRepair } = await import('./game-repair-packaged-fixture.mjs')
+    const { exerciseWorlds } = await import('./world-packaged-fixture.mjs')
+    const { exerciseThin } = await import('./thin-packaged-fixture.mjs')
+    await click('[data-nav=maintenance]')
+    await exerciseGameRepair(tools)
+    await exerciseWorlds(tools)
+    await exerciseThin(tools)
+  }
   const rawFiles = createRequire(import.meta.url)('original-fs')
   const hash = createHash('sha256').update(rawFiles.readFileSync(archive)).digest('hex')
   console.log('PACKAGED_PRESERVATION_PASS', JSON.stringify({

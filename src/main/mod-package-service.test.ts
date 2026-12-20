@@ -47,8 +47,11 @@ async function fixture(t: TestContext) {
     root: profile, steam: unavailable, openExternal: unavailable, request: unavailable, pickZip: async () => selected
   })
   const state = { running: false, shared: false, repositoryId: '' }
+  const workshop = path.join(managerRoot, 'mock', 'steamapps', 'workshop')
   const manager = (): PackageApi => createPackageManager({
     base: profile,
+    steam: async () => ({ steamPath: null, workshopPath: path.join(workshop, 'content', '108600') }),
+    downloads: downloads.list,
     packageFor: async (id: string) => {
       const result = await packageFor(id)
       if (state.repositoryId) Object.assign(result.task, {
@@ -91,8 +94,38 @@ async function fixture(t: TestContext) {
     assert.equal(await fs.readFile(baseline, 'utf8'), original)
     assert.deepEqual(await installed(), [])
   }
-  return { api, manager, archive, preview, install, installed, revision, unchanged, packageFor, state, root, mods, baseline }
+  return { api, manager, archive, preview, install, installed, revision, unchanged, packageFor, state, root, mods, baseline, workshop }
 }
+
+test('缺失依赖匹配按目标游戏版本核验本机清单与已下载的包，不写入或自动信任新来源', async t => {
+  const { api, archive, preview, install, unchanged, workshop, root, baseline } = await fixture(t)
+  const lib = await archive({ id: 'Library', script: true })
+  const relative = (id: string, layer: string) => path.join(workshop, 'content', '108600', id, 'mods', 'A', layer, 'mod.info')
+  await write(relative('1', '42'), 'id=Library')
+  await write(relative('2', '42.23'), 'id=Future')
+  await write(relative('3', '42'), 'id=Same')
+  await write(relative('4', '42'), 'id=Stale')
+  const installed = [1, 2, 3, 4].map(id => '"' + id + '" { "manifest" "40" }').join(' ')
+  await write(path.join(workshop, 'appworkshop_108600.acf'), '"AppWorkshop" { "appid" "108600" "WorkshopItemsInstalled" { ' +
+    installed + ' } "WorkshopItemDetails" { ' + installed.replace('"4" { "manifest" "40"', '"4" { "manifest" "41"') + ' } }')
+  const plan = await preview({ id: 'addon', requires: 'bridge' }, { id: 'bridge', requires: 'Library,Future;Same,Stale,base' }, { id: 'other' })
+  const addon = plan.items.find(row => row.modId === 'addon')!
+  const bridge = plan.items.find(row => row.modId === 'bridge')!
+  assert.deepEqual(bridge.missing, ['Library', 'Future', 'Same', 'Stale'])
+  assert.deepEqual(addon.bundled, ['bridge'])
+  assert.match(addon.blocker!, /包内依赖/)
+  await assert.rejects(api.dependencies(root, 'fake'), /预览/)
+  await assert.rejects(api.dependencies(root + 'other', plan.token), /预览/)
+  const { matches, notes } = await api.dependencies(root, plan.token)
+  assert.ok(notes.some(note => note.includes('工坊')))
+  assert.deepEqual(matches.map(r => [r.modId, r.origin.source === 'ZIP' ? r.origin.task.id : r.origin.workshopId]),
+    [['Library', '1'], ['Same', '3'], ['Library', lib.id]])
+  assert.ok(!JSON.stringify(matches).includes('steamapps'))
+  await unchanged()
+  await fs.appendFile(baseline, '\r\n')
+  await assert.rejects(api.dependencies(root, plan.token), /变化/)
+  await assert.rejects(install(plan), /变化/)
+})
 
 test('本地 ZIP 安装、同 ID 更新、重启、回滚与归档卸载保持受管记录和基线一致', async t => {
   const { api, manager, preview, install, installed, revision, packageFor, mods, root, baseline } = await fixture(t)

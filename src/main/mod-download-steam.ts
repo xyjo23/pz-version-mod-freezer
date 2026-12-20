@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import type { WorkshopState } from '../shared/mod-download'
+import type { WorkshopClient, WorkshopState } from '../shared/mod-download'
 import { DownloadError } from './mod-download-error'
 import type { Request, Result } from './mod-download-sources'
 import { confirmed, validWorkshopId, workshopRecords, type LocalWorkshop, type SteamLocations } from './mod-download-workshop'
@@ -14,7 +14,7 @@ const invalid = '请输入有效的工坊项目号、Steam 详情页地址或关
 const localLabels: Record<WorkshopState, string> = {
   installed: '本机清单和 MOD 文件已匹配',
   'needs-update': '本机已安装，清单提示版本变化',
-  downloading: '本机仅有项目详情，可能尚未下载完成',
+  'details-only': '本机仅有项目详情，无法确认是否在下载',
   'not-found': '本机清单中未找到该项目',
   unknown: '无法确认本机安装状态'
 }
@@ -87,11 +87,13 @@ async function verifyProject(id: string, request: Request): Promise<PublicProjec
   return title ? { title } : null
 }
 
-function result(local: LocalWorkshop, project?: PublicProject | null): Result {
+function result(local: LocalWorkshop, client: WorkshopClient = 'unknown', project?: PublicProject | null): Result {
   const { id, state, names, modIds } = local
   const verification = project ? 'Steam 已核对游戏归属' : project === null ? '未能核实 Steam 公开详情' : '仅本机记录'
   return { item: {
     id: randomUUID(), source: 'Steam', workshopId: id, workshopState: state,
+    workshopClient: client, workshopSubscription: 'unknown',
+    workshopManifest: local.source?.project?.manifest, workshopLatest: local.latest,
     modIds: modIds.slice(0, 12), workshopVerified: !!project, canDownload: false,
     title: project?.title || names[0] || modIds[0] || '工坊项目 ' + id,
     page: community + '/sharedfiles/filedetails/?id=' + id,
@@ -99,13 +101,15 @@ function result(local: LocalWorkshop, project?: PublicProject | null): Result {
   } }
 }
 
-async function installed(steam: Locate) {
-  const rows = await workshopRecords(await steam())
-  return rows.filter(confirmed).sort((a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id))
+async function installed(steam: Locate, includeIncomplete = false) {
+  const locations = await steam()
+  const rows = await workshopRecords(locations)
+  return rows.filter(row => includeIncomplete || confirmed(row)).sort((a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id))
+    .map(local => ({ local, client: locations.client }))
 }
 
-export async function installedWorkshop(steam: Locate): Promise<Result[]> {
-  return (await installed(steam)).map(row => result(row))
+export async function installedWorkshop(steam: Locate, includeIncomplete = false): Promise<Result[]> {
+  return (await installed(steam, includeIncomplete)).map(({ local, client }) => result(local, client))
 }
 
 export async function steamEntries(query: string, request: Request, steam: Locate): Promise<Result[]> {
@@ -115,18 +119,18 @@ export async function steamEntries(query: string, request: Request, steam: Locat
   if (id) {
     const [project, local] = await Promise.all([
       verifyProject(id, request),
-      steam().then(locations => workshopRecords(locations, id)).catch(() => null)
+      steam().then(async locations => ({ rows: await workshopRecords(locations, id), client: locations.client })).catch(() => null)
     ])
-    return [result(local?.[0] ?? { id, state: 'unknown', names: [], modIds: [] }, project)]
+    return [result(local?.rows[0] ?? { id, state: 'unknown', names: [], modIds: [] }, local?.client, project)]
   }
   const keyword = query.toLowerCase()
   const matches = keyword ? (await installed(steam).catch(() => []))
-    .filter(row => [...row.names, ...row.modIds].some(value => value.toLowerCase().includes(keyword))) : []
+    .filter(({ local }) => [...local.names, ...local.modIds].some(value => value.toLowerCase().includes(keyword))) : []
   const search: Result = { item: {
     id: randomUUID(), source: 'Steam', title: query || 'Project Zomboid 创意工坊',
     detail: '点击后在 Steam 检索创意工坊，不会自动订阅。',
     page: community + '/workshop/browse/?appid=108600&searchtext=' + encodeURIComponent(query),
     canDownload: false
   } }
-  return [search, ...matches.map(row => result(row))]
+  return [search, ...matches.map(({ local, client }) => result(local, client))]
 }

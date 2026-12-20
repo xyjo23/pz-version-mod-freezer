@@ -1,0 +1,29 @@
+.world-order, .world-route {
+  border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px;
+  background: color-mix(in srgb, var(--lime) 3%, transparent);
+}
+.world-order header, .world-route { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.world-order h3 { margin: 0; font-size: 14px; }
+.world-order header span, .world-order small, .world-order li span, .world-route label { color: var(--muted); font-size: 12px; }
+.world-order header input, .world-route select {
+  margin-left: auto; background: #101b16; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px;
+  color: #dde9e3; font: inherit; font-size: 12px; min-width: 0; max-width: 100%;
+}
+.world-route select { margin: 0; flex: 1; min-width: 160px; }
+.world-order ol { max-height: 245px; overflow: auto; margin: 10px 0 0; padding: 0; }
+.world-order li {
+  display: grid; grid-template-columns: 20px 38px 1fr 32px 32px; align-items: center; gap: 6px;
+  padding: 4px 8px; cursor: grab; border-bottom: 1px solid var(--border); border-radius: 6px;
+}
+.world-order li:is(:hover,:focus-within,.drop) { background: color-mix(in srgb, var(--lime) 8%, transparent); }
+.world-order li:is(:focus-visible,.drop) { outline: 1px solid var(--lime); outline-offset: -2px; }
+.world-order li code { overflow-wrap: anywhere; font-size: 12px; }
+.world-order svg { width: 15px; height: 15px; }
+.world-order li > svg { opacity: .5; }
+.world-order button { color: inherit; background: transparent; border: 1px solid var(--border); border-radius: 6px; padding: 5px; display: grid; place-items: center; }
+.world-order button:hover:not(:disabled) { color: var(--lime); }
+.world-order button:disabled { opacity: .25; }
+.world-order small:not(:empty) { display: block; padding-top: 10px; }
+.maintenance-mode-tabs.p1-tabs { grid-template-columns: repeat(5, minmax(0,1fr)); }
+@media(max-width: 1080px) { .maintenance-mode-tabs.p1-tabs { grid-template-columns: repeat(3, minmax(0,1fr)); } }
+.mod-center-heading-actions { flex-wrap: wrap; justify-content: end; }

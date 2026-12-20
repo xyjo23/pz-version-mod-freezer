@@ -149,6 +149,8 @@ async function github(request: Request, query: string): Promise<Result[]> {
       const expected = typeof digest === 'string' ? digest.slice(7).toUpperCase() : null
       item.detail += expected ? ' · 有上游 SHA-256' : ' · 无上游摘要，仅计算本地校验值，暂停后需从头下载'
       item.canDownload = true
+      item.candidate = true
+      if (expected) item.upstreamSha256 = expected
       item.repositoryId = repoId
       item.assetId = id(data.id)
       output.push({ item, asset: { repository: slug, repositoryId: repoId, assetId: item.assetId, name, version, bytes, expected } })

@@ -53,7 +53,8 @@ async function zipDigest(file: string) {
   return hash.digest('hex').toUpperCase()
 }
 
-export async function withPackage<T>(base: string, archive: string, expected: string, work: (directory: string, luaFiles: number) => Promise<T>): Promise<T> {
+export async function withPackage<T>(base: string, archive: string, expected: string, work: (directory: string, luaFiles: number) => Promise<T>,
+  scope: 'full' | 'metadata' = 'full'): Promise<T> {
   base = path.resolve(base)
   await checkedDirectory(base)
   await checkedDirectory(path.dirname(archive))
@@ -86,7 +87,10 @@ export async function withPackage<T>(base: string, archive: string, expected: st
     const ordered = [...roots].sort()
     if (ordered.some((r, i) => ordered[i + 1]?.startsWith(r))) throw new Error('压缩包中有嵌套的 MOD 根目录。')
     const space = await fs.statfs(base)
-    if (space.bavail * space.bsize < bytes + files.length * space.bsize) throw new Error('解压空间不足。')
+    const needed = scope === 'full' ? bytes : files.reduce((sum, file) =>
+      /(?:^|\/)mod\.info$/i.test(file.fileName) ? sum + file.uncompressedSize : sum, 0)
+    if (scope === 'metadata' && needed > 16 * 1024 ** 2) throw new Error('包内元数据超出预览范围。')
+    if (space.bavail * space.bsize < needed + files.length * space.bsize) throw new Error('解压空间不足。')
     staging = await fs.mkdtemp(path.join(base, 'inspect-'))
     for (const entry of files) {
       const rootIndex = ordered.findIndex(r => entry.fileName.startsWith(r))
@@ -95,6 +99,17 @@ export async function withPackage<T>(base: string, archive: string, expected: st
       const relative = entry.fileName.slice(ordered[rootIndex].length)
       const output = path.join(staging, 'mod-' + rootIndex, relative)
       if (!output.startsWith(staging + path.sep)) throw new Error('压缩包路径越界。')
+      if (scope === 'metadata' && !/(?:^|\/)mod\.info$/i.test(relative)) {
+        // Keep version layers visible to the resolver even if their own
+        // mod.info is missing. Never extract code while finding candidates.
+        const layer = /^(common|\d{2}(?:\.\d+){0,2})\//i.exec(relative)
+        if (layer) {
+          const folder = path.join(staging, 'mod-' + rootIndex, layer[1])
+          await checkedDirectory(folder, true)
+          await fs.mkdir(folder, { recursive: true })
+        }
+        continue
+      }
       await checkedDirectory(path.dirname(output), true)
       await fs.mkdir(path.dirname(output), { recursive: true })
       const stream = await zip.openReadStreamPromise(entry)

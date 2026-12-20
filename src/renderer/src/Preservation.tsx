@@ -41,18 +41,24 @@ function Filter({ label, value, update }: { label: string; value: string; update
   return <label className="pv-search"><Search /><input type="search" aria-label={label} value={value} placeholder={label} onChange={e => update(e.target.value)} /></label>
 }
 
-export function SaveWorkspace({ target, label, changed, cache, legacy }: Common & { cache?: string; legacy?: string }) {
+export function SaveWorkspace({ target, label, changed, cache, legacy, scope, select, route }: Common & {
+  cache?: string; legacy?: string; scope?: string; select(path?: string): void
+  route(view: 'mods' | 'analysis' | 'guard', path: string): void
+}) {
   const [center, setCenter] = useState<SaveCenter>()
   const [selection, setSelection] = useState('')
   const [filter, setFilter] = useState('')
   const [preview, setPreview] = useState<SaveRestorePreview>()
   const [confirmed, setConfirmed] = useState(false)
   const { busy, run, status } = useOperation()
-  const load = async () => {
+  const load = async (restored?: string) => {
     setPreview(undefined)
     const next = await window.vault.preservation.getSaves(target)
     setCenter(next)
-    setSelection(old => next.saves.some(s => s.id === old) ? old : next.saves[0]?.id ?? '')
+    const copy = restored && next.saves.find(s => s.contextPath?.replace(/[\\/]mods\.txt$/i, '') === restored)
+    if (copy) select(copy.contextPath)
+    setSelection(old => copy ? copy.id : next.saves.some(s => s.id === old) ? old :
+      (scope && next.saves.find(s => s.contextPath === scope)?.id) || next.saves[0]?.id || '')
   }
   const refresh = () => run('正在读取存档和备份历史…', load)
   useEffect(() => {
@@ -76,7 +82,7 @@ export function SaveWorkspace({ target, label, changed, cache, legacy }: Common 
   const restore = () => preview && run('正在复核并恢复存档，请保持游戏关闭…', async () => {
     setPreview(undefined)
     const result = await window.vault.preservation.restoreSave(target, preview.backupId, preview.mode, preview.token)
-    await load()
+    await load(result.path)
     await changed()
     return [result.message, result.path, result.safetyBackupPath && '恢复前备份  ' + result.safetyBackupPath].filter(Boolean).join('\n')
   })
@@ -101,10 +107,15 @@ export function SaveWorkspace({ target, label, changed, cache, legacy }: Common 
       <article>
         <h3><Archive />选择存档 <small>{center?.saves.length ?? 0}</small></h3>
         <div className="pv-list">
-          {center?.saves.map(s => <button key={s.id} disabled={busy} aria-pressed={s.id === selection} className="pv-choice" onClick={() => { setSelection(s.id); setPreview(undefined) }}>
+          {center?.saves.map(s => <button key={s.id} disabled={busy} aria-pressed={s.id === selection} className="pv-choice" onClick={() => { setSelection(s.id); setPreview(undefined); select(s.contextPath) }}>
             <span><b>{s.name}</b><small>{s.mode} · {date(s.modifiedAt)}</small></span>{s.id === selection && <Check />}</button>)}
           {center && !current && <p>这个版本中没有发现存档。</p>}
         </div>
+        {current && (current.contextPath ? <div className="pv-actions" data-world-links>
+          <button className="pv-link" disabled={busy} onClick={() => route('mods', current.contextPath!)}>MOD 排序</button>
+          <button className="pv-link" disabled={busy} onClick={() => route('analysis', current.contextPath!)}>分析与档案</button>
+          <button className="pv-link" disabled={busy} onClick={() => route('guard', current.contextPath!)}>启动检查</button>
+        </div> : <p>此世界没有独立的 mods.txt，无法选择其 MOD 清单。</p>)}
         <button className="pv-primary" disabled={!current || busy} onClick={backup}><Archive />备份选中存档</button>
         <p>仅备份所选世界，逐个校验文件。请先退出游戏。Steam 和外部版本仅可备份。</p>
         <div className="pv-actions">{cache && <button className="pv-link" disabled={busy} onClick={() => open(cache + '\\Saves')}><FolderOpen />存档目录</button>}

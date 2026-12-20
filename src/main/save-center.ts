@@ -265,7 +265,15 @@ export const listSaveCenter = async (ctx: SaveContext): Promise<SaveCenter> => {
   const saves = await listSaves(savesRoot, warnings)
   const backups = await getBackups(ctx, saves, warnings)
   return {
-    saves: saves.map(({ folder, ...row }) => row),
+    saves: await Promise.all(saves.map(async ({ folder, ...row }) => {
+      try {
+        const name = (await fs.readdir(folder, { withFileTypes: true })).find(entry => entry.isFile() && entry.name.toLowerCase() === 'mods.txt')
+        return name ? { ...row, contextPath: path.join(folder, name.name) } : row
+      } catch (error) {
+        warnings.push(`未能读取 ${row.mode}/${row.name} 的 MOD 清单目录：${message(error)}`)
+        return row
+      }
+    })),
     backups: backups.map(({ folder, digest, ...row }) => row),
     backupRoot, warnings
   }

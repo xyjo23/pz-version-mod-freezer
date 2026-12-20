@@ -85,7 +85,7 @@ export function verifyRelease(asarPath = defaultArchive) {
     if (!files.has(file)) problems.push(`Missing: ${file}`)
   }
   for (const file of files) {
-    if (required.has(file)) continue
+    if (required.has(file) || (file === 'node_modules/ws/wrapper.mjs' && modules.has('ws'))) continue
     const dependency = file.match(/^node_modules\/((?:@[^/]+\/)?[^/]+)\/(.+)$/)
     if (dependency && modules.has(dependency[1]) && !dependency[2].includes('node_modules/') &&
         /(?:^LICENSE|\.(?:js|css|scss|ts|json|map|woff2))$/.test(dependency[2])) continue

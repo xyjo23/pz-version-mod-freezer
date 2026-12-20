@@ -1,16 +1,17 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { IncrementalSource } from '../shared/incremental'
-import type { WorkshopState } from '../shared/mod-download'
+import type { WorkshopClient, WorkshopState } from '../shared/mod-download'
 import { checkedDirectory, inspectPath } from './incremental-files'
 import { normalizeModId } from './mod-resolver'
 
-export type SteamLocations = { steamPath: string | null; workshopPath: string | null }
+export type SteamLocations = { steamPath: string | null; workshopPath: string | null; client?: WorkshopClient }
 export type LocalWorkshop = {
   id: string
   state: WorkshopState
   modIds: string[]
   names: string[]
+  latest?: string
   // Main process only. No library path or ACF data goes into a DownloadEntry.
   source?: Extract<IncrementalSource, { kind: 'Workshop' }>
 }
@@ -153,14 +154,14 @@ async function observe({ root, id, local, remote, malformed }: Observation): Pro
   const known = remote?.get('manifest')
   const latest = remote?.get('latest_manifest') ?? known
   if (typeof latest !== 'string' || !validWorkshopId(latest)) return blank(id, 'unknown')
-  if (!local) return blank(id, 'downloading')
+  if (!local) return { ...blank(id, 'details-only'), latest }
   const current = local.get('manifest')
   if (typeof current !== 'string' || !validWorkshopId(current)) return blank(id, 'unknown')
   try {
     const modsPath = path.join(root, 'content', '108600')
     const info = await metadata(path.join(modsPath, id, 'mods'))
     if (!info.modIds.length) return blank(id, 'unknown')
-    return { id, state: current === latest ? 'installed' : 'needs-update', ...info,
+    return { id, state: current === latest ? 'installed' : 'needs-update', latest, ...info,
       source: { kind: 'Workshop', modsPath, project: { id, manifest: current } } }
   } catch { return blank(id, 'unknown') }
 }
@@ -184,7 +185,7 @@ export async function workshopRecords(locations: SteamLocations, id?: string): P
       const details = app && child(app, 'workshopitemdetails')
       if (app?.get('appid') !== '108600' || !installed || !details) { uncertain = true; continue }
       observed = true
-      for (const key of id ? [id] : installed.keys()) {
+      for (const key of id ? [id] : new Set([...installed.keys(), ...details.keys()])) {
         if (!validWorkshopId(key) || (!installed.has(key) && !details.has(key))) continue
         const local = child(installed, key)
         const remote = child(details, key)
@@ -204,7 +205,7 @@ export async function workshopRecords(locations: SteamLocations, id?: string): P
   return [...rows].map(([key, list]) => {
     const indexed = list.filter(confirmed)
     if (indexed.length === 1 && !list.some(row => row.state === 'unknown')) return indexed[0]
-    return list.every(row => row.state === 'downloading') ? list[0] : blank(key, 'unknown')
+    return list.every(row => row.state === 'details-only' && row.latest === list[0].latest) ? list[0] : blank(key, 'unknown')
   })
 }
 

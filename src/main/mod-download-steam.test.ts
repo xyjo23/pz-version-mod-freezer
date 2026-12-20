@@ -9,6 +9,7 @@ import { sha } from './incremental-files'
 import { applyIncremental, previewIncremental, rollbackIncremental } from './incremental-service'
 import type { Request } from './mod-download-sources'
 import { installedWorkshop, steamEntries } from './mod-download-steam'
+import { clientSignal } from './mod-download-steam-client'
 import { resolveWorkshopSource, workshopState } from './mod-download-workshop'
 
 const offline: Request = async () => { throw new Error('fixture offline') }
@@ -114,11 +115,41 @@ test('本机多库清单与根、common、版本目录合并去重，不将详�
   assert.ok(rows.every(({ item }) => !item.canDownload && !item.workshopVerified))
   assert.ok(!JSON.stringify(rows).includes(path.basename(root)))
   assert.doesNotMatch(JSON.stringify(rows), /private-account|NotAValidLayer/)
-  assert.equal(await workshopState(await locate(), '124'), 'downloading')
+  assert.equal(await workshopState(await locate(), '124'), 'details-only')
   assert.equal(await workshopState(await locate(), '90'), 'unknown')
   assert.equal(await workshopState(await locate(), '888'), 'not-found')
   assert.equal(await fs.readFile(manifest(0), 'utf8'), primary)
   assert.equal(await fs.readFile(manifest(1), 'utf8'), secondary)
+})
+
+test('客户端用户标记与进程须匹配，清单变化不能证明账号订阅或正在下载', async t => {
+  const { manifest, locate, metadata } = await fixture(t)
+  const raw = 'pid REG_DWORD 0x10\r\nActiveUser REG_DWORD 0x1ffffff'
+  assert.equal(clientSignal([], raw), 'not-running')
+  assert.equal(clientSignal([16], raw), 'assigned')
+  assert.equal(clientSignal([16], raw.replace('0x1ffffff', '0')), 'unassigned')
+  for (const record of [raw + '\n' + raw, raw.replace('0x10', '17'), '', raw.replace('ActiveUser', 'other')]) {
+    assert.equal(clientSignal([16], record), 'unknown')
+  }
+  const scan = async () => installedWorkshop(async () => ({ ...await locate(), client: clientSignal([16], raw) }), true)
+  await fs.writeFile(manifest(0), acf('', record('123')))
+  const [{ item }] = await scan()
+  assert.equal(item.workshopSubscription, 'unknown')
+  assert.equal(item.workshopState, 'details-only')
+  assert.equal(item.workshopClient, 'assigned')
+  assert.doesNotMatch(JSON.stringify(item), /1ffffff|ActiveUser/)
+  assert.deepEqual(await installedWorkshop(locate), [])
+  await metadata(0, '123', 'A/42', 'id=Demo\n')
+  await fs.writeFile(manifest(0), acf(record('123'), record('123')))
+  assert.equal((await scan())[0].item.workshopState, 'installed')
+  await fs.writeFile(manifest(0), acf(record('123'), record('123', '19')))
+  const [changed] = await scan()
+  assert.equal(changed.item.workshopState, 'needs-update')
+  assert.equal(changed.item.workshopManifest, '17')
+  assert.equal(changed.item.workshopLatest, '19')
+  assert.equal(changed.item.workshopSubscription, 'unknown')
+  await fs.writeFile(manifest(0), acf('', ''))
+  assert.deepEqual(await scan(), [])
 })
 
 test('关键词只检索本机 MOD 名称和 ID，公开搜索交由用户打开，复查能反映磁盘变化', async t => {
