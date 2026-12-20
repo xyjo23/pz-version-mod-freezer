@@ -7,15 +7,16 @@ export const buildModCenterSnapshot = (catalog: ModCatalog, activeContext: Compa
   const byCatalogId = new Map(catalog.mods.map((mod) => [mod.catalogId, mod]))
   const installedModIds = new Set(Object.keys(catalog.indexes.byModId))
   const mods = catalog.mods.map((mod) => {
+    const candidate = !mod.version.resolutionIssue
     const kindCounts = Object.fromEntries(fileKinds.map((kind) => [kind, 0])) as Record<ModCatalogFileKind, number>
     for (const file of mod.content.files) kindCounts[file.kind] += 1
-    const requiredBy = mod.modId
+    const requiredBy = candidate && mod.modId
       ? (catalog.indexes.requiredBy[mod.modId] ?? []).flatMap((catalogId) => {
           const dependent = byCatalogId.get(catalogId)
           return dependent ? [{ catalogId, name: dependent.name, modId: dependent.modId }] : []
         })
       : []
-    const missingRequired = mod.dependencies.require.filter((modId) => !installedModIds.has(modId))
+    const missingRequired = candidate ? mod.dependencies.require.filter((modId) => !installedModIds.has(modId)) : []
     const activeIncompatible = mod.active
       ? mod.dependencies.incompatible.filter((modId) => catalog.mods.some((candidate) => candidate.active && candidate.modId === modId))
       : []
@@ -61,8 +62,8 @@ export const buildModCenterSnapshot = (catalog: ModCatalog, activeContext: Compa
         duplicateJavaClasses
       },
       flags: {
-        duplicateModId: Boolean(mod.modId && (catalog.indexes.byModId[mod.modId]?.length ?? 0) > 1),
-        unresolved: Boolean(mod.version.resolutionIssue || !mod.modId),
+        duplicateModId: Boolean(candidate && mod.modId && (catalog.indexes.byModId[mod.modId]?.length ?? 0) > 1),
+        unresolved: Boolean(!candidate || mod.version.sourceUncertainty || !mod.modId),
         hasBinaryCode: Boolean(mod.content.jars.length || mod.content.classes.length || mod.content.nativeBinaries.length),
         incompleteEvidence
       },

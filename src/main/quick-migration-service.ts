@@ -125,7 +125,7 @@ const buildPlan = async (sourceRoot: string, config: FreezeConfig): Promise<Quic
   const byId = new Map<string, ResolvedMod[]>()
   for (const mod of installedMods) {
     const id = mod.record.modId
-    if (!id) continue
+    if (!id || mod.record.sourceIssue) continue
     const group = byId.get(id) ?? []
     group.push(mod)
     byId.set(id, group)
@@ -133,7 +133,7 @@ const buildPlan = async (sourceRoot: string, config: FreezeConfig): Promise<Quic
 
   const fallbackToAllMods = context.ids.length === 0
   const requestedIds = fallbackToAllMods
-    ? unique(installedMods.flatMap((mod) => mod.record.modId ? [mod.record.modId] : []))
+    ? [...byId.keys()]
     : [...context.ids]
   const selectedIds = new Set(requestedIds)
   const pending = [...requestedIds]

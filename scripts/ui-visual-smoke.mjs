@@ -128,6 +128,19 @@ const main = async () => {
     await window.webContents.executeJavaScript("document.querySelectorAll('.maintenance-mode-tabs button')[1]?.click()")
     await waitFor(window, "document.querySelectorAll('.analysis-selector').length === 2", `${mode} analysis selectors`)
     const selectorIndex = mode === 'integrity' ? 0 : 1
+    if (mode === 'compatibility') {
+      const mapIssues = process.env.PZ_UI_MAP_ISSUES
+        ? JSON.parse(await fs.readFile(process.env.PZ_UI_MAP_ISSUES, 'utf8'))
+        : [{ id: 'map-log-duplicate-rooms', rule: 'MAP-LOG-DUPLICATE-ROOMS', severity: 'warning', confidence: 'confirmed',
+            appliesToScope: false, title: '地图日志中的重复房间 ID', summary: '地图文件载入时有 1 处重复。', impact: '房间状态可能无法恢复。', action: '用副本核对对应坐标。', evidence: ['示例坐标 (100, 100, 0)'] }]
+      await window.webContents.executeJavaScript(`(() => {
+        const preview = window.vault.analyzeCompatibility
+        window.vault.analyzeCompatibility = async () => {
+          const report = await preview()
+          return { ...report, issues: [...report.issues, ...${JSON.stringify(mapIssues)}] }
+        }
+      })()`)
+    }
     await window.webContents.executeJavaScript(`document.querySelectorAll('.analysis-selector .tool-action')[${selectorIndex}]?.click()`)
     await waitFor(window, `Boolean(document.querySelector('.${mode === 'integrity' ? 'integrity-report' : 'compatibility-report'}'))`, `${mode} report`)
     await scrollToSelector(window, '.analysis-result-workspace', 18)
@@ -135,6 +148,23 @@ const main = async () => {
   }
   captures.push(await captureAnalysis('integrity'))
   captures.push(await captureAnalysis('compatibility'))
+  await window.webContents.executeJavaScript("document.querySelector('.map-log-report summary')?.click()")
+  await waitFor(window, "document.querySelector('.map-log-report[open] .scope-label')?.textContent === '运行日志'", 'map diagnostics')
+  await scrollToSelector(window, '.map-log-report')
+  await waitFor(window, "document.querySelector('.map-log-report[open]')?.getBoundingClientRect().top < 220", 'map diagnostics scroll')
+  window.webContents.invalidate()
+  await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))')
+  await wait(600)
+  captures.push(await captureFrame('map-diagnostics'))
+  const mapEvidenceOk = await window.webContents.executeJavaScript(`(() => {
+    const section = document.querySelector('.map-log-report')
+    const evidence = section.querySelector('.issue-evidence')
+    evidence.querySelector('summary').click()
+    return evidence.open && evidence.querySelector('code').textContent.length > 0 &&
+      section.scrollWidth <= section.clientWidth + 1 &&
+      !document.querySelector('.compatibility-issues')?.textContent.includes('MAP-LOG-')
+  })()`)
+  if (!mapEvidenceOk) throw new Error('Map diagnostics did not display independently or overflowed the report.')
 
   await window.loadURL(`${baseUrl}?view=console`)
   await window.webContents.executeJavaScript("localStorage.setItem('pz-vault-show-terminal', 'true'); location.reload()")

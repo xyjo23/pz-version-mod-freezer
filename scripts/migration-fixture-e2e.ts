@@ -27,10 +27,10 @@ const main = async (): Promise<void> => {
   await write(path.join(baseCache, 'version.txt'), '42.22.2')
   await write(path.join(baseCache, 'options.ini'), 'fullscreen=true')
   await write(path.join(baseCache, 'Saves', 'Sandbox', 'Round2', 'mods.txt'), 'mod = Mod.A,')
-  await write(path.join(baseCache, 'mods', 'A', 'mod.info'), 'name=A\nid=Mod.A\nrequire=Mod.B')
-  await write(path.join(baseCache, 'mods', 'A', 'media', 'a.lua'), 'return "a"')
-  await write(path.join(baseCache, 'mods', 'B', 'mod.info'), 'name=B\nid=Mod.B')
-  await write(path.join(baseCache, 'mods', 'B', 'media', 'b.lua'), 'return "b"')
+  await write(path.join(baseCache, 'mods', 'A', 'common', 'mod.info'), 'name=A\nid=Mod.A\nrequire=Mod.B')
+  await write(path.join(baseCache, 'mods', 'A', 'common', 'media', 'a.lua'), 'return "a"')
+  await write(path.join(baseCache, 'mods', 'B', 'common', 'mod.info'), 'name=B\nid=Mod.B')
+  await write(path.join(baseCache, 'mods', 'B', 'common', 'media', 'b.lua'), 'return "b"')
 
   const baseConfig: FreezeConfig = {
     ManagerRoot: testRoot,

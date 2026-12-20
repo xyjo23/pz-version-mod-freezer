@@ -27,11 +27,23 @@ const parseVersion = (value: string): { major: number; minor: number; patch: num
 
 export const gameVersionKey = (value: string): number => parseVersion(value)?.key ?? -1
 
-const readModInfo = async (filePath: string): Promise<{ data: ModInfo; error: string | null }> => {
-  if (!existsSync(filePath)) return { data: {}, error: null }
+export const modVersionIssue = (
+  { versionMin, versionMax }: Pick<CompatibilityModRecord, 'versionMin' | 'versionMax'>,
+  targetVersion?: string
+): string | null => {
+  if (!versionMin && !versionMax) return null
+  const key = targetVersion ? gameVersionKey(targetVersion) : -1
+  const min = versionMin ? gameVersionKey(versionMin) : -1
+  const max = versionMax ? gameVersionKey(versionMax) : -1
+  if (key < 0 || (versionMin && min < 0) || (versionMax && max < 0)) return '游戏版本范围无法验证。'
+  if (key < min || (max >= 0 && key > max)) return `声明支持 ${versionMin ?? '不限'} ～ ${versionMax ?? '不限'}，不包含当前游戏 ${targetVersion}。`
+  return null
+}
+
+const readModInfo = async (filePath: string): Promise<{ data: ModInfo; error: string | null } | null> => {
   try {
     const raw = (await fs.readFile(filePath, 'utf8')).replace(/^\uFEFF/, '')
-    const result: ModInfo = {}
+    const result: ModInfo = Object.create(null)
     for (const line of raw.split(/\r?\n/)) {
       const match = line.match(/^\s*([^#=]+?)\s*=\s*(.*?)\s*$/)
       if (!match) continue
@@ -42,6 +54,7 @@ const readModInfo = async (filePath: string): Promise<{ data: ModInfo; error: st
     }
     return { data: result, error: null }
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     return { data: {}, error: error instanceof Error ? error.message : '读取失败' }
   }
 }
@@ -75,34 +88,50 @@ const resolveModRoot = async (
     .filter((entry) => !target || entry.parsed.major === target.major)
     .sort((left, right) => left.parsed.key - right.parsed.key || left.name.localeCompare(right.name, 'en'))
   const compatible = variants.filter((variant) => !target || variant.parsed.key <= target.key)
-  const selected = compatible.at(-1) ?? null
-  const commonPath = path.join(rootPath, 'common')
-  const hasCommon = existsSync(commonPath)
-  const usesVersionLayout = hasCommon || allVariants.length > 0
+  const selected = target && target.major < 42 ? null : compatible.at(-1) ?? null
+  const common = entries.find((entry) => entry.isDirectory() && entry.name.toLowerCase() === 'common')
+  const commonPath = path.join(rootPath, common?.name ?? 'common')
+  const hasCommon = Boolean(common)
+  const usesVersionLayout = !(target && target.major < 42) && (hasCommon || allVariants.length > 0)
   const layers = usesVersionLayout
     ? [hasCommon ? commonPath : null, selected ? path.join(rootPath, selected.name) : null].filter((value): value is string => Boolean(value))
     : [rootPath]
 
   const rootMetadataPath = path.join(rootPath, 'mod.info')
-  const commonMetadataPath = path.join(commonPath, 'mod.info')
-  const selectedMetadataPath = selected ? path.join(rootPath, selected.name, 'mod.info') : null
-  const rootMetadata = await readModInfo(rootMetadataPath)
-  const commonMetadata = hasCommon ? await readModInfo(commonMetadataPath) : { data: {}, error: null }
-  const selectedMetadata = selectedMetadataPath ? await readModInfo(selectedMetadataPath) : { data: {}, error: null }
-  const metadataSource = Object.keys(selectedMetadata.data).length
-    ? { data: selectedMetadata.data, path: selectedMetadataPath }
-    : Object.keys(commonMetadata.data).length
-      ? { data: commonMetadata.data, path: commonMetadataPath }
-      : { data: rootMetadata.data, path: existsSync(rootMetadataPath) ? rootMetadataPath : null }
-  const metadata = metadataSource.data
-  const metadataErrors = [
-    selectedMetadataPath && existsSync(selectedMetadataPath) && selectedMetadata.error ? `${selectedMetadataPath}：${selectedMetadata.error}` : null,
-    !Object.keys(selectedMetadata.data).length && hasCommon && existsSync(commonMetadataPath) && commonMetadata.error ? `${commonMetadataPath}：${commonMetadata.error}` : null,
-    metadataSource.path === rootMetadataPath && rootMetadata.error ? `${rootMetadataPath}：${rootMetadata.error}` : null
-  ].filter((value): value is string => Boolean(value))
-  const resolutionIssue = usesVersionLayout && layers.length === 0
-    ? `没有适用于游戏 ${targetVersion} 的 common 或版本目录；可见目录：${allVariants.map((variant) => variant.name).join('、') || '无'}`
-    : null
+  // Fall back only if the manifest is absent. An unreadable or malformed
+  // manifest in the preferred layer must not silently select a different ID.
+  let metadata: ModInfo = {}
+  let metadataPath: string | null = null
+  let metadataError: string | null = null
+  const search = usesVersionLayout ? [...layers].reverse().concat(rootPath) : [rootPath]
+  for (const layer of search) {
+    const file = path.join(layer, 'mod.info')
+    const info = await readModInfo(file)
+    if (!info) continue
+    metadata = info.data
+    metadataPath = file
+    metadataError = info.error && `${file}：${info.error}`
+    break
+  }
+  // Keep the root manifest and files in the catalog. B42 normal mode only
+  // discovers manifests in the selected version directory or common.
+  let resolutionIssue: string | null = null
+  if (target && usesVersionLayout && layers.length === 0) {
+    resolutionIssue = `没有适用于游戏 ${targetVersion} 的 common 或版本目录。可见目录为 ${allVariants.map((variant) => variant.name).join('、')}。`
+  } else if (target?.major === 42 && metadataPath === rootMetadataPath) {
+    resolutionIssue = `游戏 ${targetVersion} 普通模式无法从根目录 mod.info 加载此项。已保留安装记录，未找到适用版本层或 common 下的 mod.info。`
+  } else if (target && !metadataPath) {
+    resolutionIssue = `未在游戏 ${targetVersion} 可识别的目录中发现 mod.info。`
+  }
+  const versionMin = firstValue(metadata, 'versionmin')
+  const versionMax = firstValue(metadata, 'versionmax')
+  const sourceUncertainty = !target
+    ? '当前游戏版本未知，无法确定可用的 MOD 来源。'
+    : metadataError
+      ? '无法完整读取 MOD 元数据。'
+      : selected && compatible.filter((variant) => variant.parsed.key === selected.parsed.key).length > 1
+        ? '有多个等价的版本目录，无法判断游戏会选用哪一个。'
+        : modVersionIssue({ versionMin, versionMax }, targetVersion)
   const modId = firstValue(metadata, 'id') ? normalizeModId(firstValue(metadata, 'id')!) : null
   const name = firstValue(metadata, 'name') ?? fallbackModName(path.basename(rootPath))
   const tileDefinitions = (metadata.tiledef ?? []).flatMap((value) => value.split(',')).flatMap((value) => {
@@ -118,10 +147,13 @@ const resolveModRoot = async (
       workshopId,
       source,
       rootPath,
+      sourceIssue: resolutionIssue,
+      sourceUncertainty,
+      hasCommon: usesVersionLayout && hasCommon,
       selectedVersion: selected?.name ?? null,
       variants: variants.map((variant) => variant.name),
-      versionMin: firstValue(metadata, 'versionmin'),
-      versionMax: firstValue(metadata, 'versionmax'),
+      versionMin,
+      versionMax,
       require: splitIds(metadata, 'require'),
       incompatible: splitIds(metadata, 'incompatible'),
       loadAfter: splitIds(metadata, 'loadmodafter'),
@@ -130,8 +162,8 @@ const resolveModRoot = async (
     },
     layers,
     metadata,
-    metadataPath: metadataSource.path,
-    metadataError: metadataErrors.length ? metadataErrors.join('；') : null,
+    metadataPath,
+    metadataError,
     resolutionIssue,
     tileDefinitions,
     variantKeys: allVariants.map((variant) => ({ name: variant.name, key: variant.parsed.key }))

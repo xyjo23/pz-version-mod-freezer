@@ -43,8 +43,9 @@ const writeManifest = async (root: string, destination: string): Promise<void> =
 }
 
 const createMod = async (modsRoot: string, directory: string, info: string, files: Record<string, string> = {}): Promise<void> => {
-  await write(path.join(modsRoot, directory, 'mod.info'), info)
-  for (const [relativePath, contents] of Object.entries(files)) await write(path.join(modsRoot, directory, relativePath), contents)
+  const layer = path.join(modsRoot, directory, info ? 'common' : '')
+  if (info) await write(path.join(layer, 'mod.info'), info)
+  for (const [relativePath, contents] of Object.entries(files)) await write(path.join(layer, relativePath), contents)
 }
 
 const main = async (): Promise<void> => {
@@ -122,10 +123,10 @@ const main = async (): Promise<void> => {
   assert.equal(baseline.summary.changedFiles, 0)
   assert.equal(baseline.summary.addedFiles, 0)
 
-  const changedPath = path.join(modsRoot, 'OverlapOne', 'media', 'lua', 'shared', 'collision.lua')
+  const changedPath = path.join(modsRoot, 'OverlapOne', 'common', 'media', 'lua', 'shared', 'collision.lua')
   const changedOriginal = await fs.readFile(changedPath, 'utf8')
   const missingOriginal = await fs.readFile(gameBasePath, 'utf8')
-  const addedPath = path.join(modsRoot, 'OverlapOne', 'media', 'unexpected.txt')
+  const addedPath = path.join(modsRoot, 'OverlapOne', 'common', 'media', 'unexpected.txt')
   await fs.unlink(gameBasePath)
   await fs.writeFile(changedPath, 'return "tampered"', 'utf8')
   await write(addedPath, 'new untracked file')
@@ -220,6 +221,29 @@ const main = async (): Promise<void> => {
   assert.equal(catalog.summary.discoveredMods, compatibility.summary.installedMods)
   assert(catalog.summary.files > 0)
 
+  // The cache may contain console output from a different save. Its diagnostics are advisory.
+  const consoleFile = path.join(cachePath, 'console.txt')
+  const mapLog = [
+    'LOG  : General f:0> version=42.22.2',
+    'LOG  : General f:0> IsoMetaGrid.Create: begin loading',
+    'LOG  : General f:0> Loading WorldDictionary:' + path.join(cachePath, 'Saves', 'Sandbox', 'AnotherWorld', 'WorldDictionary.bin'),
+    'ERROR: General f:0 at BuildingRoomsEditor.checkBuildingAndRoomIDs> buildingDef.ID=10133262370340865 expected=10133262370340869',
+    'ERROR: General f:0 at Basements.mergeRoomsOntoMetaCell> duplicate RoomDef.metaID for room at 100,120,0',
+    'ERROR: General f:0 at IsoMetaGrid.load> invalid room metaID #231 in cell 25,33 while reading map_meta.bin',
+    'LOG  : General f:0> STATE: exit zombie.gameStates.GameLoadingState'
+  ].join('\r\n')
+  await write(consoleFile, mapLog)
+  const withLog = await analyzeCompatibility()
+  const mapIssues = withLog.issues.filter((entry) => entry.rule.startsWith('MAP-LOG-'))
+  const mapRules = mapIssues.map((entry) => entry.rule).sort()
+  assert.deepEqual(mapRules, ['MAP-LOG-BUILDING-IDS', 'MAP-LOG-DUPLICATE-ROOMS', 'MAP-LOG-INVALID-REFERENCES'])
+  assert(mapIssues.every((entry) => !entry.appliesToScope && entry.severity !== 'blocker'))
+  assert.equal(withLog.verdict, compatibility.verdict)
+  assert.deepEqual(withLog.summary, compatibility.summary)
+  const persisted = JSON.parse(await fs.readFile(withLog.reportPath, 'utf8')) as typeof withLog
+  assert.deepEqual(persisted.issues.filter((entry) => entry.rule.startsWith('MAP-LOG-')), mapIssues)
+  assert.equal(await fs.readFile(consoleFile, 'utf8'), mapLog)
+
   console.log(`ANALYSIS_FIXTURE_E2E=${JSON.stringify({
     root: testRoot,
     baselineIntegrity: baseline.verdict,
@@ -238,6 +262,7 @@ const main = async (): Promise<void> => {
     identicalOverlapPaths: compatibility.summary.identicalOverlapPaths,
     modCatalogDigest: compatibility.modCatalog.digest,
     modCatalogFiles: compatibility.modCatalog.files,
+    mapRules,
     checkedRules: ['MOD-ID-UNIQUE', 'MOD-DEPENDENCY-ACYCLIC', 'MOD-REQUIRE-SATISFIED', 'MOD-INCOMPATIBLE', 'MOD-LOAD-AFTER', 'MOD-LOAD-BEFORE', 'MOD-VERSION-RANGE', 'TILEDEF-NUMBER-UNIQUE', 'FILE-OVERLAP-LUA', 'FILE-OVERLAP-SCRIPTS', 'PZ-SCRIPT-DEFINITION-UNIQUE-CROSS-PATH', 'PZ-SCRIPT-INDEX-COVERAGE', 'FILE-OVERLAP-TRANSLATION', 'FILE-OVERLAP-HASH-EQUALITY', 'FILE-TRANSLATION-KEYS-DISJOINT', 'BASE-PATH-OVERRIDE', 'B42-COMPATIBLE-LAYER']
   })}`)
 }

@@ -17,6 +17,7 @@ import type {
 } from '../shared/types'
 import { analyzeCompatibility } from './compatibility-service'
 import { planModLoadout } from './mod-loadout-planner'
+import { compareProfileSources, deriveWorkshopIds, hasDeclaredWorkshopItems, resolveLoadoutSources } from './mod-profile-sources'
 import { canonicalizeShareValue } from './share-package-format'
 import { digestModProfile, MOD_PROFILE_ID, MOD_PROFILE_SHA256, rewriteSaveMods, rewriteServerLoadout, validateModProfile, validateModProfileName } from './mod-profile-format'
 import { assertPathWithin, atomicWriteFileIfChanged, atomicWriteJsonIfChanged, isPathWithin, normalizeRoot } from './safe-write'
@@ -143,17 +144,17 @@ const assertWritableContext = async (context: CompatibilityContext): Promise<str
   return cacheRoot
 }
 
-const deriveWorkshopIds = (report: CompatibilityReport, context: CompatibilityContext): string[] => {
-  if (context.kind === 'server' && context.workshopIds.length) return [...context.workshopIds]
-  const byId = new Map(report.mods.flatMap((mod) => mod.modId && mod.workshopId ? [[mod.modId, mod.workshopId] as const] : []))
-  return [...new Set(context.modIds.flatMap((id) => byId.get(id) ? [byId.get(id)!] : []))]
-}
+const hasVerifiedTarget = ({ identity }: CompatibilityReport): boolean =>
+  Boolean(identity.jarSha256 && identity.status !== 'cache-only' && identity.status !== 'unknown')
 
 export const createModProfile = async (name: string, contextPath?: string): Promise<ModProfile> => {
   const normalizedName = validateModProfileName(name)
   const report = await analyzeCompatibility()
   const context = selectContext(report, contextPath)
   if (!context) throw new Error(contextPath ? '重新分析后没有找到所选存档或服务器配置。' : '没有唯一的存档或服务器上下文，无法建立配置档案。')
+  if (!hasVerifiedTarget(report) && context.modIds.length && !hasDeclaredWorkshopItems(context)) {
+    throw new Error('当前游戏二进制身份无法验证，无法确定配置档案的 MOD 来源。')
+  }
   const now = new Date().toISOString()
   const base: Omit<ModProfile, 'profileDigest'> = {
     format: 'pz-vault-mod-profile',
@@ -171,7 +172,7 @@ export const createModProfile = async (name: string, contextPath?: string): Prom
       jarSha256: report.identity.jarSha256
     },
     binding: { kind: context.kind, name: context.name, sourcePath: context.path },
-    loadout: { modIds: [...context.modIds], workshopIds: deriveWorkshopIds(report, context) },
+    loadout: { modIds: [...context.modIds], workshopIds: deriveWorkshopIds(report.mods, context) },
     catalog: { digest: report.modCatalog.digest, completeness: report.modCatalog.completeness },
     digestAlgorithm: 'SHA-256'
   }
@@ -185,30 +186,24 @@ const difference = (left: string[], right: Set<string>): string[] => left.filter
 
 const buildComparison = async (profile: ModProfile, report: CompatibilityReport, contextPath?: string): Promise<ModProfileComparison> => {
   const context = selectContext(report, contextPath)
-  const installedIds = new Set(report.mods.flatMap((mod) => mod.modId ? [mod.modId] : []))
-  const installedWorkshopIds = new Set(report.mods.flatMap((mod) => mod.workshopId ? [mod.workshopId] : []))
+  const { missingInstalledModIds, missingWorkshopIds, bindings, blockers } = compareProfileSources(report.mods, profile)
   const currentIds = new Set(context?.modIds ?? [])
   const profileIds = new Set(profile.loadout.modIds)
   const gameIdentityMatches = Boolean(
-    profile.game.jarSha256 && report.identity.jarSha256 &&
+    hasVerifiedTarget(report) && profile.game.jarSha256 && report.identity.jarSha256 &&
     profile.game.jarSha256.toUpperCase() === report.identity.jarSha256.toUpperCase() &&
     profile.game.version === report.identity.version &&
     profile.game.buildId === report.identity.buildId &&
     profile.game.revision === report.identity.revision
   )
-  const missingInstalledModIds = difference(profile.loadout.modIds, installedIds)
-  const missingWorkshopIds = difference(profile.loadout.workshopIds, installedWorkshopIds)
   const enableModIds = difference(profile.loadout.modIds, currentIds)
   const disableModIds = context ? difference(context.modIds, profileIds) : []
   const orderChanged = context ? !sequenceEqual(profile.loadout.modIds, context.modIds) : false
   const workshopOrderChanged = context?.kind === 'server' ? !sequenceEqual(profile.loadout.workshopIds, context.workshopIds) : false
-  const blockers: string[] = []
   const warnings: string[] = []
   if (!context) blockers.push(contextPath ? '重新分析后找不到指定上下文。' : '当前没有唯一的存档或服务器上下文。')
   if (!gameIdentityMatches) blockers.push('配置档案与当前游戏二进制身份不完全一致。')
   if (context && context.kind !== profile.binding.kind) blockers.push(`配置档案绑定的是${profile.binding.kind === 'save' ? '存档' : '服务器'}，不能写入${context.kind === 'save' ? '存档' : '服务器'}格式。`)
-  if (missingInstalledModIds.length) blockers.push(`${missingInstalledModIds.length} 个 Mod ID 当前未安装。`)
-  if (missingWorkshopIds.length) blockers.push(`${missingWorkshopIds.length} 个 Workshop 项目当前不可用。`)
   if (profile.catalog.completeness === 'partial') warnings.push('配置档案创建时的 MOD 数据库证据不完整。')
   if (profile.catalog.digest !== report.modCatalog.digest) warnings.push('当前统一 MOD 数据库摘要与捕获时不同；可能存在新增、移除或内容变化，应用只会改启用清单。')
   if (context && context.name !== profile.binding.name) warnings.push(`将把“${profile.binding.name}”的清单应用到“${context.name}”。`)
@@ -219,6 +214,7 @@ const buildComparison = async (profile: ModProfile, report: CompatibilityReport,
     sourceFileSha256 = await hashFile(context.path)
     previewToken = createHash('sha256').update(canonicalizeShareValue({
       profileDigest: profile.profileDigest,
+      bindings,
       targetPath: normalizeRoot(context.path).toLowerCase(),
       sourceFileSha256,
       game: report.identity,
@@ -258,12 +254,14 @@ const validatePlannerRequest = (value: unknown): string[] => {
 const buildModLoadoutPreview = async (report: CompatibilityReport, contextPath: string, rawRequestedModIds: string[]): Promise<ModLoadoutPlan> => {
   const requestedModIds = validatePlannerRequest(rawRequestedModIds)
   const context = selectContext(report, contextPath)
-  const planned = planModLoadout(report.mods, context?.modIds ?? [], requestedModIds, context?.kind === 'server' ? context.workshopIds : null, report.identity.version)
+  const planned = planModLoadout(report.mods, context?.modIds ?? [], requestedModIds, context?.kind === 'server' ? context.workshopIds : null, report.identity.version, context?.workshopItemsDeclared)
   const blockers = [...planned.blockers]
   const warnings = [...planned.warnings]
   if (!context) blockers.unshift('重新分析后找不到所选存档或服务器配置。')
-  if (!report.identity.jarSha256 || report.identity.status === 'cache-only' || report.identity.status === 'unknown') blockers.push('当前游戏二进制身份无法验证，不能安全计算 MOD 版本与顺序。')
+  if (!hasVerifiedTarget(report)) blockers.push('当前游戏二进制身份无法验证，不能安全计算 MOD 版本与顺序。')
   if (report.modCatalog.completeness === 'partial') blockers.push('统一 MOD 数据库证据不完整，无法安全确认依赖与加载顺序。')
+  const sources = resolveLoadoutSources(report.mods, planned.orderedModIds)
+  if (!blockers.length) blockers.push(...sources.blockers)
   let sourceFileSha256: string | null = null
   let previewToken: string | null = null
   if (context && !blockers.length) {
@@ -273,6 +271,7 @@ const buildModLoadoutPreview = async (report: CompatibilityReport, contextPath: 
       targetPath: normalizeRoot(context.path).toLowerCase(),
       sourceFileSha256,
       game: report.identity,
+      bindings: sources.bindings,
       requestedModIds: planned.requestedModIds,
       orderedModIds: planned.orderedModIds,
       workshopIds: planned.workshopIds

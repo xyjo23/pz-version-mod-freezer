@@ -17,6 +17,8 @@ import type {
 } from '../shared/types'
 import { readGameIdentity } from './game-identity'
 import { buildModCatalog, persistModCatalog } from './mod-catalog'
+import { groupModCandidates } from './mod-sources'
+import { analyzeMapDiagnostics } from './map-diagnostics'
 import { selectEffectiveJavaClassOwners } from './java-archive-analysis'
 import { analyzeLuaSemantics } from './lua-analysis'
 import { analyzeScriptCollection, analyzeScriptSemantics, type ScriptDefinitionCollectionResult, type ScriptSource } from './script-analysis'
@@ -146,9 +148,9 @@ const parseSaveMods = async (filePath: string): Promise<string[]> => {
   }))
 }
 
-const parseIniList = (raw: string, key: string): string[] => {
-  const match = raw.match(new RegExp(`^\\s*${key}\\s*=\\s*(.*?)\\s*$`, 'im'))
-  return match?.[1] ? unique(match[1].split(/[;,]/).map(normalizeModId).filter(Boolean)) : []
+const parseIniList = (raw: string, key: 'Mods' | 'WorkshopItems'): string[] | null => {
+  const match = raw.replace(/^\uFEFF/, '').match(new RegExp(`^[ \\t]*${key}[ \\t]*=(.*)$`, 'im'))
+  return match ? unique(match[1].split(/[;,]/).map(normalizeModId)) : null
 }
 
 const buildContexts = async (
@@ -180,14 +182,16 @@ const buildContexts = async (
     : []
   const servers = await Promise.all(serverFiles.map(async (filePath): Promise<CompatibilityContext> => {
     const raw = await fs.readFile(filePath, 'utf8')
-    const modIds = parseIniList(raw, 'Mods')
-    const workshopIds = parseIniList(raw, 'WorkshopItems')
+    const modIds = parseIniList(raw, 'Mods') ?? []
+    const declaredItems = parseIniList(raw, 'WorkshopItems')
+    const workshopIds = declaredItems ?? []
     return {
       kind: 'server',
       name: path.basename(filePath, path.extname(filePath)),
       path: filePath,
       modIds,
       workshopIds,
+      workshopItemsDeclared: declaredItems !== null,
       missingModIds: modIds.filter((id) => !installedModIds.has(id)),
       missingWorkshopIds: workshopIds.filter((id) => !installedWorkshopIds.has(id))
     }
@@ -361,8 +365,9 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
     roots.add(resolved)
     return true
   })
-  const installedIds = new Set(mods.flatMap((mod) => mod.record.modId && !mod.resolutionIssue ? [mod.record.modId] : []))
-  const workshopIds = new Set(mods.flatMap((mod) => mod.record.workshopId ? [mod.record.workshopId] : []))
+  const byId = groupModCandidates(mods.map((mod) => mod.record))
+  const installedIds = new Set(byId.keys())
+  const workshopIds = new Set(mods.flatMap(({ record }) => !record.sourceIssue && record.workshopId ? [record.workshopId] : []))
   const contexts = await buildContexts(source.cachePath, installedIds, workshopIds)
   const selectedContext = contexts.active ?? (contexts.servers.length === 1 ? contexts.servers[0] : null)
   const scopeLabel = selectedContext
@@ -372,7 +377,7 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
       : '已安装内容清单（没有可确认的启用上下文）'
   const activeOrder = unique(selectedContext?.modIds ?? [])
   const activeSet = new Set(activeOrder)
-  for (const mod of mods) mod.record.active = Boolean(mod.record.modId && activeSet.has(mod.record.modId))
+  for (const { record } of mods) record.active = Boolean(!record.sourceIssue && record.modId && activeSet.has(record.modId))
   const catalogBase = source.source === 'Steam' ? path.dirname(source.outputRoot) : source.outputRoot
   const catalogPath = path.join(catalogBase, 'mod-catalog', `latest-${source.source.toLowerCase()}.json`)
   const modCatalog = await persistModCatalog(await buildModCatalog({
@@ -393,7 +398,7 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
   if (!selectedContext) {
     issues.push(issue('context-missing', 'unknown', 'save', '没有唯一的启用模组上下文', contexts.servers.length > 1 ? `发现 ${contexts.servers.length} 个服务器配置，但当前页面没有指定要分析哪一个；本次只分析已安装内容清单。` : '未找到存档 mods.txt 或唯一服务器配置；本次只分析已安装内容清单。', [source.cachePath, ...contexts.servers.map((server) => server.path)], [], { confidence: 'unverified', impact: '无法准确判断哪些 MOD 会同时加载，因此依赖、顺序和文件覆盖结论不代表某个实际存档或服务器。', action: '后续请选择具体存档或服务器配置后重新分析。', rule: 'CONTEXT-EXPLICIT' }))
   } else if (selectedContext.missingModIds.length) {
-    issues.push(issue('active-mods-missing', 'blocker', selectedContext.kind, '当前分析对象引用了缺失 MOD', `${selectedContext.missingModIds.length} 个 Mod ID 在已扫描内容中没有对应目录。`, [selectedContext.path, ...selectedContext.missingModIds], selectedContext.missingModIds, { impact: `“${selectedContext.name}”不能按配置完整加载这些 MOD。`, action: '恢复缺失的 Workshop 项目或本地 MOD；也可以从该存档/服务器配置中移除对应 Mod ID。', rule: 'CONTEXT-MOD-PRESENT' }))
+    issues.push(issue('active-mods-missing', 'blocker', selectedContext.kind, '当前分析对象引用了缺失 MOD', `${selectedContext.missingModIds.length} 个 Mod ID 在当前游戏版本下没有可识别的来源。`, [selectedContext.path, ...selectedContext.missingModIds], selectedContext.missingModIds, { impact: `“${selectedContext.name}”不能按配置完整加载这些 MOD。`, action: '恢复缺失的 Workshop 项目或本地 MOD；也可以从该存档/服务器配置中移除对应 Mod ID。', rule: 'CONTEXT-MOD-PRESENT' }))
   } else {
     issues.push(issue('active-mods-resolved', 'pass', selectedContext.kind, '启用列表中的 Mod ID 均可解析', `${activeOrder.length} 个不重复 Mod ID 均在当前内容中找到。`, [selectedContext.path], [], { rule: 'CONTEXT-MOD-PRESENT' }))
   }
@@ -405,11 +410,10 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
     }
   }
 
-  const byId = new Map<string, ResolvedMod[]>()
   for (const mod of mods) {
     if (mod.resolutionIssue) {
-      const isActive = Boolean(mod.record.modId && activeSet.has(mod.record.modId))
-      issues.push(issue(`version-layer-missing-${mod.record.key}`, isActive ? 'blocker' : 'warning', 'version', `没有适用于当前游戏的 MOD 内容层：${mod.record.name}`, mod.resolutionIssue, [mod.record.rootPath, ...mod.record.variants], mod.record.modId ? [mod.record.modId] : [], { confidence: 'confirmed', appliesToScope: isActive || selectedContext === null, impact: isActive ? '当前分析对象要求启用该 Mod ID，但游戏版本目录规则找不到可加载内容。' : '该目录目前不会为当前游戏版本提供有效内容。', action: '安装包含 common 或不高于当前游戏版本的对应版本目录；也可以停用该 Mod ID。', rule: 'B42-COMPATIBLE-LAYER' }))
+      const isActive = Boolean(mod.record.modId && activeSet.has(mod.record.modId) && !installedIds.has(mod.record.modId))
+      issues.push(issue(`version-layer-missing-${mod.record.key}`, isActive ? 'blocker' : 'warning', 'version', `没有适用于当前游戏的 MOD 内容层：${mod.record.name}`, mod.resolutionIssue, [mod.record.rootPath, ...mod.record.variants], mod.record.modId ? [mod.record.modId] : [], { confidence: 'confirmed', appliesToScope: isActive || selectedContext === null, impact: isActive ? '当前分析对象要求启用该 Mod ID，但游戏版本目录规则找不到可加载内容。' : '该目录目前不会为当前游戏版本提供有效内容。', action: isActive ? '请核对作者提供的版本和目录结构。' : '此目录仅保留在安装清单中，无需为此更改订阅。', rule: 'B42-COMPATIBLE-LAYER' }))
       continue
     }
     if (mod.metadataError) {
@@ -420,14 +424,11 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
       issues.push(issue(`missing-id-${mod.record.key}`, 'warning', 'dependency', `MOD 元数据缺少 id：${mod.record.name}`, '没有可用于游戏启用列表的运行时 Mod ID。', [mod.record.rootPath], [], { confidence: 'confirmed', appliesToScope: selectedContext === null, impact: '该目录无法与存档或服务器中的 Mod ID 建立可靠对应。', action: '检查所选 B42 版本目录中的 mod.info 是否完整。', rule: 'MOD-ID-PRESENT' }))
       continue
     }
-    const group = byId.get(mod.record.modId) ?? []
-    group.push(mod)
-    byId.set(mod.record.modId, group)
   }
   for (const [modId, group] of byId) {
     if (group.length > 1) {
       const isActive = Boolean(selectedContext && activeSet.has(modId))
-      issues.push(issue(`duplicate-${modId}`, isActive ? 'blocker' : 'warning', 'dependency', `多个目录声明同一个 Mod ID：${modId}`, `${group.length} 个目录声明了相同运行时标识。${isActive ? '该 ID 位于当前启用列表中。' : '当前没有证据表明这些目录会同时加载。'}`, group.map((mod) => mod.record.rootPath), [modId], { confidence: 'confirmed', appliesToScope: isActive || selectedContext === null, impact: isActive ? '游戏无法仅凭 Mod ID 明确区分应该加载哪一个目录。' : '如果以后启用该 Mod ID，实际选中的目录可能不明确。', action: '只保留与目标游戏版本对应的一个目录，或核对作者提供的安装说明。', rule: 'MOD-ID-UNIQUE' }))
+      issues.push(issue(`duplicate-${modId}`, isActive ? 'blocker' : 'warning', 'dependency', `多个目录声明同一个 Mod ID：${modId}`, `${group.length} 个目录声明了相同运行时标识。${isActive ? '该 ID 位于当前启用列表中。' : '当前没有证据表明这些目录会同时加载。'}`, group.map((mod) => mod.rootPath), [modId], { confidence: 'confirmed', appliesToScope: isActive || selectedContext === null, impact: isActive ? '游戏无法仅凭 Mod ID 明确区分应该加载哪一个目录。' : '如果以后启用该 Mod ID，实际选中的目录可能不明确。', action: '只保留与目标游戏版本对应的一个目录，或核对作者提供的安装说明。', rule: 'MOD-ID-UNIQUE' }))
     }
   }
 
@@ -441,7 +442,7 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
 
   const versionKey = gameVersionKey(source.identity.version)
   const hasSelectedContext = selectedContext !== null
-  const chosenMods = (hasSelectedContext ? mods.filter((mod) => mod.record.modId && activeSet.has(mod.record.modId)) : mods).filter((mod) => !mod.resolutionIssue)
+  const chosenMods = mods.filter(({ record }) => !record.sourceIssue && (!hasSelectedContext || record.active))
   const chosenById = new Map(chosenMods.flatMap((mod) => mod.record.modId ? [[mod.record.modId, mod] as const] : []))
   const dependencies = new Map<string, string[]>()
   for (const mod of chosenMods) {
@@ -458,8 +459,8 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
       issues.push(issue(`version-bound-${id}`, 'blocker', 'version', `作者声明的版本范围不包含当前游戏：${id}`, `当前游戏 ${source.identity.version}；mod.info 声明 ${mod.record.versionMin ?? '不限'} ～ ${mod.record.versionMax ?? '不限'}。`, [mod.record.rootPath], [id], { confidence: 'confirmed', impact: '游戏会把该 MOD 视为不适用于当前版本，或该 MOD 可能依赖其他版本的接口。', action: '安装适用于当前游戏版本的 MOD 变体。', rule: 'MOD-VERSION-RANGE' }))
     }
     for (const required of mod.record.require) {
-      if (!hasSelectedContext ? !chosenById.has(required) : !activeSet.has(required)) {
-        issues.push(issue(`missing-dependency-${id}-${required}`, 'blocker', 'dependency', `依赖未满足：${id} 需要 ${required}`, chosenById.has(required) ? '依赖目录已安装，但没有出现在当前启用列表中。' : '当前扫描内容中没有找到依赖目录。', [mod.record.rootPath], [id, required], { confidence: 'confirmed', impact: `${id} 不能按 mod.info 声明的前置条件加载。`, action: `安装并启用 ${required}，或停用 ${id}。`, rule: 'MOD-REQUIRE-SATISFIED' }))
+      if (!chosenById.has(required)) {
+        issues.push(issue(`missing-dependency-${id}-${required}`, 'blocker', 'dependency', `依赖未满足：${id} 需要 ${required}`, installedIds.has(required) ? '依赖目录已安装，但没有出现在当前启用列表中。' : '当前游戏版本没有可识别的依赖来源。', [mod.record.rootPath], [id, required], { confidence: 'confirmed', impact: `${id} 不能按 mod.info 声明的前置条件加载。`, action: `安装并启用 ${required}，或停用 ${id}。`, rule: 'MOD-REQUIRE-SATISFIED' }))
       }
     }
   }
@@ -580,7 +581,7 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
   if (files.semanticSafeTranslationCount) issues.push(issue('translation-keys-disjoint', 'pass', 'files', '翻译容器的键互不冲突', `${files.semanticSafeTranslationCount} 个同路径翻译文件虽然字节不同，但解析后没有发现同键不同值。`, [], [], { confidence: 'confirmed', rule: 'FILE-TRANSLATION-KEYS-DISJOINT' }))
   if (files.semanticSafeScriptCount) issues.push(issue('script-definitions-disjoint', 'pass', 'files', '同路径游戏脚本没有实体定义冲突', `${files.semanticSafeScriptCount} 个同路径脚本虽然字节不同，但 module 与实体定义键互不冲突或定义内容一致。`, [], [], { confidence: 'confirmed', rule: 'PZ-SCRIPT-DEFINITIONS-DISJOINT' }))
   if (files.baseOverrideCount) issues.push(issue('base-overrides', 'unknown', 'files', '检测到 MOD 使用了原版已有路径', `${files.baseOverrideCount} 个有效路径同时存在于游戏目录；这只是覆盖事实，不足以证明不兼容。`, [source.gamePath], [], { confidence: 'confirmed', impact: '可能是有意修改原版资源，也可能在游戏更新后需要适配。', action: '结合具体路径、MOD 说明和实际运行日志判断；不要仅凭数量删除 MOD。', rule: 'BASE-PATH-OVERRIDE' }))
-  const scopedCatalogMods = hasSelectedContext ? modCatalog.mods.filter((mod) => mod.active) : modCatalog.mods
+  const scopedCatalogMods = modCatalog.mods.filter((mod) => !mod.version.resolutionIssue && (!hasSelectedContext || mod.active))
   const scopedCatalogIds = new Set(scopedCatalogMods.map((mod) => mod.catalogId))
   const catalogById = new Map(modCatalog.mods.map((mod) => [mod.catalogId, mod]))
   const javaArchives = scopedCatalogMods.flatMap((mod) => mod.content.javaArchives.map((archive) => ({ mod, archive })))
@@ -655,6 +656,7 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
       : issue('tiledef-coverage-incomplete', 'unknown', 'conflict', 'tiledef 检查没有覆盖缺失 MOD', `已检查当前可读取的 ${tileNumbers.size} 个编号；缺失 MOD 的编号未知。`, [selectedContext!.path], selectedContext!.missingModIds, { confidence: 'unverified', impact: '当前结果不能排除缺失 MOD 恢复后出现 tiledef 编号重复。', action: '恢复缺失 MOD 后重新分析。', rule: 'TILEDEF-COVERAGE' }))
   }
 
+  issues.push(...await analyzeMapDiagnostics(source.cachePath, source.identity.version))
   issues.sort((left, right) => severityRank[left.severity] - severityRank[right.severity] || left.title.localeCompare(right.title, 'zh-CN'))
   const scopedIssues = issues.filter((entry) => entry.appliesToScope)
   const blockers = scopedIssues.filter((entry) => entry.severity === 'blocker').length
@@ -736,7 +738,8 @@ export const analyzeCompatibility = async (): Promise<CompatibilityReport> => {
     limitations: [
       selectedContext ? `本报告的主要结论只适用于“${scopeLabel}”。` : '没有唯一启用上下文，因此依赖和覆盖分析只能描述已安装内容，不能代表某个实际存档或服务器。',
       ...(selectedContext?.missingModIds.length ? [`${selectedContext.missingModIds.length} 个缺失 Mod ID 没有文件可供解析；它们的依赖、互斥、tiledef 和文件覆盖不在已完成扫描内。`] : []),
-      '静态分析不会执行 Lua、Java 或本地二进制代码；反射、动态类生成、类加载器先后和 Mixin 实际应用仍需运行日志验证。',
+      '地图诊断最多读取 console.txt 末尾 8 MiB。最近一次载入可能来自其他存档，日志结果单独展示，不计入当前配置结论。',
+      '静态分析不会执行 Lua、Java 或本地二进制代码。反射、动态类生成、类加载器先后和 Mixin 实际应用仍需运行日志验证。',
       '多个 MOD 的 Lua 相对路径相同不等于互相覆盖；只有静态证据确认同名写入或注册差异时才提升为警告。',
       '全局脚本索引只覆盖当前分析范围内实际生效且能完整解析的文件；未解析文件会单独列为待验证。',
       '跨版本 Class 或同路径文件内容变化不会自动解释为不兼容；只有类移除、脚本实体交集和精确旧版原文件副本会提升为警告。'

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.9.3 - 2026-12-20
+
+- Distinguished the B42 MOD sources the game can discover from legacy inventory entries. Preserved common-only MODs, version selection and genuine duplicate safeguards.
+- Fixed Workshop ID inference for save profiles, preserved explicit server lists and rejected outdated sources when applying a preview.
+- Added separate log diagnostics for building ID differences, duplicate rooms and invalid map references. These findings do not affect the selected configuration's compatibility verdict.
+
 ## 0.9.2 - 2026-12-19
 
 - Restricted Windows packages to production entry points and assets. Removed three game class files and test scripts inadvertently bundled in 0.9.1.

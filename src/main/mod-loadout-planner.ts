@@ -1,5 +1,6 @@
 import type { CompatibilityModRecord } from '../shared/types'
-import { gameVersionKey } from './mod-resolver'
+import { modVersionIssue } from './mod-resolver'
+import { groupModCandidates, unresolvedModSource } from './mod-sources'
 
 export type PlannedLoadout = {
   requestedModIds: string[]
@@ -17,18 +18,18 @@ export type PlannedLoadout = {
 const unique = (values: string[]): string[] => [...new Set(values)]
 const sequenceEqual = (left: string[], right: string[]): boolean => left.length === right.length && left.every((value, index) => value === right[index])
 
-export const planModLoadout = (mods: CompatibilityModRecord[], currentModIds: string[], rawRequestedModIds: string[], currentWorkshopIds: string[] | null = null, targetVersion?: string): PlannedLoadout => {
+export const planModLoadout = (
+  mods: CompatibilityModRecord[], currentModIds: string[], rawRequestedModIds: string[],
+  currentWorkshopIds: string[] | null = null, targetVersion?: string,
+  workshopItemsDeclared = Boolean(currentWorkshopIds?.length)
+): PlannedLoadout => {
   const requestedModIds = unique(rawRequestedModIds.map((id) => id.trim()).filter(Boolean))
   const blockers: string[] = []
   const warnings: string[] = []
   if (requestedModIds.length !== rawRequestedModIds.length) blockers.push('目标清单包含空白或重复 Mod ID。')
-  const byId = new Map<string, CompatibilityModRecord[]>()
-  for (const mod of mods) {
-    if (!mod.modId) continue
-    const records = byId.get(mod.modId) ?? []
-    records.push(mod)
-    byId.set(mod.modId, records)
-  }
+  const byId = groupModCandidates(mods)
+  const unresolved = unresolvedModSource(mods)
+  if (unresolved) blockers.push(unresolved)
   const desired = new Set(requestedModIds)
   const autoAddedDependencies: string[] = []
   const queue = [...requestedModIds]
@@ -39,7 +40,8 @@ export const planModLoadout = (mods: CompatibilityModRecord[], currentModIds: st
     inspected.add(modId)
     const records = byId.get(modId) ?? []
     if (!records.length) {
-      blockers.push(`Mod ID “${modId}”当前未安装。`)
+      const excluded = mods.find((mod) => mod.modId === modId && mod.sourceIssue)
+      blockers.push(`Mod ID “${modId}”${excluded?.sourceIssue ?? '当前未安装。'}`)
       continue
     }
     if (records.length > 1) {
@@ -61,23 +63,14 @@ export const planModLoadout = (mods: CompatibilityModRecord[], currentModIds: st
   if (autoAddedDependencies.length) warnings.push(`已自动补入 ${autoAddedDependencies.length} 个必需依赖。`)
 
   const selectedIds = [...desired]
-  const targetVersionKey = targetVersion ? gameVersionKey(targetVersion) : -1
   for (const modId of selectedIds) {
     const record = byId.get(modId)?.length === 1 ? byId.get(modId)![0] : null
     if (!record) continue
-    if (record.variants.length > 0 && !record.selectedVersion) {
+    if (record.sourceIssue === undefined && record.variants.length > 0 && !record.selectedVersion && !record.hasCommon) {
       blockers.push(`“${modId}”没有适用于游戏 ${targetVersion ?? '当前版本'} 的 B42 内容层。`)
     }
-    if (!record.versionMin && !record.versionMax) continue
-    const minimum = record.versionMin ? gameVersionKey(record.versionMin) : -1
-    const maximum = record.versionMax ? gameVersionKey(record.versionMax) : -1
-    if (targetVersionKey < 0 || (record.versionMin && minimum < 0) || (record.versionMax && maximum < 0)) {
-      blockers.push(`“${modId}”的游戏版本范围无法验证。`)
-      continue
-    }
-    if ((record.versionMin && targetVersionKey < minimum) || (record.versionMax && targetVersionKey > maximum)) {
-      blockers.push(`“${modId}”声明支持 ${record.versionMin ?? '不限'} ～ ${record.versionMax ?? '不限'}，不包含当前游戏 ${targetVersion}。`)
-    }
+    const problem = record.sourceUncertainty || modVersionIssue(record, targetVersion)
+    if (problem) blockers.push(`“${modId}”${problem}`)
   }
   const conflictPairs = new Set<string>()
   for (const modId of selectedIds) {
@@ -133,11 +126,22 @@ export const planModLoadout = (mods: CompatibilityModRecord[], currentModIds: st
     orderedModIds.push(...cycleIds)
   }
 
-  const workshopIds = unique(orderedModIds.flatMap((modId) => {
-    const record = byId.get(modId)?.length === 1 ? byId.get(modId)![0] : null
-    return record?.workshopId ? [record.workshopId] : []
-  }))
   const currentSet = new Set(currentModIds)
+  // A server can include additional Workshop projects and a deliberately
+  // different order. Keep that list, only appending newly requested sources.
+  const projects = new Set(currentWorkshopIds ?? [])
+  const declared = new Set(projects)
+  for (const id of orderedModIds) {
+    const candidates = byId.get(id)
+    const record = candidates?.length === 1 ? candidates[0] : null
+    if (!record?.workshopId || record.sourceUncertainty) continue
+    if (workshopItemsDeclared && currentSet.has(id) && !declared.has(record.workshopId)) {
+      blockers.push(`服务器的 WorkshopItems 未包含“${id}”对应的工坊号 ${record.workshopId}，请先核对现有来源。`)
+    } else {
+      projects.add(record.workshopId)
+    }
+  }
+  const workshopIds = [...projects]
   const desiredSet = new Set(orderedModIds)
   const addedModIds = orderedModIds.filter((id) => !currentSet.has(id))
   const removedModIds = currentModIds.filter((id) => !desiredSet.has(id))

@@ -356,6 +356,11 @@ export type CompatibilityModRecord = {
   workshopId: string | null
   source: 'Workshop' | 'Local'
   rootPath: string
+  /** Excluded by this build's directory layout, retained for inventory. */
+  sourceIssue?: string | null
+  /** Discoverable but unsafe to infer automatically (e.g. unknown version or invalid range). */
+  sourceUncertainty?: string | null
+  hasCommon?: boolean
   selectedVersion: string | null
   variants: string[]
   versionMin: string | null
@@ -446,6 +451,8 @@ export type ModCatalogEntry = {
     minimum: string | null
     maximum: string | null
     resolutionIssue: string | null
+    sourceUncertainty?: string | null
+    hasCommon?: boolean
   }
   dependencies: {
     require: string[]
@@ -697,6 +704,7 @@ export type CompatibilityContext = {
   path: string
   modIds: string[]
   workshopIds: string[]
+  workshopItemsDeclared?: boolean
   missingModIds: string[]
   missingWorkshopIds: string[]
 }

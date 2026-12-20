@@ -15,6 +15,7 @@ import type {
   SharePackageMod
 } from '../shared/types'
 import { analyzeCompatibility } from './compatibility-service'
+import { groupModCandidates, unresolvedModSource } from './mod-sources'
 import { analyzeIntegrity } from './integrity-service'
 import { executeMigration } from './migration-service'
 import { atomicWriteFileIfChanged, atomicWriteJsonIfChanged } from './safe-write'
@@ -93,9 +94,13 @@ const buildSharePackage = async (): Promise<{ envelope: SharePackageEnvelopeV1; 
   if (!context) throw new Error('没有唯一的存档或服务器启用上下文，无法制作可复现的共享清单。')
   if (context.missingModIds.length || context.missingWorkshopIds.length) throw new Error('启用上下文仍引用缺失内容，不能制作共享清单。')
 
+  const unknownSource = unresolvedModSource(compatibility.mods)
+  if (unknownSource) throw new Error(unknownSource)
+  const byId = groupModCandidates(compatibility.mods)
   const activeRecords = context.modIds.map((modId) => {
-    const matches = compatibility.mods.filter((mod) => mod.modId === modId)
+    const matches = byId.get(modId) ?? []
     if (matches.length !== 1) throw new Error(`Mod ID “${modId}”对应 ${matches.length} 个内容根，无法唯一复现。`)
+    if (matches[0].sourceUncertainty) throw new Error(`Mod ID “${modId}”${matches[0].sourceUncertainty}`)
     return matches[0]
   })
   const fingerprints = new Map<string, Promise<DirectoryFingerprint>>()
@@ -211,7 +216,17 @@ export const inspectSharePackageAt = async (filePath: string): Promise<SharePack
     const localMods: LocalShareModEvidence[] = []
     const fingerprintFailures: string[] = []
     const expectedIds = new Set(manifest.mods.map((mod) => mod.modId))
-    for (const candidate of compatibility.mods.filter((mod) => Boolean(mod.modId && expectedIds.has(mod.modId)))) {
+    const unknownSource = unresolvedModSource(compatibility.mods)
+    if (unknownSource) fingerprintFailures.push(unknownSource)
+    const byId = groupModCandidates(compatibility.mods)
+    for (const id of expectedIds) {
+      const candidates = byId.get(id) ?? []
+      if (!candidates.length) continue
+      if (candidates.length > 1 || candidates[0].sourceUncertainty) {
+        fingerprintFailures.push(`${id}：${candidates.length > 1 ? '存在多个候选来源' : candidates[0].sourceUncertainty}`)
+        continue
+      }
+      const candidate = candidates[0]
       try {
         const root = path.resolve(candidate.rootPath).toLowerCase()
         let current = fingerprintCache.get(root)
@@ -231,7 +246,7 @@ export const inspectSharePackageAt = async (filePath: string): Promise<SharePack
       integrityBlocked: integrity.verdict === 'blocker',
       identity: compatibility.identity,
       mods: localMods,
-      workshopIds: [...new Set(compatibility.mods.flatMap((mod) => mod.workshopId ? [mod.workshopId] : []))]
+      workshopIds: [...new Set(compatibility.mods.flatMap((mod) => !mod.sourceIssue && mod.workshopId ? [mod.workshopId] : []))]
     })
     findings.push(...reconstruction.findings)
   } catch (error) {

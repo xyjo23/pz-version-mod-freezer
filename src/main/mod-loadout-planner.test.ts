@@ -41,6 +41,23 @@ test('规划器不把仅安装但未选中的互斥项误报为冲突', () => {
   assert.deepEqual(result.orderedModIds, ['A'])
 })
 
+test('服务器保留显式工坊顺序和额外项目，仅追加新 MOD 所需的工坊号', () => {
+  const mods = [mod('Lib', { workshopId: '200' }), mod('Car', { workshopId: '300' }), mod('Bus', { workshopId: '400' })]
+  const current = ['Lib', 'Car']
+  const explicit = ['300', '100', '200']
+  const unchanged = planModLoadout(mods, current, current, explicit)
+  assert.deepEqual(unchanged.workshopIds, explicit)
+  assert.equal(unchanged.workshopOrderChanged, false)
+  assert.deepEqual(unchanged.blockers, [])
+  assert.deepEqual(planModLoadout(mods, current, ['Lib', 'Bus'], explicit).workshopIds, [...explicit, '400'])
+  assert.deepEqual(planModLoadout(mods, current, current, [], '42.23', false).workshopIds, ['200', '300'])
+  for (const stale of [[], ['300', '100']]) {
+    const plan = planModLoadout(mods, current, current, stale, '42.23', true)
+    assert(plan.blockers.some((reason) => reason.includes('200')))
+    assert.deepEqual(plan.workshopIds, stale)
+  }
+})
+
 test('规划器阻断无可用 B42 层和不兼容或无法解析的版本范围', () => {
   const result = planModLoadout([
     mod('FutureOnly', { selectedVersion: null, variants: ['42.30'] }),

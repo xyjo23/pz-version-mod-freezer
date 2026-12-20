@@ -23,12 +23,12 @@ test('快速迁移仅复制可变数据，并递归保留启用 MOD 的依赖', 
     await write(path.join(cachePath, 'options.ini'), 'fullscreen=true')
     await write(path.join(cachePath, 'Saves', 'Sandbox', 'Round2', 'mods.txt'), 'VERSION = 1,\nmods\n{\n mod = Mod.A,\n}')
     await write(path.join(cachePath, 'logs', 'debug.log'), 'generated')
-    await write(path.join(cachePath, 'mods', 'A', 'mod.info'), 'name=A\nid=Mod.A\nrequire=Mod.B')
-    await write(path.join(cachePath, 'mods', 'A', 'media', 'a.lua'), 'return "a"')
-    await write(path.join(cachePath, 'mods', 'B', 'mod.info'), 'name=B\nid=Mod.B')
-    await write(path.join(cachePath, 'mods', 'B', 'media', 'b.lua'), 'return "b"')
-    await write(path.join(cachePath, 'mods', 'C', 'mod.info'), 'name=C\nid=Mod.C')
-    await write(path.join(cachePath, 'mods', 'C', 'media', 'c.lua'), 'return "c"')
+    await write(path.join(cachePath, 'mods', 'A', 'common', 'mod.info'), 'name=A\nid=Mod.A\nrequire=Mod.B')
+    await write(path.join(cachePath, 'mods', 'A', 'common', 'media', 'a.lua'), 'return "a"')
+    await write(path.join(cachePath, 'mods', 'B', 'common', 'mod.info'), 'name=B\nid=Mod.B')
+    await write(path.join(cachePath, 'mods', 'B', 'common', 'media', 'b.lua'), 'return "b"')
+    await write(path.join(cachePath, 'mods', 'C', 'common', 'mod.info'), 'name=C\nid=Mod.C')
+    await write(path.join(cachePath, 'mods', 'C', 'common', 'media', 'c.lua'), 'return "c"')
 
     const config: FreezeConfig = {
       ManagerRoot: root,
@@ -54,8 +54,8 @@ test('快速迁移仅复制可变数据，并递归保留启用 MOD 的依赖', 
     assert.equal(await fs.readFile(path.join(targetCache, 'options.ini'), 'utf8'), 'fullscreen=true')
     assert.equal(await fs.readFile(path.join(targetCache, 'Saves', 'Sandbox', 'Round2', 'mods.txt'), 'utf8'), 'VERSION = 1,\nmods\n{\n mod = Mod.A,\n}')
     await assert.rejects(fs.access(path.join(targetCache, 'logs', 'debug.log')))
-    assert.equal(await fs.readFile(path.join(targetCache, 'mods', 'A', 'media', 'a.lua'), 'utf8'), 'return "a"')
-    assert.equal(await fs.readFile(path.join(targetCache, 'mods', 'B', 'media', 'b.lua'), 'utf8'), 'return "b"')
+    assert.equal(await fs.readFile(path.join(targetCache, 'mods', 'A', 'common', 'media', 'a.lua'), 'utf8'), 'return "a"')
+    assert.equal(await fs.readFile(path.join(targetCache, 'mods', 'B', 'common', 'media', 'b.lua'), 'utf8'), 'return "b"')
     await assert.rejects(fs.access(path.join(targetCache, 'mods', 'C')))
 
     await fs.writeFile(path.join(targetCache, 'options.ini'), 'fullscreen=false', 'utf8')

@@ -10,11 +10,36 @@ import { ZipFile } from 'yazl'
 import type { GameIdentity } from '../shared/types'
 import { buildModCatalog, persistModCatalog } from './mod-catalog'
 import { discoverLocalMods } from './mod-resolver'
+import { buildModCenterSnapshot } from './mod-center-model'
 
 const write = async (filePath: string, contents: string | Buffer): Promise<void> => {
   await fs.mkdir(path.dirname(filePath), { recursive: true })
   await fs.writeFile(filePath, contents)
 }
+
+test('旧版仅在安装清单保留，MOD 中心用目标版本建立依赖和重复来源统计', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-catalog-candidates-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  await write(path.join(root, 'WS100__Old', 'mod.info'), 'id=Library\nrequire=Legacy')
+  await write(path.join(root, 'WS200__New', 'common', 'mod.info'), 'id=Library')
+  await write(path.join(root, 'Car', '42', 'mod.info'), 'id=Car\nrequire=Library')
+  const mods = await discoverLocalMods(root, identity.version)
+  for (const mod of mods) mod.record.active = true
+  const catalog = await buildModCatalog({ source: 'Frozen', sourceLabel: 'fixture', catalogPath: path.join(root, 'catalog.json'), game: identity, mods })
+  const center = buildModCenterSnapshot(catalog)
+  const old = center.mods.find((m) => m.workshopId === '100')!
+  const current = center.mods.find((m) => m.workshopId === '200')!
+  assert.equal(catalog.completeness, 'complete')
+  assert.equal(center.mods.length, 3)
+  assert.equal(center.summary.activeMods, 2)
+  assert.equal(center.summary.duplicateModIds, 0)
+  assert.equal(center.summary.missingDependencies, 0)
+  assert.deepEqual(catalog.indexes.byModId.Library, [current.catalogId])
+  assert.deepEqual(catalog.indexes.byWorkshopId['100'], [old.catalogId])
+  assert.deepEqual(old.dependencies.requiredBy, [])
+  assert.deepEqual(current.dependencies.requiredBy.map((m) => m.modId), ['Car'])
+  assert(old.flags.unresolved && !old.active && !current.flags.unresolved && current.active)
+})
 
 const writeJar = async (filePath: string): Promise<void> => {
   await fs.mkdir(path.dirname(filePath), { recursive: true })
@@ -45,8 +70,8 @@ test('统一数据库记录 B42 生效层、文件哈希、二进制和依赖索
       'require=Catalog.Base',
       'loadModAfter=Catalog.Base'
     ].join('\n'))
-    await write(path.join(modsRoot, 'Base', 'mod.info'), 'name=Base\nid=Catalog.Base')
-    await write(path.join(modsRoot, 'Base', 'media', 'scripts', 'items.txt'), 'module Base {}')
+    await write(path.join(modsRoot, 'Base', 'common', 'mod.info'), 'name=Base\nid=Catalog.Base')
+    await write(path.join(modsRoot, 'Base', 'common', 'media', 'scripts', 'items.txt'), 'module Base {}')
 
     const mods = await discoverLocalMods(modsRoot, identity.version)
     for (const mod of mods) mod.record.active = true
@@ -104,8 +129,8 @@ test('重复 Mod ID 在索引中保留全部来源而不是覆盖', async () => 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-mod-catalog-duplicate-'))
   try {
     const modsRoot = path.join(root, 'mods')
-    await write(path.join(modsRoot, 'A', 'mod.info'), 'name=A\nid=Catalog.Duplicate')
-    await write(path.join(modsRoot, 'B', 'mod.info'), 'name=B\nid=Catalog.Duplicate')
+    await write(path.join(modsRoot, 'A', 'common', 'mod.info'), 'name=A\nid=Catalog.Duplicate')
+    await write(path.join(modsRoot, 'B', 'common', 'mod.info'), 'name=B\nid=Catalog.Duplicate')
     const mods = await discoverLocalMods(modsRoot, identity.version)
     const catalog = await buildModCatalog({ source: 'Frozen', sourceLabel: 'fixture', catalogPath: path.join(root, 'catalog.json'), game: identity, mods })
     assert.equal(catalog.indexes.byModId['Catalog.Duplicate'].length, 2)

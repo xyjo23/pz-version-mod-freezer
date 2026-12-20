@@ -129,6 +129,8 @@ const logicalCatalogDigest = (game: GameIdentity, javaRuntime: ModCatalog['javaR
       modId: mod.modId,
       workshopId: mod.workshopId,
       active: mod.active,
+      sourceIssue: mod.version.resolutionIssue,
+      sourceUncertainty: mod.version.sourceUncertainty,
       selected: mod.version.selected,
       dependencies: mod.dependencies,
       metadataSha256: mod.metadata.sha256,
@@ -219,11 +221,12 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string): Promise<ModC
   }
   const evidence = [
     `目标游戏版本：${targetVersion}`,
-    `生效层：${mod.layers.join(' + ') || '无可用层'}`,
+    `${mod.resolutionIssue ? '归档层' : '生效层'}：${mod.layers.join(' + ') || '无可用层'}`,
     `mod.info：${mod.metadataPath ?? '未找到'}`,
     `已取得 SHA-256 的有效普通文件：${files.length}`,
     ...(mod.metadataError ? [`mod.info 读取异常：${mod.metadataError}`] : []),
     ...(mod.resolutionIssue ? [`版本目录解析：${mod.resolutionIssue}`] : []),
+    ...(mod.record.sourceUncertainty ? [mod.record.sourceUncertainty] : []),
     ...(skippedLinks.length ? [`跳过目录联接/符号链接：${skippedLinks.length}`] : []),
     ...(unreadable.length ? [`无法取得完整证据：${unreadable.length} 项`] : []),
     ...(javaArchives.length ? [`JAR 内部静态解析：${javaArchives.reduce((sum, archive) => sum + archive.classes, 0)} 个 Class`] : []),
@@ -237,7 +240,7 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string): Promise<ModC
     workshopId: mod.record.workshopId,
     source: mod.record.source,
     rootPath: mod.record.rootPath,
-    active: mod.record.active,
+    active: !mod.resolutionIssue && mod.record.active,
     version: {
       target: targetVersion,
       selected: mod.record.selectedVersion,
@@ -245,7 +248,9 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string): Promise<ModC
       layers: mod.layers,
       minimum: mod.record.versionMin,
       maximum: mod.record.versionMax,
-      resolutionIssue: mod.resolutionIssue
+      resolutionIssue: mod.resolutionIssue,
+      sourceUncertainty: mod.record.sourceUncertainty,
+      hasCommon: mod.record.hasCommon
     },
     dependencies: {
       require: mod.record.require,
@@ -277,11 +282,12 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
   for (const mod of [...options.mods].sort((left, right) => left.record.rootPath.localeCompare(right.record.rootPath, 'en'))) {
     mods.push(await buildEntry(mod, options.game.version))
   }
-  const byModId = mapIndex(mods.map((mod) => [mod.modId, mod.catalogId]))
+  const candidates = mods.filter((mod) => !mod.version.resolutionIssue)
+  const byModId = mapIndex(candidates.map((mod) => [mod.modId, mod.catalogId]))
   const byWorkshopId = mapIndex(mods.map((mod) => [mod.workshopId, mod.catalogId]))
-  const requiredBy = mapIndex(mods.flatMap((mod) => mod.dependencies.require.map((required) => [required, mod.catalogId] as [string, string])))
+  const requiredBy = mapIndex(candidates.flatMap((mod) => mod.dependencies.require.map((required) => [required, mod.catalogId] as [string, string])))
   const javaClassOwnersMap = new Map<string, ModCatalog['indexes']['javaClassOwners'][string]>()
-  for (const mod of mods) for (const archive of mod.content.javaArchives) for (const definition of archive.definedClasses) {
+  for (const mod of candidates) for (const archive of mod.content.javaArchives) for (const definition of archive.definedClasses) {
     const owners = javaClassOwnersMap.get(definition.name) ?? []
     owners.push({ catalogId: mod.catalogId, archivePath: archive.relativePath, sha256: definition.sha256, release: definition.release, multiRelease: archive.manifest.multiRelease })
     javaClassOwnersMap.set(definition.name, owners)
@@ -290,7 +296,7 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
   const indexes = { byModId, byWorkshopId, requiredBy, javaClassOwners }
   const unreadable = mods.reduce((sum, mod) => sum + mod.content.unreadable.length + (mod.metadata.readError ? 1 : 0), 0)
   const skippedLinks = mods.reduce((sum, mod) => sum + mod.content.skippedLinks.length, 0)
-  const unresolved = mods.filter((mod) => Boolean(mod.version.resolutionIssue) || !mod.modId).length
+  const unresolved = candidates.filter((mod) => !mod.modId).length
   const javaArchiveErrors = mods.reduce((sum, mod) => sum + mod.content.javaArchives.reduce((archiveSum, archive) => archiveSum + archive.errors.length, 0), 0)
   const duplicateJavaClasses = Object.values(javaClassOwners).filter((owners) => new Set(selectEffectiveJavaClassOwners(owners, javaRuntime?.major ?? null).map((owner) => owner.catalogId)).size > 1).length
   const catalog: ModCatalog = {
@@ -306,8 +312,8 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
     completeness: unreadable || skippedLinks || unresolved || javaArchiveErrors ? 'partial' : 'complete',
     summary: {
       discoveredMods: mods.length,
-      resolvedMods: mods.length - unresolved,
-      unresolvedMods: unresolved,
+      resolvedMods: candidates.length - unresolved,
+      unresolvedMods: mods.length - candidates.length + unresolved,
       activeMods: mods.filter((mod) => mod.active).length,
       uniqueModIds: Object.keys(byModId).length,
       workshopProjects: Object.keys(byWorkshopId).length,
@@ -328,7 +334,7 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
     },
     indexes,
     methodology: [
-      '按实际游戏 major.minor 规则选择 B42 common 与最高可用版本目录。',
+      'B42 普通模式按 common 和最高可用版本层识别 MOD。仅根目录的旧版保留在清单中，不计入可用 ID、重复来源或依赖关系。',
       '后加载版本层覆盖 common 同路径文件；覆盖关系逐项保留。',
       '每个有效普通文件都在大小和修改时间稳定的窗口内计算 SHA-256。',
       'JAR 采用受限 ZIP 流读取，解析 Class 常量池、类版本、native 方法、PZ API 引用和 Mixin 静态痕迹；不会加载任何类。',
@@ -340,7 +346,7 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
       ...(javaArchiveErrors ? [`JAR 内部解析记录了 ${javaArchiveErrors} 个错误，因此数据库标记为 partial。`] : []),
       ...(unreadable ? [`${unreadable} 项内容无法完整读取，因此数据库标记为 partial。`] : []),
       ...(skippedLinks ? [`${skippedLinks} 个目录联接或符号链接被安全跳过，其目标内容不计入数据库。`] : []),
-      ...(unresolved ? [`${unresolved} 个 MOD 缺少可用版本层或 Mod ID，不能视为完整解析。`] : [])
+      ...(unresolved ? [`${unresolved} 个候选 MOD 缺少 Mod ID，不能视为完整解析。`] : [])
     ],
     mods
   }

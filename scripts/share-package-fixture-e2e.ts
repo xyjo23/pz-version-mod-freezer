@@ -49,7 +49,7 @@ const createBase = async (managerRoot: string, directoryName: string, displayNam
   const root = path.join(managerRoot, 'frozen', directoryName)
   const gamePath = path.join(root, 'game')
   const cachePath = path.join(root, 'cache')
-  const modRoot = path.join(cachePath, 'mods', 'Round4Reference')
+  const modRoot = path.join(cachePath, 'mods', 'Round4Reference', 'common')
   const modFile = path.join(modRoot, 'media', 'lua', 'shared', 'round4.lua')
   await fs.mkdir(gamePath, { recursive: true })
   await fs.copyFile(sourceJar, path.join(gamePath, 'projectzomboid.jar'))
@@ -57,6 +57,7 @@ const createBase = async (managerRoot: string, directoryName: string, displayNam
   assert.notEqual(binaryIdentity.version, 'unknown', 'The real game JAR did not yield a binary version.')
   await write(path.join(cachePath, 'version.txt'), binaryIdentity.version)
   await write(path.join(modRoot, 'mod.info'), 'name=Round 4 Reference\nid=Round4.Mod\n')
+  await write(path.join(cachePath, 'mods', 'WS10001__LegacyReference', 'mod.info'), 'name=Legacy\nid=Round4.Mod\n')
   await write(modFile, 'return "round4-reference"\n')
   await write(path.join(cachePath, 'Saves', 'Sandbox', 'Round4Share', 'mods.txt'), 'VERSION = 1,\nmods\n{\n    mod = Round4.Mod,\n}\n')
   const identity = await readGameIdentity(gamePath, '25485521', cachePath)
@@ -179,7 +180,7 @@ const main = async (): Promise<void> => {
   await write(quarantinePath, serializeSharePackage(quarantineEnvelope))
   const quarantined = await installSharePackageAt(quarantinePath, {
     afterMigration: async (installedRoot) => {
-      await fs.writeFile(path.join(installedRoot, 'cache', 'mods', 'Round4Reference', 'media', 'lua', 'shared', 'round4.lua'), 'return "tampered-after-copy"\n', 'utf8')
+      await fs.writeFile(path.join(installedRoot, 'cache', 'mods', 'Round4Reference', 'common', 'media', 'lua', 'shared', 'round4.lua'), 'return "tampered-after-copy"\n', 'utf8')
     }
   })
   assert.equal(quarantined.ok, false)

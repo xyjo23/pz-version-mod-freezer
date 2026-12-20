@@ -5,6 +5,7 @@ import path from 'node:path'
 import { app } from 'electron'
 
 import { readGameIdentity } from '../src/main/game-identity'
+import { digestModProfile } from '../src/main/mod-profile-format'
 import {
   applyModProfile,
   applyModLoadout,
@@ -37,13 +38,21 @@ const main = async (): Promise<void> => {
   const gamePath = path.join(freezeRoot, 'game')
   const cachePath = path.join(freezeRoot, 'cache')
   const savePath = path.join(cachePath, 'Saves', 'Sandbox', 'ProfileFixture', 'mods.txt')
+  const modsPath = path.join(cachePath, 'mods')
+  const libraryPath = path.join(modsPath, 'WS200__A', 'common')
+  const serverPath = path.join(cachePath, 'Server', 'ProfileFixture.ini')
   await fs.mkdir(gamePath, { recursive: true })
   await fs.copyFile(sourceJar, path.join(gamePath, 'projectzomboid.jar'))
   await write(path.join(cachePath, 'version.txt'), '42.21.0 4a0e9546ec\nrevision=4a0e9546ec pzbullet=1.0.0.28\n')
-  await write(path.join(cachePath, 'mods', 'A', 'mod.info'), 'name=A\nid=Profile.A')
-  await write(path.join(cachePath, 'mods', 'A', 'media', 'lua', 'a.lua'), 'return "a"')
-  await write(path.join(cachePath, 'mods', 'B', 'mod.info'), 'name=B\nid=Profile.B\nrequire=Profile.A')
-  await write(path.join(cachePath, 'mods', 'B', 'media', 'lua', 'b.lua'), 'return "b"')
+  await write(path.join(modsPath, 'WS100__Legacy', 'mod.info'), 'name=A legacy\nid=Profile.A\nversionMin=41.73')
+  await write(path.join(libraryPath, 'mod.info'), 'name=A\nid=Profile.A')
+  await write(path.join(libraryPath, 'media', 'lua', 'a.lua'), 'return "a"')
+  await write(path.join(modsPath, 'WS300__B', '42', 'mod.info'), 'name=B\nid=Profile.B\nrequire=Profile.A')
+  await write(path.join(modsPath, 'WS300__B', '42', 'media', 'lua', 'b.lua'), 'return "b"')
+  await write(path.join(modsPath, 'WS500__Extra', 'common', 'mod.info'), 'name=Extra\nid=Profile.Extra')
+  await write(path.join(modsPath, 'Local', 'common', 'mod.info'), 'name=Local\nid=Profile.Local')
+  const serverText = 'Mods=Profile.A;Profile.B\nWorkshopItems=300;500;200\n'
+  await write(serverPath, serverText)
   await write(savePath, saveText(['Profile.A', 'Profile.B']))
   const identity = await readGameIdentity(gamePath, 'profile-build', cachePath)
   assert(identity.jarSha256, 'Fixture game JAR identity must be available.')
@@ -76,6 +85,7 @@ const main = async (): Promise<void> => {
 
   const profile = await createModProfile('Fixture profile', savePath)
   assert.deepEqual(profile.loadout.modIds, ['Profile.A', 'Profile.B'])
+  assert.deepEqual(profile.loadout.workshopIds, ['200', '300'])
   assert.equal(profile.binding.kind, 'save')
   assert.equal(profile.game.jarSha256, identity.jarSha256)
   assert.equal((await listModProfiles()).profiles.length, 1)
@@ -91,6 +101,55 @@ const main = async (): Promise<void> => {
   const tamperedPath = path.join(testRoot, 'transport', 'tampered.pzprofile')
   await write(tamperedPath, JSON.stringify(tampered, null, 2))
   await assert.rejects(importModProfileAt(tamperedPath), /摘要校验失败/)
+
+  const server = await createModProfile('Explicit server list', serverPath)
+  assert.deepEqual(server.loadout.workshopIds, ['300', '500', '200'])
+  assert.equal((await compareModProfile(server.id, serverPath)).status, 'exact')
+  const serverPlan = await previewModLoadout(serverPath, server.loadout.modIds)
+  assert.equal(serverPlan.status, 'exact')
+  assert.deepEqual(serverPlan.workshopIds, server.loadout.workshopIds)
+
+  const localServerPath = path.join(cachePath, 'Server', 'Local.ini')
+  const localServerText = 'Mods=Profile.Local\nWorkshopItems=\nPauseEmpty=true\n'
+  await write(localServerPath, localServerText)
+  const localServer = await createModProfile('Explicit empty list', localServerPath)
+  assert.deepEqual(localServer.loadout.workshopIds, [])
+  assert.equal((await compareModProfile(localServer.id, localServerPath)).status, 'exact')
+  const localPlan = await previewModLoadout(localServerPath, localServer.loadout.modIds)
+  assert.equal(localPlan.status, 'exact')
+  assert.deepEqual(localPlan.workshopIds, [])
+  assert.equal(await fs.readFile(localServerPath, 'utf8'), localServerText)
+
+  const oldProfile = structuredClone(exported.profile!)
+  oldProfile.loadout.workshopIds = ['100', '300']
+  oldProfile.profileDigest = digestModProfile(oldProfile)
+  const oldPath = path.join(testRoot, 'transport', 'old-source.pzprofile')
+  await write(oldPath, JSON.stringify(oldProfile))
+  const oldImported = await importModProfileAt(oldPath)
+  const oldComparison = await compareModProfile(oldImported.profile!.id, savePath)
+  assert.equal(oldComparison.status, 'blocked')
+  assert.deepEqual(oldComparison.differences.missingWorkshopIds, ['100'])
+  assert.equal(oldComparison.previewToken, null)
+
+  // An otherwise valid Workshop item does not satisfy a different Mod ID.
+  await write(path.join(modsPath, 'WS100__Unrelated', '42', 'mod.info'), 'name=Unrelated\nid=Profile.Unrelated')
+  const mismatchPath = path.join(cachePath, 'Server', 'Mismatch.ini')
+  for (const declared of [[], ['100']]) {
+    const text = 'Mods=Profile.A\nWorkshopItems=' + declared.join(';') + '\nPauseEmpty=true\n'
+    await write(mismatchPath, text)
+    const captured = await createModProfile('Mismatched list', mismatchPath)
+    assert.deepEqual(captured.loadout.workshopIds, declared)
+    const rejected = await compareModProfile(captured.id, mismatchPath)
+    assert.equal(rejected.status, 'blocked')
+    assert.equal(rejected.previewToken, null)
+    assert.deepEqual(rejected.differences.missingWorkshopIds, [])
+    assert.match(rejected.blockers.join(' '), /WorkshopItems.*Profile\.A.*200/)
+    const mismatchPlan = await previewModLoadout(mismatchPath, captured.loadout.modIds)
+    assert.equal(mismatchPlan.status, 'blocked')
+    assert.deepEqual(mismatchPlan.workshopIds, declared)
+    assert.match(mismatchPlan.blockers.join(' '), /WorkshopItems.*Profile\.A.*200/)
+    assert.equal(await fs.readFile(mismatchPath, 'utf8'), text)
+  }
 
   const changedBeforeApply = saveText(['Profile.B'], '# user change before apply\n')
   await write(savePath, changedBeforeApply)
@@ -138,6 +197,44 @@ const main = async (): Promise<void> => {
   const unsafeUndo = await undoModProfile()
   assert.equal(unsafeUndo.ok, false, 'A receipt pointing outside its operation directory must be ignored.')
 
+  // Keep the save, game version and requested IDs unchanged across these checks.
+  const original = saveText(['Profile.A'], '# source change\n')
+  await write(savePath, original)
+  const comparison = await compareModProfile(profile.id, savePath)
+  const plan = await previewModLoadout(savePath, ['Profile.B'])
+  assert(comparison.previewToken && plan.previewToken)
+  const second = path.join(modsPath, 'WS400__Second', '42', 'mod.info')
+  await write(second, 'name=Unresolved')
+  await assert.rejects(createModProfile('Unresolved', savePath), /Unresolved/)
+  const unresolved = await compareModProfile(profile.id, savePath)
+  assert.equal(unresolved.status, 'blocked')
+  assert.equal(unresolved.previewToken, null)
+  assert.equal((await applyModProfile(profile.id, comparison.previewToken, savePath)).ok, false)
+  assert.equal(await fs.readFile(savePath, 'utf8'), original)
+
+  await write(second, 'name=Second\nid=Profile.A')
+  await assert.rejects(createModProfile('Ambiguous', savePath), /2 个来源/)
+  assert.equal((await applyModProfile(profile.id, comparison.previewToken, savePath)).ok, false)
+  assert.equal((await applyModLoadout(savePath, ['Profile.B'], plan.previewToken)).ok, false)
+  assert.equal(await fs.readFile(savePath, 'utf8'), original)
+
+  // A replacement in a different directory can have the very same Workshop ID.
+  await write(second, 'name=Second\nid=Unrelated')
+  await write(path.join(libraryPath, 'mod.info'), 'name=Original\nid=Retired')
+  const replacement = path.join(modsPath, 'WS200__Replacement', 'common', 'mod.info')
+  await write(replacement, 'name=A\nid=Profile.A')
+  await assert.rejects(applyModProfile(profile.id, comparison.previewToken, savePath), /预览后发生变化/)
+  await assert.rejects(applyModLoadout(savePath, ['Profile.B'], plan.previewToken), /预览后发生变化/)
+  assert.equal(await fs.readFile(savePath, 'utf8'), original)
+
+  await write(replacement, 'name=Other\nid=Profile.Other')
+  await assert.rejects(createModProfile('Legacy only', savePath), /Profile\.A/)
+  const legacyOnly = await compareModProfile(profile.id, savePath)
+  assert.equal(legacyOnly.status, 'blocked')
+  assert.deepEqual(legacyOnly.differences.missingInstalledModIds, ['Profile.A'])
+  assert.equal((await previewModLoadout(savePath, ['Profile.A'])).status, 'blocked')
+  assert.equal(await fs.readFile(serverPath, 'utf8'), serverText)
+
   console.log(`MOD_PROFILE_E2E=${JSON.stringify({
     root: testRoot,
     profileId: profile.id,
@@ -147,6 +244,16 @@ const main = async (): Promise<void> => {
     tamperBlocked: true,
     previewApplyUndo: true,
     stalePreviewBlocked: true,
+    selectedWorkshopIds: profile.loadout.workshopIds,
+    explicitServerOrderPreserved: true,
+    explicitEmptyServerListPreserved: true,
+    serverPlannerPreservedDeclarations: true,
+    mismatchedServerSourceBlocked: true,
+    unresolvedSourceBlocked: true,
+    staleProfileSourceBlocked: true,
+    ambiguousSourceBlocked: true,
+    replacedSourceBlocked: true,
+    legacyOnlyBlocked: true,
     plannerApplyUndo: true,
     unsafeReceiptIgnored: true
   })}`)
