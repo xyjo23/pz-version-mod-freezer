@@ -1,0 +1,112 @@
+.runtime-components .agent-workspace { max-width: none; }
+.runtime-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 0 14px;
+}
+.runtime-tabs button {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+  padding: 14px clamp(12px, 1.8vw, 22px);
+  text-align: left;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+}
+.runtime-tabs button:hover:not(:disabled),
+.runtime-tabs button[aria-pressed="true"] {
+  background: linear-gradient(105deg, rgba(var(--view-accent-rgb), .1), transparent), var(--panel);
+  border-color: rgba(var(--view-accent-rgb), .55);
+}
+.runtime-tabs button[aria-pressed="true"] svg { color: var(--view-accent); }
+.runtime-tabs svg { flex: none; width: 21px; height: 21px; color: var(--muted); }
+.runtime-tabs b, .runtime-tabs small { display: block; overflow-wrap: anywhere; }
+.runtime-tabs b { font-size: 14px; }
+.runtime-tabs small { font-size: 12px; color: var(--muted); margin-top: 5px; }
+.runtime-tabs [data-warning="true"] small { color: var(--tone-warning); }
+
+.runtime-memory {
+  padding: clamp(17px, 2vw, 26px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: radial-gradient(ellipse at 95% 0, rgba(var(--view-accent-rgb), .064), transparent 60%), var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.runtime-memory :is(header, .runtime-proposal, .runtime-history) {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+.runtime-memory h3, .runtime-memory .runtime-success, .runtime-memory .runtime-caution {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+}
+.runtime-memory p { color: var(--muted); line-height: 1.6; margin: 6px 0 0; user-select: text; }
+.runtime-memory header p { margin-top: 0; }
+.runtime-memory button {
+  flex-shrink: 0;
+  margin: 0;
+  min-height: 37px;
+  padding: 9px 15px;
+  gap: 7px;
+}
+.runtime-memory :is(button, h3, p) svg { width: 16px; height: 16px; flex: none; }
+.runtime-memory .runtime-success { margin: 12px 0 0; color: var(--tone-ok); }
+.runtime-memory .runtime-failure { margin: 10px 0 0; color: var(--tone-error); }
+.runtime-memory .runtime-caution { margin: 10px 0 0; color: var(--tone-warning); font-size: 13px; }
+.runtime-overview, .runtime-fields { display: grid; gap: 14px; margin: 18px 0 12px; }
+.runtime-overview {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--field);
+}
+.runtime-overview div + div { padding-left: 17px; border-left: 1px solid var(--border); }
+.runtime-overview span, .runtime-current span { font-size: 12px; color: var(--muted); }
+.runtime-overview b { display: block; margin-top: 5px; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.runtime-current, .runtime-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.runtime-current span:last-child { margin-left: auto; }
+.runtime-memory code { user-select: text; color: var(--view-accent); font: 13px/1.6 Consolas, monospace; }
+.runtime-proposal, .runtime-history, .runtime-review { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 16px; }
+.runtime-proposal p, .runtime-history p { font-size: 12px; }
+.runtime-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.runtime-fields label { display: grid; gap: 8px; }
+.runtime-fields span {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  padding-right: 13px;
+  color: var(--muted);
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.runtime-fields span:focus-within { border-color: var(--view-accent); }
+.runtime-fields input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 13px;
+  background: transparent;
+  border: 0;
+  outline: none;
+  font: 15px/1.4 Consolas, monospace;
+  color: var(--text);
+}
+.runtime-actions { margin-top: 14px; }
+:root[data-density="compact"] .runtime-memory { padding: 15px; }
+:root[data-density="compact"] .runtime-tabs button { padding-block: 10px; }
+@media (max-width: 1090px) {
+  .runtime-tabs button { gap: 9px; }
+  .runtime-tabs svg { width: 18px; height: 18px; }
+}

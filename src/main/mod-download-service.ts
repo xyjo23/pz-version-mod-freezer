@@ -2,12 +2,13 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { installedWorkshop, refreshSteamEntry } from './mod-download-steam'
+import { browseWorkshop, workshopCover, type WorkshopResult } from './workshop-browse'
 import { authorizeNexus, hasNexusApplication, type SocketFactory } from './mod-download-sso'
 import { clearNexusAuthorizations, findNexusDownloads, nexusAccess, openNexusAsset } from './mod-download-nexus'
 import type { DownloadApi, DownloadCommand, DownloadTask, NexusAccess } from '../shared/mod-download'
 import { checkedDirectory, inspectPath, readRegularFile } from './incremental-files'
 import { atomicWriteJsonIfChanged } from './safe-write'
-import { DownloadError, findDownloads, maxPackageBytes, openAsset, repoPattern, type Asset, type Request, type Result } from './mod-download-sources'
+import { DownloadError, findDownloads, maxPackageBytes, openAsset, repoPattern, type Asset, type Request } from './mod-download-sources'
 import type { SteamLocations } from './mod-download-workshop'
 
 type Options = {
@@ -19,6 +20,7 @@ type Options = {
   nexusApplication?: string | null
   socketFor?: SocketFactory
   request?: Request
+  workshopRequest?: Request
 }
 type Job = { task: DownloadTask; expected: string | null }
 type Worker = { job: Job; controller: AbortController; stop?: 'pause' | 'cancel'; done: Promise<void> }
@@ -81,8 +83,9 @@ function decodeJob(raw: Buffer, id: string): Job {
 export function createModDownloads(options: Options) {
   const root = path.join(options.root, 'mod-downloads')
   const request = options.request ?? globalThis.fetch
+  const publicWorkshop = options.workshopRequest ?? request
   const jobs = new Map<string, Job>()
-  const results = new Map<string, Result>()
+  const results = new Map<string, WorkshopResult>()
   const folder = ({ task }: Job) => path.join(root, task.id)
   const finished = (job: Job) => path.join(folder(job), 'package.zip')
   const partial = (job: Job) => path.join(folder(job), 'package.part')
@@ -311,8 +314,11 @@ export function createModDownloads(options: Options) {
     return { ...task }
   }
 
-  function remember(rows: Result[]) {
-    for (const row of rows) results.set(row.item.id, row)
+  function remember(rows: WorkshopResult[]) {
+    for (const row of rows) {
+      if (row.metadata) row.item.workshopPreview = row.metadata.preview
+      results.set(row.item.id, row)
+    }
     const limit = Math.max(1500, rows.length)
     while (results.size > limit) results.delete(results.keys().next().value!)
     return rows.map(row => ({ ...row.item }))
@@ -341,6 +347,12 @@ export function createModDownloads(options: Options) {
     return access
   }
   const api: DownloadApi = {
+    async workshopBrowse(options) {
+      const { items, official, ...page } = await browseWorkshop(options, publicWorkshop)
+      const [fallback, ...entries] = remember([official, ...items])
+      return { ...page, official: fallback, items: entries }
+    },
+    async workshopCover(entryId) { return workshopCover(publicWorkshop, lookup(entryId)) },
     async workshop(includeIncomplete) { return remember(await installedWorkshop(options.steam, includeIncomplete === true)) },
     async workshopRefresh(entryId) { return refreshSteamEntry(lookup(entryId).item, options.steam) },
     async nexusStatus() { return access },
@@ -381,7 +393,7 @@ export function createModDownloads(options: Options) {
     }),
     async search(source, query) {
       const search = async () => {
-        try { return remember(await findDownloads(source, query, request, options.steam, nexusKey)) }
+        try { return remember(await findDownloads(source, query, source === 'Steam' ? publicWorkshop : request, options.steam, nexusKey)) }
         catch (error) {
           throw new DownloadError(error instanceof DownloadError ? error.message : '无法读取来源，请检查链接、网络和来源状态。')
         }
@@ -442,5 +454,9 @@ export function createModDownloads(options: Options) {
     await verify(finished(job), task.total!, task.sha256)
     return { path: finished(job), task: { ...task } }
   }
-  return { api, packageFor }
+  return {
+    api, packageFor,
+    lookupWorkshopId: (entryId: string) => lookup(entryId).item.workshopId,
+    lookupWorkshopModIds: (entryId: string) => lookup(entryId).item.modIds ?? []
+  }
 }

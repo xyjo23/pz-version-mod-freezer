@@ -3,6 +3,15 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { VaultApi } from '../shared/types'
 
 const api: VaultApi = {
+  worlds: {
+    list: () => ipcRenderer.invoke('worlds:list'),
+    bind: (ref, enabled) => ipcRenderer.invoke('worlds:bind', ref, enabled),
+    prepare: (ref, action) => ipcRenderer.invoke('worlds:prepare', ref, action)
+  },
+  runtime: {
+    inspect: target => ipcRenderer.invoke('runtime:inspect', target),
+    apply: (...args) => ipcRenderer.invoke('runtime:apply', ...args)
+  },
   overlay: {
     configure: (enabled, secondary) => ipcRenderer.invoke('overlay:configure', enabled, secondary),
     preview: () => ipcRenderer.invoke('overlay:preview')
@@ -74,6 +83,8 @@ const api: VaultApi = {
   downloads: {
     workshop: all => ipcRenderer.invoke('downloads:workshop', all),
     workshopRefresh: id => ipcRenderer.invoke('downloads:workshopRefresh', id),
+    workshopBrowse: options => ipcRenderer.invoke('downloads:workshopBrowse', options),
+    workshopCover: id => ipcRenderer.invoke('downloads:workshopCover', id),
     nexusStatus: () => ipcRenderer.invoke('downloads:nexusStatus'),
     nexusSsoStatus: () => ipcRenderer.invoke('downloads:nexusSsoStatus'),
     connectNexusSso: () => ipcRenderer.invoke('downloads:connectNexusSso'),
@@ -96,7 +107,7 @@ const api: VaultApi = {
     change: (...args) => ipcRenderer.invoke('packages:change', ...args)
   },
   guard: {
-    inspect: contextPath => ipcRenderer.invoke('guard:inspect', contextPath),
+    inspect: (contextPath, resume) => ipcRenderer.invoke('guard:inspect', contextPath, resume),
     repair: token => ipcRenderer.invoke('guard:repair', token),
     launch: (token, accepted) => ipcRenderer.invoke('guard:launch', token, accepted)
   },

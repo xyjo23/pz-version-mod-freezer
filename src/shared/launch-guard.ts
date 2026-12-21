@@ -1,3 +1,4 @@
+import type { WorldRef } from './world-library'
 import type { ActionResult, CompatibilityContext, ModLoadoutMutationResult, ModLoadoutPlan } from './types'
 
 export type LaunchGuardFinding = {
@@ -10,6 +11,7 @@ export type LaunchGuardFinding = {
 }
 
 export type LaunchGuardReport = {
+  resume?: string
   token: string
   canLaunch: boolean
   requiresAcknowledgement: boolean
@@ -30,7 +32,7 @@ export type LaunchGuardReport = {
 }
 
 export type LaunchGuardApi = {
-  inspect(contextPath?: string): Promise<LaunchGuardReport>
+  inspect(contextPath?: string, resume?: WorldRef): Promise<LaunchGuardReport>
   repair(token: string): Promise<ModLoadoutMutationResult>
   launch(token: string, acknowledged: boolean): Promise<ActionResult>
 }

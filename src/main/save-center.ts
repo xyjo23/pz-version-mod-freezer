@@ -80,7 +80,7 @@ type Backup = SaveBackup & { folder: string; digest?: string }
 type FileRecord = { name: string; bytes: number; sha256: string }
 type Inventory = { files: FileRecord[]; directories: string[]; bytes: number; digest: string }
 
-const listSaves = async (root: string, warnings: string[]): Promise<Save[]> => {
+export const listSaves = async (root: string, warnings: string[]): Promise<Save[]> => {
   const result: Save[] = []
   if (!await directory(root)) return result
   for (const mode of await fs.readdir(root, { withFileTypes: true })) {

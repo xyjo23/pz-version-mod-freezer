@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test, { type TestContext } from 'node:test'
+import type { FreezeVersionSummary, LauncherSnapshot } from '../shared/types'
+import { armWorldContinue, assertResumeSlotClear, continuationTarget } from './world-continue'
+import { createWorldLibrary, resolveContinuation } from './world-library'
+import { listSaveCenter, previewSaveRestore, applySaveRestore } from './save-center'
+
+async function setup(t: TestContext) {
+  const managerRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-worlds-'))
+  t.after(() => fs.rm(managerRoot, { recursive: true, force: true }))
+  const base = path.join(managerRoot, 'profile')
+  const versions: FreezeVersionSummary[] = []
+  const write = async (file: string, data = 'fixture') => {
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, data)
+  }
+  for (const version of ['42.21.0', '42.23.0']) {
+    const freezeRoot = path.join(managerRoot, 'frozen', version)
+    const cachePath = path.join(freezeRoot, 'cache')
+    const gamePath = path.join(freezeRoot, 'game')
+    const folder = path.join(cachePath, 'Saves', 'Sandbox', '相同名称')
+    await write(path.join(freezeRoot, 'metadata', 'freeze.json'), JSON.stringify({ Version: version, BuildID: '1' }))
+    await write(path.join(gamePath, 'media', 'lua', 'client', 'original.lua'))
+    await write(path.join(folder, 'mods.txt'), '\uFEFFVERSION = 1,\r\nmods\r\n{\r\n\tmod = \\One,\r\n\tmod = \\Two,\r\n}\r\n')
+    await write(path.join(folder, 'map_ver.bin'))
+    await write(path.join(folder, 'players.db'))
+    await write(path.join(cachePath, 'Saves', 'Multiplayer', 'excluded', 'mods.txt'))
+    versions.push({ id: version, name: version, version, origin: 'Managed', storageMode: 'FullCopy', isActive: false,
+      isHealthy: true, freezeRoot, cachePath, gamePath, managerRoot, buildId: '1' })
+  }
+  const library = createWorldLibrary({ base, versions: async () => versions, idle: async () => {},
+    activate: async root => {
+      for (const v of versions) v.isActive = v.freezeRoot === root
+      return { activeSource: 'Frozen', config: { FreezeRoot: root } } as LauncherSnapshot
+    } })
+  const v = versions[1]
+  const read = async () => (await library.list()).worlds.find(row => row.target === v.freezeRoot && row.name === '相同名称')!
+  const selected = await read()
+  const context = selected.contextPath!
+  const intent = { home: v.freezeRoot, game: v.gamePath!, cache: v.cachePath!, context, version: v.version }
+  return { write, library, managerRoot, base, versions, v, selected, context, read, intent }
+}
+
+test('同名世界按版本隔离，只能复查原始的世界和清单', async t => {
+  const { library, base, versions, selected, v, context, write } = await setup(t)
+  const { worlds } = await library.list()
+  assert.equal(worlds.length, 2)
+  assert.equal(new Set(worlds.map(w => w.key)).size, 2)
+  assert.equal(selected.modCount, 2)
+  assert.equal((await library.prepare(selected, 'continue')).target, v.freezeRoot)
+  assert.ok(v.isActive)
+  await assert.rejects(resolveContinuation(base, versions, selected, versions[0].freezeRoot, context))
+  await assert.rejects(resolveContinuation(base, versions, selected, v.freezeRoot, context + 'x'))
+  assert.equal((await resolveContinuation(base, versions, selected, v.freezeRoot, context)).context, context)
+  await write(context, 'mod = Changed,')
+  await assert.rejects(library.prepare(selected, 'review'), /变化/)
+  await assert.rejects(library.bind(selected, true), /变化/)
+})
+
+test('绑定前世界备份可恢复为副本，清单或基线变化会停用继续，解绑保留备份', async t => {
+  const { library, managerRoot, v, selected, context, read, write } = await setup(t)
+  const ctx = { source: 'Frozen' as const, managed: true, managerRoot, cachePath: v.cachePath!, version: v.version, buildId: '1' }
+  await library.bind(selected, true)
+  assert.equal((await read()).binding, 'current')
+  await assert.rejects(library.bind(selected, false), /变化/)
+  const prior = await fs.readFile(context)
+  await write(context, 'mod = New,')
+  const changed = await read()
+  assert.equal(changed.binding, 'changed')
+  assert.equal(changed.canContinue, false)
+  await assert.rejects(library.prepare(changed, 'continue'))
+  await library.prepare(changed, 'review')
+  const [backup] = (await listSaveCenter(ctx)).backups
+  const plan = await previewSaveRestore(ctx, backup.id, 'copy')
+  const restored = await applySaveRestore(ctx, backup.id, 'copy', plan.token)
+  assert.deepEqual(await fs.readFile(path.join(restored.path, 'mods.txt')), prior)
+  assert.equal(await fs.readFile(context, 'utf8'), 'mod = New,')
+  await fs.writeFile(context, prior)
+  assert.equal((await read()).binding, 'current')
+  await write(path.join(v.freezeRoot, 'manifests', 'mods.sha256.csv'))
+  assert.equal((await read()).binding, 'changed')
+  await library.bind(await read(), false)
+  assert.equal((await read()).binding, 'none')
+  assert.equal((await listSaveCenter(ctx)).backups.length, 1)
+})
+
+test('拒绝引用版、外部版本、缺失玩家数据、越界和带链接的清单', async t => {
+  const { library, v, read, context, intent } = await setup(t)
+  v.storageMode = 'ThinReference'
+  assert.equal((await read()).canContinue, false)
+  v.origin = 'External'
+  assert.equal((await library.list()).worlds.length, 1)
+  v.origin = 'Managed'
+  v.storageMode = 'FullCopy'
+  await assert.rejects(continuationTarget({ ...intent, game: path.dirname(intent.game) }))
+  await assert.rejects(continuationTarget({ ...intent, context: path.resolve(context, '../..', '..', 'Multiplayer', 'excluded', 'mods.txt') }))
+  const players = path.join(path.dirname(context), 'players.db')
+  await fs.unlink(players)
+  assert.equal((await read()).canContinue, false)
+  await fs.link(context, players)
+  assert.equal((await library.list()).worlds.length, 1)
+  assert.ok((await library.list()).warnings.length)
+})
+
+test('共享游戏目录的基础版不写读档脚本，复检也能发现后加入的引用版', async t => {
+  const { versions, read, base, selected, context, v, library } = await setup(t)
+  assert.ok(selected.canContinue)
+  versions[0].storageMode = 'ThinReference'
+  versions[0].gamePath = v.gamePath
+  assert.equal((await read()).canContinue, false)
+  await assert.rejects(resolveContinuation(base, versions, selected, v.freezeRoot, context), /其他版本/)
+  await assert.rejects(library.prepare(selected, 'continue'), /其他版本/)
+  assert.equal((await library.prepare(selected, 'review')).contextPath, context)
+})
+
+test('残留菜单脚本阻止普通启动与重复读档，文件锁释放后可以重试清理', async t => {
+  const { intent } = await setup(t)
+  const hook = await armWorldContinue(intent)
+  await assert.rejects(assertResumeSlotClear(intent.game), /残留脚本/)
+  await assert.rejects(armWorldContinue(intent), /残留脚本/)
+  const client = path.dirname(hook.entry)
+  await fs.rename(client, client + '.busy')
+  await assert.rejects(hook.cleanup())
+  await fs.rename(client + '.busy', client)
+  await hook.cleanup()
+  await assertResumeSlotClear(intent.game)
+})
+
+test('一次性菜单脚本保留原清单和最近世界，清理不删除已被替换的文件', async t => {
+  const { intent, write } = await setup(t)
+  const last = path.join(intent.cache, 'latestSave.ini')
+  await write(last, 'Decoy')
+  const data = await fs.readFile(intent.context)
+  const session = await armWorldContinue(intent)
+  assert.match(await fs.readFile(session.entry, 'utf8'), /MainScreen\.continueLatestSave/)
+  await session.cleanup()
+  await assert.rejects(fs.stat(session.entry), { code: 'ENOENT' })
+  assert.equal(await fs.readFile(last, 'utf8'), 'Decoy')
+  assert.deepEqual(await fs.readFile(intent.context), data)
+  const other = await armWorldContinue(intent)
+  await write(other.entry, 'someone else')
+  await other.cleanup()
+  assert.equal(await fs.readFile(other.entry, 'utf8'), 'someone else')
+})

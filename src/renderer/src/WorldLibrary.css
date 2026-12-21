@@ -1,0 +1,97 @@
+.world-library {
+  container-type: inline-size;
+  margin-bottom: 14px;
+  padding: 15px 16px;
+  border: 1px solid color-mix(in srgb, var(--view-accent) 16%, var(--border));
+  border-radius: 14px;
+  background: linear-gradient(104deg, rgba(var(--view-accent-rgb),.05), transparent 55%), var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+.world-library svg { width: 15px; height: 15px; flex-shrink: 0; }
+.world-library .wl-main {
+  display: grid;
+  grid-template-columns: minmax(240px,1.1fr) minmax(185px,.9fr) auto;
+  align-items: center;
+  gap: 12px 18px;
+}
+.wl-empty, .wl-world, .wl-caption, .wl-actions, .wl-environment > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wl-empty, .wl-world, .wl-environment, .wl-world > div { min-width: 0; }
+.wl-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgba(var(--view-accent-rgb),.15);
+  border-radius: 11px;
+  color: var(--view-accent);
+  background: rgba(var(--view-accent-rgb),.08);
+}
+.wl-mark svg { width: 21px; height: 21px; }
+.wl-world { gap: 12px; }
+.wl-world > div { flex: 1; }
+.wl-caption, .wl-environment > div { color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+.wl-caption { justify-content: space-between; row-gap: 4px; }
+.wl-caption b, .wl-empty > svg { color: var(--view-accent); }
+.wl-caption time { font-variant-numeric: tabular-nums; }
+.wl-select { display: flex; position: relative; align-items: center; margin: 4px 0 0 -4px; }
+.wl-select select {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 3px 23px 3px 3px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+  color: var(--text);
+  text-overflow: ellipsis;
+}
+.wl-select option { background: var(--surface); color: var(--text); font-size: 13px; }
+.wl-select select:enabled:hover { background: var(--field); border-color: var(--border); }
+.wl-select svg { position: absolute; right: 5px; pointer-events: none; color: var(--muted); }
+.wl-environment { border-left: 1px solid var(--border); padding-left: 18px; }
+.wl-environment b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.wl-environment > div { margin-top: 7px; }
+.wl-environment [data-world-binding="current"], .world-library .wl-success { color: var(--tone-ok); }
+.wl-environment [data-world-binding="changed"], .wl-environment .wl-switch, .world-library .wl-warning { color: var(--tone-warning); }
+.world-library .wl-error { color: var(--tone-error); }
+.wl-actions { gap: 6px; justify-content: end; flex-wrap: wrap; }
+.world-library button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 10px;
+  min-height: 35px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+}
+.world-library button:hover:enabled { background: var(--surface-2); border-color: var(--view-accent); }
+.world-library button[data-world-action="continue"] { background: var(--lime); color: var(--on-lime); border-color: transparent; }
+.world-library button[data-world-action="continue"]:hover:enabled { background: var(--lime-bright); }
+.world-library button[data-world-action="refresh"] { padding: 8px; color: var(--muted); background: transparent; }
+.wl-empty button { margin-left: auto; }
+.wl-empty span, .wl-reason { color: var(--muted); }
+.world-library p, .world-library details { margin: 9px 0 0; overflow-wrap: anywhere; line-height: 1.55; font-size: 11px; }
+.world-library p.wl-warning { display: flex; align-items: center; gap: 6px; }
+.world-library summary { cursor: pointer; }
+@container (max-width: 970px) {
+  .world-library .wl-main { grid-template-columns: minmax(0,1.08fr) minmax(0,1fr); }
+  .wl-actions { grid-column: 1 / -1; justify-content: start; }
+  .wl-actions button[data-world-action="refresh"] { margin-left: auto; }
+}

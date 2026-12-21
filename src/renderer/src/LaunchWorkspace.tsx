@@ -18,9 +18,9 @@ const logLabels: Record<SessionEvidence['kind'], string> = {
 }
 
 type Nav = { back: () => void; sessions: () => void; mods: () => void; analysis: () => void }
-type GuardProps = Nav & { initialPath?: string; select(path?: string): void; quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void }
+type GuardProps = Nav & { initialPath?: string; resume?: import('../../shared/world-library').WorldRef; select(path?: string): void; quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void }
 
-export function GuardWorkspace({ initialPath, select, quick, search, label, back, sessions, mods, analysis, launched, changed }: GuardProps) {
+export function GuardWorkspace({ initialPath, resume, select, quick, search, label, back, sessions, mods, analysis, launched, changed }: GuardProps) {
   const [report, setReport] = useState<LaunchGuardReport>()
   const [busy, setBusy] = useState('正在检查游戏身份、文件和 MOD 清单…')
   const [error, setError] = useState('')
@@ -40,7 +40,12 @@ export function GuardWorkspace({ initialPath, select, quick, search, label, back
     setAccepted(false)
     setScope(contextPath)
     try {
-      const fresh = await window.vault.guard.inspect(contextPath)
+      if (auto && resume && !initialPath) throw new Error('世界所属版本已变化，请返回首页重新选择。')
+      const selected = contextPath && contextPath === initialPath ? resume : undefined
+      const fresh = await window.vault.guard.inspect(contextPath, selected)
+      if (selected && fresh.canLaunch && (!fresh.resume || fresh.context?.kind !== 'save' || fresh.context.path !== contextPath)) {
+        throw new Error('所选世界与启动预览不一致，已停止启动。')
+      }
       if (auto?.() && fresh.canLaunch && !fresh.requiresAcknowledgement && !fresh.findings.length) {
         setBusy('检查通过，正在复检并启动…')
         const result = await window.vault.guard.launch(fresh.token, false)
@@ -90,7 +95,7 @@ export function GuardWorkspace({ initialPath, select, quick, search, label, back
   const findings = report?.findings.filter(f => f.severity === level) ?? []
   const icon = report?.canLaunch ? report.requiresAcknowledgement ? <AlertTriangle /> : <ShieldCheck /> : <ShieldAlert />
   return <div className="launch-space" data-workspace="guard">
-    <section className="page-heading enter"><div><span className="eyebrow">LAUNCH CHECK</span><h1>启动守卫</h1><p>{label} · 检查范围不会指定自动读档或进服。</p></div>
+    <section className="page-heading enter"><div><span className="eyebrow">LAUNCH CHECK</span><h1>启动守卫</h1><p>{label} · {report?.resume ? '继续 ' + report.resume + '。使用一次性菜单脚本，保留游戏内确认。' : resume && busy ? '正在核对所选世界…' : '检查范围不会指定自动读档或进服。'}</p></div>
       <button className="secondary-button" disabled={!!busy} onClick={back}><ArrowLeft />返回控制台</button></section>
     {note && <div className="la-message ok" role="status">{note}</div>}
     {busy && <div className="la-message" role="status"><LoaderCircle className="spin" />{busy} 大型版本库可能需要几分钟。</div>}
@@ -114,7 +119,7 @@ export function GuardWorkspace({ initialPath, select, quick, search, label, back
           <div><small>启用 / 安装</small><b>{report.context?.modIds.length ?? '—'} / {report.installedMods} MOD</b></div>
         </div>
         {report.requiresAcknowledgement && report.canLaunch && <label className="la-accept"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} />我已核对下方风险，确认按当前配置启动</label>}
-        <div className="la-row"><button data-guard-launch className="la-main" disabled={!report.canLaunch || (report.requiresAcknowledgement && !accepted)} onClick={() => void launch()}><Play />复检并启动</button>
+        <div className="la-row"><button data-guard-launch className="la-main" disabled={!report.canLaunch || (report.requiresAcknowledgement && !accepted)} onClick={() => void launch()}><Play />{report.resume ? '复检并继续世界' : '复检并启动'}</button>
           <button className="la-link" onClick={mods}>打开 MOD 中心<ChevronRight /></button><button className="la-link" onClick={analysis}>维护工具<ChevronRight /></button>
           {fixed && <button className="la-link" onClick={() => void fix(true)}><RotateCcw />撤销清单修复</button>}</div>
       </article>

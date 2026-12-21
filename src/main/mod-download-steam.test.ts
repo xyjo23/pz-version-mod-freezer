@@ -95,6 +95,20 @@ test('跟踪只读本机，订阅、到齐、退订和清理可分别发生，�
   assert.equal(opened.length, 1)
 })
 
+test('提供完整的已识别 Mod ID 供依赖匹配与订阅影响检查，不受界面摘要条数限制', async t => {
+  const { root, manifest, metadata, locate } = await fixture(t)
+  await fs.writeFile(manifest(0), acf(record('123'), record('123')))
+  const ids = Array.from({ length: 15 }, (_, index) => 'Module' + index)
+  for (const id of ids) await metadata(0, '123', id + '/42', 'id=' + id)
+  const { api, lookupWorkshopModIds } = createModDownloads({
+    root, steam: locate, request: offline, openExternal: async () => assert.fail('no launch'), pickZip: async () => null
+  })
+  const [entry] = await api.workshop()
+  assert.deepEqual(new Set(entry.modIds), new Set(ids))
+  assert.deepEqual(new Set(lookupWorkshopModIds(entry.id)), new Set(ids))
+  assert.deepEqual(new Set((await api.workshopRefresh(entry.id)).modIds), new Set(ids))
+})
+
 test('工坊事件过滤错误游戏、无效日期、半行、截断行、异常项目号和链接，按完整日志的最后事件显示', async t => {
   const { root } = await fixture(t)
   const logs = path.join(root, 'logs')

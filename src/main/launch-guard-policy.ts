@@ -1,3 +1,4 @@
+import type { WorldRef } from '../shared/world-library'
 import { randomUUID } from 'node:crypto'
 
 import type { LaunchGuardApi, LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
@@ -32,12 +33,12 @@ type Inspection<T> = {
   target: T
 }
 
-type Ticket = { generation: number; token: string; fingerprint: string; contextPath?: string; allowed: boolean; acknowledge: boolean; repairToken: string | null }
+type Ticket = { generation: number; token: string; fingerprint: string; contextPath?: string; resume?: WorldRef; allowed: boolean; acknowledge: boolean; repairToken: string | null }
 
 // One review per window. Consume it before any asynchronous work, even if the
 // user tries to launch twice or switches views during the second scan.
 export const createGuard = <T>(
-  inspect: (contextPath?: string) => Promise<Inspection<T>>,
+  inspect: (contextPath?: string, resume?: WorldRef) => Promise<Inspection<T>>,
   launch: (current: Inspection<T>, recheck: () => Promise<Inspection<T>>) => Promise<ActionResult>,
   repair: (current: Inspection<T>, repairToken: string) => Promise<ModLoadoutMutationResult>
 ): LaunchGuardApi => {
@@ -50,23 +51,27 @@ export const createGuard = <T>(
     return review
   }
   const verify = async (review: Ticket) => {
-    const current = await inspect(review.contextPath)
+    const current = await inspect(review.contextPath, review.resume)
     if (generation !== review.generation || current.fingerprint !== review.fingerprint) {
       throw new Error('游戏版本、存档清单或 MOD 内容在预览后发生变化，请重新检查。')
     }
     return current
   }
   return {
-    inspect: async contextPath => {
+    inspect: async (contextPath, resume) => {
       active = undefined
       const request = ++generation
       if (contextPath !== undefined && (typeof contextPath !== 'string' || !contextPath)) throw new Error('请选择有效的检查范围。')
-      const { report, fingerprint } = await inspect(contextPath)
+      if (resume !== undefined && (!contextPath || !resume || typeof resume.key !== 'string' || typeof resume.revision !== 'string')) {
+        throw new Error('继续游戏需要指定世界及版本。')
+      }
+      const selection = resume && { key: resume.key, revision: resume.revision }
+      const { report, fingerprint } = await inspect(contextPath, selection)
       if (request !== generation) throw new Error('检查范围已切换。')
       const token = randomUUID()
       const allowed = !report.findings.some(f => f.severity === 'blocker')
       const acknowledge = report.findings.some(f => f.severity !== 'blocker')
-      active = { generation, token, fingerprint, contextPath, allowed, acknowledge, repairToken: report.repair?.previewToken ?? null }
+      active = { generation, token, fingerprint, contextPath, resume: selection, allowed, acknowledge, repairToken: report.repair?.previewToken ?? null }
       return { ...report, token, canLaunch: allowed, requiresAcknowledgement: acknowledge }
     },
     launch: async (token, acknowledged) => {

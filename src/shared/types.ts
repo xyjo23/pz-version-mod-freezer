@@ -799,6 +799,8 @@ export type CompatibilityReport = {
 }
 
 export type VaultApi = {
+  worlds: import('./world-library').WorldApi
+  runtime: import('./runtime-settings').RuntimeApi
   agents: import('./experimental-agents').AgentApi
   zombieBuddy: import('./zombiebuddy').ZombieApi
   overlay: { configure(enabled: boolean, secondary?: boolean): Promise<void>; preview(): Promise<void> }

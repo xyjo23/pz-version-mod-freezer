@@ -4,10 +4,11 @@ import type { DownloadEntry, WorkshopActivity, WorkshopClient, WorkshopState } f
 import { workshopActivities } from './mod-download-workshop-activity'
 import { DownloadError } from './mod-download-error'
 import type { Request, Result } from './mod-download-sources'
+import { readWorkshopBody, workshopMetadata, type WorkshopResult } from './workshop-browse'
 import { confirmed, validWorkshopId, workshopRecords, type LocalWorkshop, type SteamLocations } from './mod-download-workshop'
 
 type Locate = () => Promise<SteamLocations>
-type PublicProject = { title: string }
+type PublicProject = { title: string; metadata?: WorkshopResult['metadata'] }
 const endpoint = 'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/'
 const community = 'https://steamcommunity.com'
 const maxDetails = 1024 * 1024
@@ -36,7 +37,7 @@ function projectId(query: string): string | undefined {
   return ids[0]
 }
 
-// The only network request is this public details lookup for an explicit ID.
+// The details lookup sends just the explicit ID, independently of public list browsing.
 // No inventory, user, library paths, cookies or credentials leave the machine.
 async function fetchDetails(id: string, request: Request): Promise<unknown> {
   const response = await request(endpoint, {
@@ -47,24 +48,8 @@ async function fetchDetails(id: string, request: Request): Promise<unknown> {
     },
     body: new URLSearchParams({ itemcount: '1', 'publishedfileids[0]': id }).toString()
   })
-  if (response.status !== 200 || response.redirected || Number(response.headers.get('content-length')) > maxDetails) {
-    await response.body?.cancel()
-    return null
-  }
-  const reader = response.body?.getReader()
-  if (!reader) return null
-  const parts: Buffer[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      size += value.length
-      if (size > maxDetails) return null
-      parts.push(Buffer.from(value))
-    }
-  } finally { await reader.cancel().catch(() => undefined) }
-  return JSON.parse(Buffer.concat(parts).toString('utf8'))
+  const bytes = await readWorkshopBody(response, maxDetails)
+  return bytes ? JSON.parse(bytes.toString('utf8')) : null
 }
 
 const object = (value: unknown): Record<string, unknown> | null =>
@@ -85,18 +70,18 @@ async function verifyProject(id: string, request: Request): Promise<PublicProjec
   if (item.visibility != null && item.visibility !== 0) return null
   if (item.banned || typeof item.title !== 'string') return null
   const title = item.title.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 180)
-  return title ? { title } : null
+  return title ? { title, metadata: workshopMetadata(item) } : null
 }
 
-function result(local: LocalWorkshop, client: WorkshopClient = 'unknown', project?: PublicProject | null, activity?: WorkshopActivity): Result {
+function result(local: LocalWorkshop, client: WorkshopClient = 'unknown', project?: PublicProject | null, activity?: WorkshopActivity): WorkshopResult {
   const { id, state, names, modIds } = local
   const verification = project ? 'Steam 已核对游戏归属' : project === null ? '未能核实 Steam 公开详情' : '仅本机记录'
-  return { item: {
+  return { metadata: project?.metadata, item: {
     id: randomUUID(), source: 'Steam', workshopId: id, workshopState: state,
     workshopClient: client, workshopSubscription: 'unknown',
     workshopSubscriberMatched: local.subscriberMatched, workshopActivity: activity,
     workshopManifest: local.source?.project?.manifest, workshopLatest: local.latest,
-    modIds: modIds.slice(0, 12), workshopVerified: !!project, canDownload: false,
+    modIds, workshopVerified: !!project, canDownload: false,
     title: project?.title || names[0] || modIds[0] || '工坊项目 ' + id,
     page: community + '/sharedfiles/filedetails/?id=' + id,
     detail: '工坊号 ' + id + ' · ' + verification + ' · ' + localLabels[state] + '。订阅状态请在 Steam 确认。'
@@ -120,7 +105,7 @@ export async function refreshSteamEntry(entry: DownloadEntry, steam: Locate): Pr
   const [{ local, client, activity }] = await observations(steam, id)
   const project = entry.workshopVerified ? { title: entry.title } : undefined
   const refreshed = result(local, client, project, activity).item
-  return { ...refreshed, id: entry.id }
+  return { ...refreshed, id: entry.id, title: entry.workshopPreview ? entry.title : refreshed.title, workshopPreview: entry.workshopPreview }
 }
 
 export async function installedWorkshop(steam: Locate, includeIncomplete = false): Promise<Result[]> {

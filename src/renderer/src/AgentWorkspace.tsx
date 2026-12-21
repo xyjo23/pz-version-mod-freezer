@@ -15,8 +15,15 @@ function Identity({ row }: { row: AgentIdentity }) {
   </div>
 }
 
-export function AgentWorkspace({ target, label }: { target: string; label: string }) {
-  const [entries, setEntries] = useState<InstalledAgent[]>()
+type Center = {
+  entries?: InstalledAgent[]
+  lock(busy: boolean): void
+  changed(entries: InstalledAgent[]): void
+  openLoader(): void
+}
+
+export function AgentWorkspace({ target, label, center }: { target: string; label: string; center?: Center }) {
+  const [entries, setEntries] = useState<InstalledAgent[] | undefined>(center?.entries)
   const [preview, setPreview] = useState<AgentPreview>()
   const [decision, setDecision] = useState<{ id: string; action: 'enable' | 'remove' }>()
   const [trusted, setTrusted] = useState(false)
@@ -45,9 +52,12 @@ export function AgentWorkspace({ target, label }: { target: string; label: strin
   const load = async () => {
     const list = await api.list(target)
     setEntries(list.entries)
+    center?.changed(list.entries)
   }
   const refresh = () => run('正在复核已登记的副本…', load)
+  useEffect(() => { center?.lock(!!busy || !!decision || !!preview) }, [busy, decision, preview])
   useEffect(() => {
+    if (center) return
     setEntries(undefined)
     if (!available) return
     const timer = window.setTimeout(refresh, 0)
@@ -68,6 +78,7 @@ export function AgentWorkspace({ target, label }: { target: string; label: strin
     return message
   })
 
+  const visible = center ? entries?.filter(row => !row.native) : entries
   return <section className="settings-panel agent-workspace enter" data-workspace="agents">
     <div className="settings-heading">
       <div className="settings-icon amber"><FlaskConical /></div>
@@ -75,10 +86,13 @@ export function AgentWorkspace({ target, label }: { target: string; label: strin
     </div>
     {!available ? <p>请先切换到本库受管的完整或去重冻结版。</p> : <>
       <p className="agent-warning"><ShieldAlert />Java 插件拥有与游戏相同的文件及网络权限。静态检查不能证明插件安全或运行兼容。</p>
-      <p>此处保留从当前冻结版的 MOD 缓存安装 ZombieBuddy 的入口。如需自动获取、更新或修复加载器，请打开侧栏的 ZombieBuddy。</p>
+      {!center && <p>可以从当前冻结版的 MOD 缓存安装 ZombieBuddy。如需自动获取、更新或修复加载器，请打开组件管理。</p>}
       <div className="agent-actions">
-        <button className="secondary-button" data-agent="native" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy-native')}><FolderSearch />从缓存安装 ZombieBuddy</button>
-        <button className="secondary-button" data-agent="discover" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy')}>仅导入 JAR（旧方式）</button>
+        {!center && <>
+          <button className="secondary-button" data-agent="native" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy-native')}><FolderSearch />从缓存安装 ZombieBuddy</button>
+          <button className="secondary-button" data-agent="discover" disabled={!!busy || !entries} onClick={() => void inspect('zombiebuddy')}>仅导入 JAR（旧方式）</button>
+        </>}
+        {center && <button className="secondary-button" disabled={!!busy || !!preview || !!decision} onClick={center.openLoader}><FolderSearch />管理原生 ZombieBuddy</button>}
         <button className="secondary-button" data-agent="pick" disabled={!!busy || !entries} onClick={() => void inspect('jar')}><Import />选择本地 JAR</button>
         <button className="secondary-button" data-agent="refresh" disabled={!!busy} onClick={refresh}><RefreshCw />复核</button>
       </div>
@@ -95,8 +109,8 @@ export function AgentWorkspace({ target, label }: { target: string; label: strin
           <button className="secondary-button" onClick={reset}>取消</button>
         </div>
       </article>}
-      {!!entries && !entries.length && !preview && !busy && <p>此版本尚未导入启动插件。</p>}
-      {entries?.map(row => <article key={row.id} data-agent="entry">
+      {!!visible && !visible.length && !preview && !busy && <p>此版本尚未导入{center ? '独立 Java 插件' : '启动插件'}。</p>}
+      {visible?.map(row => <article key={row.id} data-agent="entry">
           <h3>{row.native ? 'ZombieBuddy ' + row.native.version + ' · 原生' : row.name}<span>{row.issue ? '复核失败' : row.enabled ? '已启用' : '已停用'}</span></h3>
         <Identity row={row} />
         {row.issue && <p role="alert">{row.issue}</p>}

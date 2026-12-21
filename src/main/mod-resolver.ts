@@ -2,6 +2,8 @@ import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 
 import type { CompatibilityModRecord, ModSummary } from '../shared/types'
+import { modVersionIssue, parseVersion } from '../shared/mod-sources'
+export { gameVersionKey, modVersionIssue } from '../shared/mod-sources'
 
 type ModInfo = Record<string, string[]>
 
@@ -14,30 +16,6 @@ export type ResolvedMod = {
   resolutionIssue: string | null
   tileDefinitions: Array<{ name: string; number: number }>
   variantKeys: Array<{ name: string; key: number }>
-}
-
-const parseVersion = (value: string): { major: number; minor: number; patch: number; key: number } | null => {
-  const match = value.trim().match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/)
-  if (!match) return null
-  const major = Number(match[1])
-  const minor = Number(match[2] ?? 0)
-  const patch = Number(match[3] ?? 0)
-  return { major, minor, patch, key: major * 1_000_000 + minor * 1_000 + patch }
-}
-
-export const gameVersionKey = (value: string): number => parseVersion(value)?.key ?? -1
-
-export const modVersionIssue = (
-  { versionMin, versionMax }: Pick<CompatibilityModRecord, 'versionMin' | 'versionMax'>,
-  targetVersion?: string
-): string | null => {
-  if (!versionMin && !versionMax) return null
-  const key = targetVersion ? gameVersionKey(targetVersion) : -1
-  const min = versionMin ? gameVersionKey(versionMin) : -1
-  const max = versionMax ? gameVersionKey(versionMax) : -1
-  if (key < 0 || (versionMin && min < 0) || (versionMax && max < 0)) return '游戏版本范围无法验证。'
-  if (key < min || (max >= 0 && key > max)) return `声明支持 ${versionMin ?? '不限'} ～ ${versionMax ?? '不限'}，不包含当前游戏 ${targetVersion}。`
-  return null
 }
 
 const readModInfo = async (filePath: string): Promise<{ data: ModInfo; error: string | null } | null> => {

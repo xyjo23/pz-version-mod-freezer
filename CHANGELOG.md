@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.20.0-preview.2 - 2026-12-21
+
+- Choose a managed world from the dashboard, back it up, bind its environment and continue through the launch guard. Keep ordinary launch separate and reject shared game directories or leftover menu scripts for direct resume.
+- Edit the load order in a two-pane workbench with draft history, dependency checks, source comparison and a fresh preview before writing. Preserve drafts when the original loadout changes.
+- Browse public Workshop pages, verify projects over the same anonymous connection and review cross-version references before opening an item in Steam.
+- Manage components and per-version Java heap settings from the launcher. Add guided setup, targeted maintenance links and isolated regression fixtures.
+
 ## 0.15.1-preview.1 - 2026-12-21
 
 - Open a Workshop item in Steam and track changes locally for up to ten minutes. Recheck on focus or on demand without repeating public requests or scanning saves.

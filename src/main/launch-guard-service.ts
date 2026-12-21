@@ -12,14 +12,17 @@ import { assertServerSettled } from './server-management'
 import { assertDedupSettled } from './dedup-service'
 import { assertPackagesSettled } from './incremental-files'
 import { analyzeIntegrity } from './integrity-service'
-import { frozenLaunchArguments } from './launch-arguments'
+import { runtimeLaunchArguments } from './runtime-settings'
 import { collectGuardFindings, createGuard } from './launch-guard-policy'
 import { assertGameIdle, isGameRunning } from './launch-guard-process'
 import { listProcessIds } from './launch-monitor'
 import { buildModLoadoutPreview, commitVerifiedModLoadout } from './mod-profile-service'
 import { assertPathWithin } from './safe-write'
 import { detectSteamInstallation } from './steam-service'
-import { dispatchCheckedLaunch, getSnapshot, type CheckedLaunch } from './vault-service'
+import { dispatchCheckedLaunch, getSnapshot, listVersionsReadOnly, type CheckedLaunch } from './vault-service'
+import type { WorldRef } from '../shared/world-library'
+import { armWorldContinue, assertResumeSlotClear, type WorldIntent } from './world-continue'
+import { resolveContinuation } from './world-library'
 
 const production = {
   steam: detectSteamInstallation,
@@ -30,7 +33,10 @@ const production = {
 }
 type Runtime = typeof production
 type Review = Omit<LaunchGuardReport, 'token' | 'canLaunch' | 'requiresAcknowledgement'>
-type Target = { launch: CheckedLaunch; identity: string; contextDigest: string | null; jarSha256: string | null }
+type Target = {
+  launch: CheckedLaunch; identity: string; contextDigest: string | null; jarSha256: string | null
+  resume?: { ref: WorldRef; intent: WorldIntent }
+}
 
 const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const fileDigest = async (file: string) => {
@@ -82,7 +88,15 @@ const prepareRepair = async (report: CompatibilityReport, findings: LaunchGuardF
   }
 }
 
-const inspect = async (runtime: Runtime, contextPath?: string) => {
+async function resumeIntent(ref: WorldRef, snapshot: LauncherSnapshot, context: CompatibilityContext | null) {
+  const config = snapshot.config
+  if (!config || snapshot.activeSource !== 'Frozen' || context?.kind !== 'save') throw new Error('当前检查范围不能继续单人世界。')
+  const intent = await resolveContinuation(app.getPath('userData'), await listVersionsReadOnly(), ref, config.FreezeRoot, context.path)
+  if (path.relative(config.GamePath, intent.game) || path.relative(config.CachePath, intent.cache)) throw new Error('世界与当前版本的游戏目录不符。')
+  return intent
+}
+
+const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef) => {
   const snapshot = await getSnapshot()
   const source = snapshot.activeSource
   const config = source === 'Frozen' ? snapshot.config : null
@@ -100,6 +114,8 @@ const inspect = async (runtime: Runtime, contextPath?: string) => {
   if (await isGameRunning(runtime.processes)) return block('游戏已在运行', '检测到已有游戏进程或尚未结束的会话。', '退出游戏并等到保存完成，再重新检查。')
   if (source === 'Frozen' && (!snapshot.isHealthy || !config)) return block('冻结版不可用', snapshot.issue ?? '缺少有效的冻结版配置。', '请检查路径、隔离状态和基础版引用。')
   if (config) {
+    try { await assertResumeSlotClear(config.GamePath) }
+    catch (error) { return block('游戏菜单脚本需要核对', String(error), '请检查游戏目录，确认旧的读档指令已清除。') }
     try {
       await assertDedupSettled(config.FreezeRoot)
       if (config.StorageMode === 'ThinReference' && config.BaseFreezeRoot) await assertDedupSettled(config.BaseFreezeRoot)
@@ -154,6 +170,11 @@ const inspect = async (runtime: Runtime, contextPath?: string) => {
       return block('无法验证 Java Agent', String(error), '请停用或移除异常插件后再启动。')
     }
   }
+  let args: string[] = []
+  if (config) {
+    try { args = await runtimeLaunchArguments(app.getPath('userData'), config) }
+    catch (error) { return block('无法应用 Java 内存设置', String(error), '请在维护工具中检查内存设置或恢复游戏默认值。') }
+  }
   const findings = collectGuardFindings(integrity, report, issues)
   const review: Review = {
     ...base, sourceLabel: report.sourceLabel, scopeLabel: report.scopeLabel, version, buildId,
@@ -162,7 +183,7 @@ const inspect = async (runtime: Runtime, contextPath?: string) => {
   }
   const launch: CheckedLaunch = {
     agents, source, executable, steamPath: steam.steamPath, expectedVersion: version, expectedBuildId: buildId,
-    cachePath, args: config ? frozenLaunchArguments(config.LaunchArguments, cachePath) : [],
+    cachePath, args,
     reportRoot: config ? path.join(config.ReportPath, 'launch') : path.join(snapshot.managerRoot ?? app.getPath('userData'), 'reports', 'launch'),
     session: {
       directory: path.join(app.getPath('userData'), 'game-sessions'), context: context?.kind ?? 'installed',
@@ -171,6 +192,11 @@ const inspect = async (runtime: Runtime, contextPath?: string) => {
     }
   }
   const target: Target = { launch, identity, contextDigest: digest, jarSha256 }
+  if (resume) {
+    const intent = await resumeIntent(resume, snapshot, context)
+    target.resume = { ref: resume, intent }
+    review.resume = path.relative(path.join(intent.cache, 'Saves'), path.dirname(intent.context)).split(path.sep).join(' / ')
+  }
   // Exclude timestamps, diagnostic log tails and report locations. The logical
   // catalog digest covers per-file hashes, source, selected layers and metadata.
   const key = fingerprint({
@@ -190,6 +216,7 @@ const verifyReady = async (runtime: Runtime, target: Target, context: Compatibil
   }
   if (snapshot.activeSource === 'Frozen' && snapshot.config) {
     const { FreezeRoot, StorageMode, BaseFreezeRoot } = snapshot.config
+    await assertResumeSlotClear(snapshot.config.GamePath)
     await assertDedupSettled(FreezeRoot)
     if (StorageMode === 'ThinReference' && BaseFreezeRoot) await assertDedupSettled(BaseFreezeRoot)
     await assertServerSettled(snapshot.config)
@@ -197,18 +224,34 @@ const verifyReady = async (runtime: Runtime, target: Target, context: Compatibil
     if (StorageMode === 'ThinReference' && BaseFreezeRoot) await assertPackagesSettled(BaseFreezeRoot)
     const agents = await agentLaunch(app.getPath('userData'), snapshot.config)
     if (agents?.digest !== target.launch.agents?.digest) throw new Error('Java Agent 已变化，请重新检查。')
+    const args = await runtimeLaunchArguments(app.getPath('userData'), snapshot.config)
+    if (fingerprint(args) !== fingerprint(target.launch.args)) throw new Error('Java 内存或启动参数已变化，请重新检查。')
   }
   await assertGameIdle(runtime.processes)
 }
 
 export const createLaunchGuard = (runtime: Runtime = production) => createGuard<Target | null>(
-  path => inspect(runtime, path),
+  (path, resume) => inspect(runtime, path, resume),
   async ({ target, report }, recheck) => {
     if (!target) throw new Error('当前版本未通过启动检查。')
-    return runtime.start(target.launch, async waitedForSteam => {
-      if (waitedForSteam) await recheck()
-      await verifyReady(runtime, target, report.context)
-    })
+    let hook: Awaited<ReturnType<typeof armWorldContinue>> | undefined
+    try {
+      const result = await runtime.start(target.launch, async waitedForSteam => {
+        if (waitedForSteam) await recheck()
+        await verifyReady(runtime, target, report.context)
+        if (target.resume) {
+          const intent = await resumeIntent(target.resume.ref, await getSnapshot(), report.context)
+          if (fingerprint(intent) !== fingerprint(target.resume.intent)) throw new Error('启动目标已变化，请重新检查。')
+          hook = await armWorldContinue(intent)
+          target.launch.onProcessEnd = hook.cleanup
+        }
+      })
+      if (!result.ok) await hook?.cleanup()
+      return result
+    } catch (error) {
+      await hook?.cleanup()
+      throw error
+    }
   },
   async ({ target, report }, token) => {
     if (!target || !report.repair) throw new Error('当前没有可应用的清单调整。')

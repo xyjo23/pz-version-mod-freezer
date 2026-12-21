@@ -1,0 +1,178 @@
+import { randomUUID } from 'node:crypto'
+import {
+  workshopBuilds, workshopCategories, type WorkshopBrowseOptions, type WorkshopBrowsePage, type WorkshopPreview
+} from '../shared/mod-download'
+import { DownloadError } from './mod-download-error'
+import type { Request, Result } from './mod-download-sources'
+import { validWorkshopId } from './mod-download-workshop'
+
+type Fields = Record<string, unknown>
+type Metadata = { preview: WorkshopPreview; coverUrl?: string }
+export type WorkshopResult = Result & { metadata?: Metadata }
+type BrowseResult = Omit<WorkshopBrowsePage, 'items' | 'official'> & { items: WorkshopResult[]; official: Result }
+const origin = 'https://steamcommunity.com'
+const perPage = 15
+const sorts = ['trend', 'lastupdated', 'mostrecent', 'totaluniquesubscribers']
+const fields = (v: unknown): Fields => v && typeof v === 'object' && !Array.isArray(v) ? v as Fields : {}
+const count = (v: unknown) => {
+  const n = typeof v === 'string' && /^\d{1,15}$/.test(v) ? Number(v) : v
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : undefined
+}
+const plain = (v: unknown, limit: number) => typeof v === 'string'
+  ? v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, limit)
+  : ''
+
+function browseUrl(options: WorkshopBrowseOptions) {
+  if (!options || typeof options.query !== 'string' || options.query.length > 160 ||
+      /[\x00-\x1f\x7f:/\\]/.test(options.query) || /^\d+$/.test(options.query.trim()) ||
+      !Number.isInteger(options.page) || options.page < 1 || options.page > 1000 || !sorts.includes(options.sort) ||
+      (options.build !== '' && !workshopBuilds.includes(options.build)) ||
+      (options.category !== '' && (typeof options.category !== 'string' || !Object.hasOwn(workshopCategories, options.category)))) {
+    throw new DownloadError('请核对工坊筛选条件，关键词限 160 字。项目号或详情页链接请直接核对。')
+  }
+  const params = new URLSearchParams({
+    appid: '108600', section: 'readytouseitems', browsesort: options.sort, p: String(options.page),
+    num_per_page: String(perPage), l: 'schinese'
+  })
+  if (options.sort === 'trend') params.set('days', '7')
+  if (options.query.trim()) params.set('searchtext', options.query.trim())
+  for (const tag of [options.build, options.category]) if (tag) params.append('requiredtags[]', tag)
+  return origin + '/workshop/browse/?' + params
+}
+
+// Bound decompressed bytes too. No cookies, arbitrary redirects, scripts or account data.
+export async function readWorkshopBody(response: Response, limit: number) {
+  if (response.status !== 200 || response.redirected || Number(response.headers.get('content-length')) > limit) {
+    await response.body?.cancel()
+    return null
+  }
+  const reader = response.body?.getReader()
+  if (!reader) return null
+  const parts: Buffer[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.length
+      if (size > limit) return null
+      parts.push(Buffer.from(value))
+    }
+  } finally { await reader.cancel().catch(() => undefined) }
+  return Buffer.concat(parts)
+}
+
+function publicRequest(request: Request, url: string, accept: string) {
+  return request(url, {
+    method: 'GET', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    headers: { Accept: accept, 'User-Agent': 'Project-Zomboid-Vault' }
+  })
+}
+
+// Rebuild only the official Workshop thumbnail path. Never forward arbitrary query strings.
+function thumbnail(raw: unknown) {
+  if (typeof raw !== 'string' || raw.length > 1024) return
+  const match = /^https:\/\/(images\.steamusercontent\.com|steamuserimages-a\.akamaihd\.net)(\/ugc\/\d{1,20}\/[0-9a-f]{40}\/?)(?:\?[^#]*)?$/i.exec(raw)
+  if (match) return 'https://' + match[1] + match[2] + '?imw=256&imh=256&ima=fit&impolicy=Letterbox'
+}
+
+export async function workshopCover(request: Request, row: WorkshopResult) {
+  const url = thumbnail(row.metadata?.coverUrl)
+  if (!url || row.item.source !== 'Steam' || !row.item.workshopId) return null
+  try {
+    const response = await publicRequest(request, url, 'image/jpeg,image/png,image/webp,image/gif')
+    const bytes = await readWorkshopBody(response, 1024 * 1024)
+    if (!bytes) return null
+    const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+    if ((mime === 'image/jpeg' && bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))) ||
+        (mime === 'image/gif' && /^GIF8[79]a$/.test(bytes.toString('latin1', 0, 6))) ||
+        (mime === 'image/png' && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) ||
+        (mime === 'image/webp' && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP')) {
+      return 'data:' + mime + ';base64,' + bytes.toString('base64')
+    }
+  } catch { /* A missing cover leaves the rest of the item available. */ }
+  return null
+}
+
+export function workshopMetadata(item: Fields, author?: string): Metadata {
+  const coverUrl = thumbnail(item.preview_url)
+  const tags = Array.isArray(item.tags) ? item.tags.slice(0, 24).map(tag => plain(fields(tag).tag, 50)).filter(Boolean) : []
+  const updated = count(item.time_updated)
+  // Remote descriptions are plain text excerpts, never HTML, clickable links or BBCode.
+  const summary = plain(item.short_description || item.description || item.file_description, 8192)
+    .replace(/\[(?:img|previewyoutube)\b[^\]]{0,256}\].*?\[\/(?:img|previewyoutube)\]/gi, ' ')
+    .replace(/\[\/?(?:h[123]|list|[*]|b|i|u|s|url|quote|code|spoiler|table|tr|td|th|hr|img|noparse)(?:=[^\]]{0,512})?\]/gi, ' ')
+    .replace(/(?:https?|steam|nxm):\/\/\S+/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 900)
+  return {
+    coverUrl,
+    preview: {
+      author, summary: summary || undefined, tags: [...new Set(tags)], cover: !!coverUrl,
+      subscribers: count(item.subscriptions), updated: updated && updated < 4102444800 ? updated : undefined
+    }
+  }
+}
+
+function parseWorkshop(html: string, page: number) {
+  // Steam's public browse page carries a JSON snapshot. Parse only data, never evaluate page code.
+  const script = /<script\b[^>]*\bid=["']valve-ssr-data["'][^>]*>([\s\S]*?)<\/script\s*>/i.exec(html)
+  if (!script) return
+  const encoded = fields(fields(JSON.parse(script[1])).renderContext).queryData
+  const queries = fields(typeof encoded === 'string' ? JSON.parse(encoded) : encoded).queries
+  if (!Array.isArray(queries)) return
+  const query = queries.find(q => Array.isArray(q?.queryKey) && q.queryKey[0] === 'workshop_browse')
+  const data = fields(query?.state?.data)
+  const total = count(data.total_count)
+  const pages = count(data.total_pages)
+  if (!Array.isArray(data.results) || data.results.length > 100 || (data.eresult != null && data.eresult !== 1) ||
+      count(data.current_page) !== page || total == null || pages == null || (total && !pages)) return
+  const names = new Map<string, string>()
+  if (Array.isArray(data.creator_player_link_details)) {
+    for (const creator of data.creator_player_link_details.slice(0, 100)) {
+      const person = fields(fields(creator).public_data)
+      const name = plain(person.persona_name, 80)
+      if (name && typeof person.steamid === 'string') names.set(person.steamid, name)
+    }
+  }
+  const items: WorkshopResult[] = []
+  const seen = new Set<string>()
+  for (const row of data.results) {
+    const item = fields(row)
+    const id = item.publishedfileid
+    const title = plain(item.title, 180)
+    if (typeof id !== 'string' || !validWorkshopId(id) || !title || seen.has(id) ||
+        count(item.consumer_appid ?? item.consumer_app_id) !== 108600 || item.banned ||
+        (item.visibility != null && item.visibility !== 0) || (item.file_type != null && item.file_type !== 0)) continue
+    seen.add(id)
+    items.push({
+      item: {
+        id: randomUUID(), source: 'Steam', title, workshopId: id, workshopSubscription: 'unknown',
+        workshopVerified: false, canDownload: false, detail: '工坊号 ' + id + ' · Steam 公开列表',
+        page: origin + '/sharedfiles/filedetails/?id=' + id
+      },
+      metadata: workshopMetadata(item, typeof item.creator === 'string' ? names.get(item.creator) : undefined)
+    })
+  }
+  if (!items.length && (data.results.length || (total && page <= pages))) return
+  return { items, total, pages: Math.min(pages, 1000) }
+}
+
+export async function browseWorkshop(options: WorkshopBrowseOptions, request: Request): Promise<BrowseResult> {
+  const url = browseUrl(options)
+  const page = options.page
+  const official: Result = { item: {
+    id: randomUUID(), source: 'Steam', title: 'Project Zomboid 创意工坊',
+    detail: '在 Steam 查看相同筛选条件。', page: url, canDownload: false
+  } }
+  const unavailable = (warning: string) => ({ page, items: [], official, warning })
+  try {
+    const response = await publicRequest(request, url, 'text/html')
+    const bytes = await readWorkshopBody(response, 3 * 1024 * 1024)
+    if (response.status === 429 || response.status === 403) return unavailable('Steam 暂时限制了工坊访问。请稍后重试或打开官方页面。')
+    if (bytes) {
+      const result = parseWorkshop(bytes.toString('utf8'), page)
+      if (result) return { page, official, ...result }
+      return unavailable('无法识别 Steam 工坊列表，请在官方页面查看结果。')
+    }
+  } catch { /* Do not forward network errors or page data over IPC. */ }
+  return unavailable('暂时无法读取 Steam 工坊。可在 Steam 打开相同筛选页，或直接核对工坊号。')
+}

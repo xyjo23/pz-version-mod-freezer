@@ -5,6 +5,38 @@ export type WorkshopState = 'not-found' | 'details-only' | 'installed' | 'needs-
 export type WorkshopClient = 'not-running' | 'unassigned' | 'assigned' | 'unknown'
 /** Machine-local evidence. Steam Workshop logs do not identify the signed-in account. */
 export type WorkshopActivity = { kind: 'subscribe' | 'unsubscribe'; at: string }
+export const workshopBuilds = ['Build 42', 'Build 41', 'Build 40'] as const
+export const workshopCategories = {
+  Animals: '动物', Audio: '音效', Balance: '平衡', Building: '建造', 'Clothing/Armor': '服装与护甲',
+  Farming: '种植', Food: '食物', Framework: '前置框架', Hardmode: '高难度', Interface: '界面',
+  Items: '物品', 'Language/Translation': '语言与翻译', Literature: '读物', Map: '地图', Military: '军事',
+  Misc: '其他', Models: '模型', Multiplayer: '多人', 'Pop Culture': '流行文化', QoL: '便利性',
+  Realistic: '写实', 'Silly/Fun': '趣味', Skills: '技能', Textures: '贴图', Traits: '特性',
+  Vehicles: '载具', Weapons: '武器', WIP: '制作中'
+} as const
+export type WorkshopBrowseOptions = {
+  query: string
+  build: '' | typeof workshopBuilds[number]
+  category: '' | keyof typeof workshopCategories
+  sort: 'trend' | 'lastupdated' | 'mostrecent' | 'totaluniquesubscribers'
+  page: number
+}
+export type WorkshopPreview = {
+  author?: string
+  summary?: string
+  cover: boolean
+  subscribers?: number
+  updated?: number
+  tags: string[]
+}
+export type WorkshopBrowsePage = {
+  items: DownloadEntry[]
+  official: DownloadEntry
+  page: number
+  pages?: number
+  total?: number
+  warning?: string
+}
 export type DownloadEntry = {
   id: string
   source: DownloadSource
@@ -24,6 +56,7 @@ export type DownloadEntry = {
   upstreamSha256?: string
   workshopId?: string
   workshopVerified?: boolean
+  workshopPreview?: WorkshopPreview
   modIds?: string[]
   workshopState?: WorkshopState
   workshopClient?: WorkshopClient
@@ -51,6 +84,8 @@ export type DownloadTask = {
   createdAt: string
 }
 export type DownloadApi = {
+  workshopBrowse(options: WorkshopBrowseOptions): Promise<WorkshopBrowsePage>
+  workshopCover(entryId: string): Promise<string | null>
   workshop(includeIncomplete?: boolean): Promise<DownloadEntry[]>
   workshopRefresh(entryId: string): Promise<DownloadEntry>
   nexusStatus(): Promise<NexusAccess>
@@ -61,7 +96,7 @@ export type DownloadApi = {
   disconnectNexus(): Promise<void>
   nexusLink(): Promise<DownloadEntry[]>
   search(source: DownloadSource, query: string): Promise<DownloadEntry[]>
-  open(entryId: string): Promise<void>
+  open(entryId: string): Promise<void | false>
   start(entryId: string): Promise<DownloadTask>
   importZip(): Promise<DownloadTask | null>
   list(): Promise<DownloadTask[]>

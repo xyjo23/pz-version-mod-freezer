@@ -1,7 +1,8 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 
-import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, shell } from 'electron'
+import { createRuntimeSettings } from './runtime-settings'
 import { nexusApplication, version } from '../../package.json'
 import { createLauncherUpdate } from './launcher-update'
 import { createGameOverlay } from './game-overlay'
@@ -17,7 +18,9 @@ import { createGameRepair } from './game-repair-service'
 import { createThinMaintenance } from './thin-maintenance'
 import { createDedupManager } from './dedup-service'
 import { createModDownloads } from './mod-download-service'
+import { workshopImpact } from './workshop-impact'
 import { createPackageManager } from './mod-package-service'
+import { createWorldLibrary } from './world-library'
 import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, isVaultTaskActive, preservation } from './preservation-service'
 
 import { launchGuard } from './launch-guard-service'
@@ -29,7 +32,7 @@ import { loadModCenter } from './mod-center-service'
 import { applyModLoadout, applyModProfile, compareModProfile, createModProfile, exportModProfile, importModProfile, listModProfiles, previewModLoadout, undoModProfile } from './mod-profile-service'
 import { createSharePackage, inspectSharePackage, installSharePackage } from './share-package-service'
 import { detectSteamInstallation, validateSteamGame, workshopLocations } from './steam-service'
-import { activateSteam, activateVersion, chooseManagerRoot, getSnapshot, importVersion, listCurrentMods, listVersions, openLogs } from './vault-service'
+import { activateSteam, activateVersion, chooseManagerRoot, getSnapshot, importVersion, listCurrentMods, listVersions, listVersionsReadOnly, openLogs } from './vault-service'
 
 let mainWindow: BrowserWindow | null = null
 const iconPath = join(__dirname, '../../assets/app-icon.png')
@@ -148,7 +151,15 @@ app.whenReady().then(() => {
   ipcMain.handle('shareV2:forget', (_, fingerprint) => exclusiveTask(() => shareV2.forget(fingerprint)))
   ipcMain.handle('shareV2:apply', (_, target, token, action) => exclusiveTask(() => tasks.run('share', '应用签名共享包', () => shareV2.apply(target, token, action))))
   ipcMain.handle('shareV2:undo', (_, target, id) => exclusiveTask(() => shareV2.undo(target, id)))
-  const { api: downloads, packageFor } = createModDownloads({
+  const worlds = createWorldLibrary({ base, versions: listVersionsReadOnly, idle: checkGameStopped, activate: activateVersion })
+  ipcMain.handle('worlds:list', () => worlds.list())
+  ipcMain.handle('worlds:bind', (_, ref, enabled) => exclusiveTask(() => worlds.bind(ref, enabled)))
+  ipcMain.handle('worlds:prepare', (_, ref, action) => exclusiveTask(() => worlds.prepare(ref, action)))
+  const runtime = createRuntimeSettings({ base, snapshot: getSnapshot })
+  ipcMain.handle('runtime:inspect', (_, target) => exclusiveTask(() => runtime.inspect(target)))
+  ipcMain.handle('runtime:apply', (_, target, revision, change) => exclusiveTask(() => runtime.apply(target, revision, change)))
+  const { api: downloads, packageFor, lookupWorkshopId, lookupWorkshopModIds } = createModDownloads({
+    workshopRequest: (url, options) => net.fetch(url, { ...options, credentials: 'omit', redirect: 'error' }),
     nexusApplication,
     root: base, steam: async () => ({ ...await workshopLocations(), ...await workshopClientContext() }),
     readNxm: () => clipboard.readText(), openExternal: url => shell.openExternal(url),
@@ -217,6 +228,8 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('downloads:workshop', (_, all) => downloads.workshop(all === true))
   ipcMain.handle('downloads:workshopRefresh', (_, id) => downloads.workshopRefresh(id))
+  ipcMain.handle('downloads:workshopBrowse', (_, options) => downloads.workshopBrowse(options))
+  ipcMain.handle('downloads:workshopCover', (_, id) => downloads.workshopCover(id))
   ipcMain.handle('downloads:nexusStatus', () => downloads.nexusStatus())
   ipcMain.handle('downloads:nexusSsoStatus', () => downloads.nexusSsoStatus())
   ipcMain.handle('downloads:connectNexusSso', () => downloads.connectNexusSso())
@@ -225,7 +238,26 @@ app.whenReady().then(() => {
   ipcMain.handle('downloads:disconnectNexus', () => downloads.disconnectNexus())
   ipcMain.handle('downloads:nexusLink', () => downloads.nexusLink())
   ipcMain.handle('downloads:search', (_, source, query) => downloads.search(source, query))
-  ipcMain.handle('downloads:open', (_, id) => downloads.open(id))
+  ipcMain.handle('downloads:open', async (_, id) => {
+    const workshopId = lookupWorkshopId(id)
+    if (workshopId) {
+      const known = lookupWorkshopModIds(id)
+      const [versions, local] = await Promise.all([
+        listVersionsReadOnly().catch(() => []),
+        downloads.workshopRefresh(id).catch(() => null)
+      ])
+      const impact = await workshopImpact(versions, workshopId, [...known, ...(local?.modIds ?? [])])
+      if (!mainWindow || mainWindow.isDestroyed()) return false
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: impact.warn ? 'warning' : 'info', title: '工坊订阅影响检查',
+        message: '同一 Steam 账号的订阅由多个版本共享，退订可能影响其他存档。',
+        detail: impact.detail + '\n\n仅打开官方详情页。订阅或退订仍需在 Steam 中确认。',
+        buttons: ['返回', '打开 Steam 详情页'], defaultId: 0, cancelId: 0
+      })
+      if (response !== 1) return false
+    }
+    return downloads.open(id)
+  })
   ipcMain.handle('downloads:start', (_, id) => downloads.start(id))
   ipcMain.handle('downloads:list', () => downloads.list())
   ipcMain.handle('downloads:importZip', () => exclusiveTask(downloads.importZip))
@@ -246,7 +278,7 @@ app.whenReady().then(() => {
   }
   ipcMain.handle('vault:get-snapshot', getSnapshot)
   ipcMain.handle('vault:detect-steam', detectSteamInstallation)
-  ipcMain.handle('guard:inspect', (_, context?: string) => exclusiveTask(() => launchGuard.inspect(context)))
+  ipcMain.handle('guard:inspect', (_, context?: string, resume?) => exclusiveTask(() => launchGuard.inspect(context, resume)))
   ipcMain.handle('guard:repair', (_, token: string) => exclusiveTask(() => launchGuard.repair(token)))
   ipcMain.handle('guard:launch', (_, token: string, accepted: boolean) => exclusiveTask(() => launchGuard.launch(token, accepted === true)))
   ipcMain.handle('vault:list-sessions', () => listGameSessions(join(app.getPath('userData'), 'game-sessions')))

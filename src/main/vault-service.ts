@@ -169,7 +169,7 @@ const legacyActiveRoot = async (managerRoot: string | null): Promise<string | nu
   }
 }
 
-const syncRegistry = async (): Promise<{ registry: VersionRegistry; settings: LauncherSettings; activeRoot: string | null }> => {
+const syncRegistry = async (readOnly = false): Promise<{ registry: VersionRegistry; settings: LauncherSettings; activeRoot: string | null }> => {
   const settings = await readSettings()
   const registry = await readRegistry()
   let changed = false
@@ -198,8 +198,10 @@ const syncRegistry = async (): Promise<{ registry: VersionRegistry; settings: La
     }
   }
 
-  if (changed) await saveRegistry(registry)
-  if (!settings.activeVersionRoot && activeRoot) await saveSettings({ ...settings, activeVersionRoot: activeRoot })
+  if (!readOnly) {
+    if (changed) await saveRegistry(registry)
+    if (!settings.activeVersionRoot && activeRoot) await saveSettings({ ...settings, activeVersionRoot: activeRoot })
+  }
   return { registry, settings: { ...settings, activeVersionRoot: settings.activeVersionRoot ?? activeRoot }, activeRoot }
 }
 
@@ -392,8 +394,11 @@ export const chooseManagerRoot = async (): Promise<LauncherSnapshot> => {
   return getSnapshot()
 }
 
-export const listVersions = async (): Promise<FreezeVersionSummary[]> => {
-  const { registry, settings, activeRoot } = await syncRegistry()
+export const listVersions = () => collectVersions(false)
+export const listVersionsReadOnly = () => collectVersions(true)
+
+const collectVersions = async (readOnly: boolean): Promise<FreezeVersionSummary[]> => {
+  const { registry, settings, activeRoot } = await syncRegistry(readOnly)
   const versions = await Promise.all(registry.versions.map(async (registration): Promise<FreezeVersionSummary> => {
     const freezeRoot = normalizeRoot(registration.freezeRoot)
     const fallback = {
@@ -551,7 +556,10 @@ export const activateSteam = async (): Promise<LauncherSnapshot> => {
 }
 
 // Only the main-process guard builds this object, never accept it via IPC.
-export type CheckedLaunch = LaunchMonitorOptions & { session: GameSessionContext; steamPath: string; agents?: AgentLaunch | null }
+export type CheckedLaunch = LaunchMonitorOptions & {
+  session: GameSessionContext; steamPath: string; agents?: AgentLaunch | null
+  onProcessEnd?: () => Promise<void>
+}
 
 export const dispatchCheckedLaunch = async (target: CheckedLaunch, beforeStart: (waitedForSteam?: boolean) => Promise<void>): Promise<ActionResult> => {
   const { source, cachePath, executable, args, session, expectedVersion, expectedBuildId, steamPath } = target
@@ -575,6 +583,8 @@ export const dispatchCheckedLaunch = async (target: CheckedLaunch, beforeStart: 
       cwd: path.dirname(executable), detached: true, stdio: 'ignore', windowsHide: false,
       env: target.agents ? agentEnvironment(target.agents) : process.env
     })
+    const cleanup = target.onProcessEnd
+    if (cleanup) child.once('exit', () => { void cleanup().catch(() => { /* The cleanup timer retries file locks. */ }) })
     monitoring = true
     const result = await monitorSpawnedLaunch(child, target, before)
     if (result.status === 'running') child.unref()

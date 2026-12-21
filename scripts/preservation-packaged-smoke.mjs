@@ -49,16 +49,39 @@ const addition = path.join('mods', 'Sample', '42', 'mod.info')
 write(path.join(donor, 'cache', addition), 'name=Sample\nid=Sample\n')
 write(path.join(user, 'launcher-settings.json'), JSON.stringify({ managerRoot: root, activeVersionRoot: target, activeSource: 'Frozen' }))
 
+// These synthetic worlds exercise the real guard without loading the user's
+// Steam library. Only the three registry reads for client location are stubbed.
+if (!process.argv.includes('--workshop') && !process.argv.includes('--public')) {
+  const cp = (await import('node:child_process')).default
+  const { promisify } = await import('node:util')
+  const query = promisify(cp.execFile)
+  const client = path.join(root, 'fixture-client')
+  fs.mkdirSync(client)
+  const isolated = async (program, args, options) => {
+    if (program === 'reg.exe' && args[0] === 'query' && args[1].endsWith('\\Valve\\Steam')) {
+      return { stdout: args.at(-1) + '    REG_SZ    ' + client + '\n', stderr: '' }
+    }
+    return query(program, args, options)
+  }
+  const original = cp.execFile
+  cp.execFile = Object.assign((...args) => original(...args), { [promisify.custom]: isolated })
+  const { syncBuiltinESMExports } = await import('node:module')
+  syncBuiltinESMExports()
+}
+
 const handle = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (name, fn) => handle(name, name === 'vault:detect-steam' ? () => ({ detected: false, workshopPath: null, cachePath: null }) : fn)
 let win
 let previewWindow
 app.on('browser-window-created', (_, window) => {
   // Test a fully configured, loaded preview without showing it on the desktop.
+  window.show = () => {}
+  window.focus = () => {}
+  window.on('show', () => { window.hide(); throw new Error('Unexpected visible window in the isolated smoke test') })
   if (win) { window.showInactive = () => { previewWindow = window }; return }
   win = window
+  win.showInactive = () => {}
   win.webContents.setBackgroundThrottling(false)
-  win.show = () => {}
 })
 const js = expr => win.webContents.executeJavaScript(expr)
 const until = async expr => {
@@ -229,6 +252,10 @@ const run = async () => {
   await until("location.href.includes('app.asar/out/renderer/') && typeof window.vault?.preservation?.getSaves === 'function'")
   await click('.onboarding-actions .primary-button')
   assert.ok(await js("typeof window.vault.runAction === 'undefined' && typeof window.vault.guard.launch === 'function'"))
+  if (process.argv.includes('--home')) {
+    const { exerciseHome } = await import('./home-packaged-fixture.mjs')
+    return exerciseHome({ js, click, until, capture, root, target, write })
+  }
   // An interrupted installation must block before Steam discovery or dispatch.
   const pending = path.join(target, 'reports', 'mod-packages', 'pending.json')
   write(pending, '{}')

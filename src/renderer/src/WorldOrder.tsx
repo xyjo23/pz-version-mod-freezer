@@ -1,6 +1,7 @@
-import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react'
+import { ArrowDown, ArrowUp, GripVertical, Minus } from 'lucide-react'
 import { useRef, useState } from 'react'
-import type { CompatibilityContext } from '../../shared/types'
+import type { CompatibilityContext, CompatibilityModRecord } from '../../shared/types'
+import type { LoadoutIssue } from '../../shared/mod-loadout-planner'
 import './world-order.css'
 
 export function contextLabel(item: CompatibilityContext) {
@@ -8,7 +9,17 @@ export function contextLabel(item: CompatibilityContext) {
   return [item.kind === 'save' ? '存档' : '服务器', item.kind === 'save' && mode, item.name, item.modIds.length + ' MOD'].filter(Boolean).join(' · ')
 }
 
-export function WorldOrder({ ids, busy, change }: { ids: string[]; busy: boolean; change(next: string[]): void }) {
+type OrderProps = {
+  ids: string[]
+  busy: boolean
+  selected: Map<string, CompatibilityModRecord>
+  issues: Map<string, LoadoutIssue[]>
+  change(next: string[]): void
+  remove(id: string): void
+  inspect(id: string): void
+}
+
+export function WorldOrder({ ids, busy, selected, issues, change, remove, inspect }: OrderProps) {
   const [query, filter] = useState('')
   const [over, highlight] = useState(-1)
   const drag = useRef<number | null>(null)
@@ -24,12 +35,15 @@ export function WorldOrder({ ids, busy, change }: { ids: string[]; busy: boolean
     requestAnimationFrame(() => list.current?.querySelector<HTMLElement>('[data-position="' + (to + 1) + '"]')?.focus())
   }
   const stopDrag = () => { drag.current = null; highlight(-1) }
+  const needle = query.trim().toLowerCase()
+  const matching = ids.map((id, i) => ({ id, i, source: selected.get(id), problems: issues.get(id) }))
+    .filter(({ id, source }) => !needle || [id, source?.name, source?.workshopId].some(text => text?.toLowerCase().includes(needle)))
   return <section className="world-order" data-world-order>
-    <header><h3>加载顺序</h3><span>拖到目标位置，或用 Alt + ↑ / ↓ 调整。预览会优先满足依赖。</span>
-      <input type="search" aria-label="查找清单中的 MOD" placeholder="查找 Mod ID" value={query} onChange={e => filter(e.target.value)} />
+    <header><h3>启用清单 <b>{ids.length}</b></h3><span>拖动排序 · Alt + ↑ / ↓</span>
+      <input type="search" aria-label="查找清单中的 MOD" placeholder="查找名称、Mod ID 或工坊号" value={query} onChange={e => filter(e.target.value)} />
     </header>
     <ol ref={list}>
-      {ids.map((id, i) => id.toLowerCase().includes(query.trim().toLowerCase()) && <li draggable={!busy} key={id} tabIndex={0}
+      {matching.map(({ id, i, source, problems }) => <li draggable={!busy} key={id} tabIndex={0}
         data-position={i + 1} data-mod-id={id} className={over === i ? 'drop' : ''}
         onDragStart={e => { drag.current = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id) }}
         onDragOver={e => { if (drag.current !== null) { e.preventDefault(); highlight(i) } }}
@@ -40,12 +54,17 @@ export function WorldOrder({ ids, busy, change }: { ids: string[]; busy: boolean
           e.preventDefault()
           move(i, i + (e.key === 'ArrowUp' ? -1 : 1))
         }}>
-        <GripVertical /><span>{i + 1}</span><code>{id}</code>
-        <button disabled={busy || i === 0} aria-label={'上移 ' + id} onClick={() => move(i, i - 1)}><ArrowUp /></button>
-        <button disabled={busy || i === ids.length - 1} aria-label={'下移 ' + id} onClick={() => move(i, i + 1)}><ArrowDown /></button>
+        <GripVertical /><span>{i + 1}</span>
+        <div className="mw-label">
+          <b title={source?.name ?? id}>{source?.name ?? id}</b>
+          <code title={id}>{source ? id : problems?.some(p => p.kind === 'duplicate') ? '存在多个来源' : '未找到可用来源'}</code>
+          {problems && <button className="mw-problem" onClick={() => inspect(id)} title={problems.map(item => item.message).join('\n')}>{problems[0].message}</button>}
+        </div>
+        <button disabled={busy || i === 0} title="上移" aria-label={'上移 ' + id} onClick={() => move(i, i - 1)}><ArrowUp /></button>
+        <button disabled={busy || i === ids.length - 1} title="下移" aria-label={'下移 ' + id} onClick={() => move(i, i + 1)}><ArrowDown /></button>
+        <button className="mw-minus" disabled={busy} title="从草稿停用" aria-label={'停用 ' + id} onClick={() => remove(id)}><Minus /></button>
       </li>)}
     </ol>
-    <small aria-live="polite">{!ids.length ? '请从下方的 MOD 列表选择要启用的项目。' :
-      !ids.some(id => id.toLowerCase().includes(query.trim().toLowerCase())) ? '没有匹配项。' : message}</small>
+    <small aria-live="polite">{!ids.length ? '从左侧添加要启用的 MOD。' : !matching.length ? '没有匹配项。' : message}</small>
   </section>
 }

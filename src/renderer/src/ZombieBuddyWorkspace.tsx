@@ -14,6 +14,11 @@ type Props = {
   prepareVersion(): void
   openVersions(): void
   openMods(): void
+  center?: {
+    status?: ZombieStatus
+    changed(status: ZombieStatus): void
+    lock(busy: boolean): void
+  }
 }
 
 const actions = {
@@ -121,16 +126,35 @@ function Review({ plan, cancel, confirm, busy }: { plan: ZombiePreview; cancel()
   </div>
 }
 
-export function ZombieBuddyWorkspace({ target, label, versions, switching, activate, changed, prepareVersion, openVersions, openMods }: Props) {
-  const [status, setStatus] = useState<ZombieStatus>()
+export function loaderTargets(versions: FreezeVersionSummary[], target: string) {
+  const managed = versions.filter(row => row.origin === 'Managed' && row.isHealthy && row.shareInstallStatus !== 'Quarantined'
+    && (row.storageMode === 'FullCopy' || row.storageMode === 'Deduplicated'))
+  const active = managed.find(row => row.isActive && rootKey(row.freezeRoot) === rootKey(target))
+  return { managed, active }
+}
+
+export function LoaderTarget({ target, label, versions, switching, activate, openVersions }:
+  Pick<Props, 'target' | 'label' | 'versions' | 'switching' | 'activate' | 'openVersions'>) {
+  const { managed, active } = loaderTargets(versions, target)
+  return <section className="zb-target">
+    <label htmlFor="zb-target"><Boxes />切换当前游戏版本</label>
+    <select id="zb-target" aria-label="切换当前游戏版本" data-zb="target" title={label} value={active?.id ?? ''}
+      disabled={switching || !managed.length} onChange={event => { if (event.target.value) void activate(event.target.value) }}>
+      {!active && <option value="" disabled>{label}</option>}
+      {managed.map(row => <option key={row.id} value={row.id}>{row.version} · {row.name}</option>)}
+    </select>
+    <button className="secondary-button" disabled={switching} onClick={openVersions}>版本管理</button>
+  </section>
+}
+
+export function ZombieBuddyWorkspace({ target, label, versions, switching, activate, changed, prepareVersion, openVersions, openMods, center }: Props) {
+  const [status, setStatus] = useState<ZombieStatus | undefined>(center?.status)
   const [plan, setPlan] = useState<ZombiePreview>()
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const locked = useRef(false)
-  const managed = versions.filter(row => row.origin === 'Managed' && row.isHealthy && row.shareInstallStatus !== 'Quarantined'
-    && (row.storageMode === 'FullCopy' || row.storageMode === 'Deduplicated'))
-  const active = managed.find(row => row.isActive && rootKey(row.freezeRoot) === rootKey(target))
+  const { managed, active } = loaderTargets(versions, target)
   const disabled = switching || !!busy
   const available = !!active
 
@@ -153,10 +177,13 @@ export function ZombieBuddyWorkspace({ target, label, versions, switching, activ
   async function inspect() {
     setPlan(undefined)
     setStatus(undefined)
-    setStatus(await window.vault.zombieBuddy.inspect(target))
+    const next = await window.vault.zombieBuddy.inspect(target)
+    setStatus(next)
+    center?.changed(next)
   }
+  useEffect(() => { center?.lock(!!busy || !!plan) }, [busy, plan])
   useEffect(() => {
-    if (!available || switching) return
+    if (!available || switching || center) return
     const timer = window.setTimeout(() => void run('正在核对安装与来源', inspect), 0)
     return () => window.clearTimeout(timer)
   }, [target, available, switching])
@@ -181,7 +208,7 @@ export function ZombieBuddyWorkspace({ target, label, versions, switching, activ
   }
 
   return <div className="zb-workspace" data-workspace="zombiebuddy" aria-busy={disabled}>
-    <section className="page-heading enter">
+    {!center && <><section className="page-heading enter">
       <div><span className="eyebrow">NATIVE LOADER · WINDOWS X64</span><h1>ZombieBuddy</h1>
         <p>按游戏版本独立管理。安装后默认停用，不更改 Steam 订阅或存档。</p>
       </div>
@@ -189,15 +216,7 @@ export function ZombieBuddyWorkspace({ target, label, versions, switching, activ
         <RefreshCw className={busy ? 'spin' : ''} />重新检查
       </button>
     </section>
-    <section className="zb-target">
-      <label htmlFor="zb-target"><Boxes />切换当前游戏版本</label>
-      <select id="zb-target" aria-label="切换当前游戏版本" data-zb="target" title={label} value={active?.id ?? ''}
-        disabled={disabled || !!plan || !managed.length} onChange={event => { if (event.target.value) void activate(event.target.value) }}>
-        {!active && <option value="" disabled>{label}</option>}
-        {managed.map(row => <option key={row.id} value={row.id}>{row.version} · {row.name}</option>)}
-      </select>
-      <button className="secondary-button" disabled={disabled || !!plan} onClick={openVersions}>版本管理</button>
-    </section>
+    <LoaderTarget target={target} label={label} versions={versions} switching={disabled || !!plan} activate={activate} openVersions={openVersions} /></>}
     {!available && !switching && <section className="zb-panel">
       <h2><Boxes />请选择受管游戏副本</h2>
       <p>{managed.length ? '从上方列表切换当前游戏版本。' : '请先通过维护工具制作完整或去重副本。'}Steam 原版、引用版和外部版本无法在这里安装加载器。</p>
