@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
-import type { WorkshopClient, WorkshopState } from '../shared/mod-download'
+import type { DownloadEntry, WorkshopActivity, WorkshopClient, WorkshopState } from '../shared/mod-download'
+import { workshopActivities } from './mod-download-workshop-activity'
 import { DownloadError } from './mod-download-error'
 import type { Request, Result } from './mod-download-sources'
 import { confirmed, validWorkshopId, workshopRecords, type LocalWorkshop, type SteamLocations } from './mod-download-workshop'
@@ -87,12 +88,13 @@ async function verifyProject(id: string, request: Request): Promise<PublicProjec
   return title ? { title } : null
 }
 
-function result(local: LocalWorkshop, client: WorkshopClient = 'unknown', project?: PublicProject | null): Result {
+function result(local: LocalWorkshop, client: WorkshopClient = 'unknown', project?: PublicProject | null, activity?: WorkshopActivity): Result {
   const { id, state, names, modIds } = local
   const verification = project ? 'Steam 已核对游戏归属' : project === null ? '未能核实 Steam 公开详情' : '仅本机记录'
   return { item: {
     id: randomUUID(), source: 'Steam', workshopId: id, workshopState: state,
     workshopClient: client, workshopSubscription: 'unknown',
+    workshopSubscriberMatched: local.subscriberMatched, workshopActivity: activity,
     workshopManifest: local.source?.project?.manifest, workshopLatest: local.latest,
     modIds: modIds.slice(0, 12), workshopVerified: !!project, canDownload: false,
     title: project?.title || names[0] || modIds[0] || '工坊项目 ' + id,
@@ -101,15 +103,28 @@ function result(local: LocalWorkshop, client: WorkshopClient = 'unknown', projec
   } }
 }
 
-async function installed(steam: Locate, includeIncomplete = false) {
+async function observations(steam: Locate, id?: string) {
   const locations = await steam()
-  const rows = await workshopRecords(locations)
-  return rows.filter(row => includeIncomplete || confirmed(row)).sort((a, b) => a.id.length - b.id.length || a.id.localeCompare(b.id))
-    .map(local => ({ local, client: locations.client }))
+  const [rows, events] = await Promise.all([workshopRecords(locations, id), workshopActivities(locations.steamPath)])
+  return rows.map(local => ({ local, client: locations.client, activity: events.get(local.id) }))
+}
+
+async function installed(steam: Locate, includeIncomplete = false) {
+  return (await observations(steam)).filter(({ local }) => includeIncomplete || confirmed(local))
+    .sort(({ local: a }, { local: b }) => a.id.length - b.id.length || a.id.localeCompare(b.id))
+}
+
+export async function refreshSteamEntry(entry: DownloadEntry, steam: Locate): Promise<DownloadEntry> {
+  const id = entry.workshopId
+  if (entry.source !== 'Steam' || !id || !validWorkshopId(id)) throw new DownloadError('只能跟踪具体的 Steam 工坊项目。')
+  const [{ local, client, activity }] = await observations(steam, id)
+  const project = entry.workshopVerified ? { title: entry.title } : undefined
+  const refreshed = result(local, client, project, activity).item
+  return { ...refreshed, id: entry.id }
 }
 
 export async function installedWorkshop(steam: Locate, includeIncomplete = false): Promise<Result[]> {
-  return (await installed(steam, includeIncomplete)).map(({ local, client }) => result(local, client))
+  return (await installed(steam, includeIncomplete)).map(({ local, client, activity }) => result(local, client, undefined, activity))
 }
 
 export async function steamEntries(query: string, request: Request, steam: Locate): Promise<Result[]> {
@@ -119,9 +134,9 @@ export async function steamEntries(query: string, request: Request, steam: Locat
   if (id) {
     const [project, local] = await Promise.all([
       verifyProject(id, request),
-      steam().then(async locations => ({ rows: await workshopRecords(locations, id), client: locations.client })).catch(() => null)
+      observations(steam, id).then(rows => rows[0]).catch(() => null)
     ])
-    return [result(local?.rows[0] ?? { id, state: 'unknown', names: [], modIds: [] }, local?.client, project)]
+    return [result(local?.local ?? { id, state: 'unknown', names: [], modIds: [] }, local?.client, project, local?.activity)]
   }
   const keyword = query.toLowerCase()
   const matches = keyword ? (await installed(steam).catch(() => []))
@@ -132,5 +147,5 @@ export async function steamEntries(query: string, request: Request, steam: Locat
     page: community + '/workshop/browse/?appid=108600&searchtext=' + encodeURIComponent(query),
     canDownload: false
   } }
-  return [search, ...matches.map(({ local, client }) => result(local, client))]
+  return [search, ...matches.map(({ local, client, activity }) => result(local, client, undefined, activity))]
 }

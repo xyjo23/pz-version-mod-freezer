@@ -73,6 +73,7 @@ const api: VaultApi = {
   detectSteam: () => ipcRenderer.invoke('vault:detect-steam'),
   downloads: {
     workshop: all => ipcRenderer.invoke('downloads:workshop', all),
+    workshopRefresh: id => ipcRenderer.invoke('downloads:workshopRefresh', id),
     nexusStatus: () => ipcRenderer.invoke('downloads:nexusStatus'),
     nexusSsoStatus: () => ipcRenderer.invoke('downloads:nexusSsoStatus'),
     connectNexusSso: () => ipcRenderer.invoke('downloads:connectNexusSso'),

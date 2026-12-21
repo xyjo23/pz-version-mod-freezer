@@ -29,7 +29,7 @@ const sources: Record<DownloadSource, { name: string; hint: string; detail: stri
   Steam: {
     name: 'Steam 创意工坊',
     hint: '工坊项目号、详情页链接或搜索词',
-    detail: '关键词查本机项目和 Mod ID，输入工坊号可核对公开详情。订阅和下载由 Steam 客户端确认。'
+    detail: '关键词查本机项目和 Mod ID，工坊号可核对公开详情。在 Steam 确认订阅或退订，返回后自动复查本机文件。'
   },
   Nexus: {
     name: 'Nexus Mods',
@@ -159,6 +159,52 @@ const clientLabels: Record<WorkshopClient, string> = {
   unknown: '无法确认客户端用户状态'
 }
 
+function WorkshopTracker({ id, stop, update }: {
+  id: string
+  stop: () => void
+  update: (item: DownloadEntry) => void
+}) {
+  const [last, setLast] = useState('')
+  const [pending, setPending] = useState(false)
+  const refresh = useRef<() => void>(() => undefined)
+  useEffect(() => {
+    let disposed = false
+    let working = false
+    const until = Date.now() + 600_000
+    const check = async () => {
+      if (disposed || working) return
+      if (Date.now() >= until) { stop(); return }
+      working = true
+      setPending(true)
+      try {
+        const item = await window.vault.downloads.workshopRefresh(id)
+        if (disposed || item.id !== id) return
+        update(item)
+        setLast('已检查 ' + new Date().toLocaleTimeString())
+      } catch {
+        if (!disposed) setLast('复查失败，仍显示上次结果，请重新检索')
+      } finally {
+        working = false
+        if (!disposed) setPending(false)
+      }
+    }
+    refresh.current = check
+    const timer = window.setInterval(check, 5000)
+    window.addEventListener('focus', check)
+    void check()
+    return () => {
+      disposed = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', check)
+    }
+  }, [id, stop, update])
+  return <div className="dl-actions dl-steam" data-download="tracking">
+    <small>每 5 秒复查 · 最长 10 分钟　{last}</small>
+    <button className="la-link" data-download="refresh-local" disabled={pending} onClick={() => refresh.current()}>立即复查</button>
+    <button className="la-link" data-download="stop-tracking" onClick={stop}>停止跟踪</button>
+  </div>
+}
+
 function DownloadPanel({ missingMod, target, label, versions, changed, onMods, onIncrement }: Props) {
   const canInstall = !!target && target !== 'Steam' && versions.some(version => version.isActive && version.origin === 'Managed' &&
     version.isHealthy && (version.storageMode === 'FullCopy' || version.storageMode === 'Deduplicated') && rootKey(version.freezeRoot) === rootKey(target))
@@ -182,6 +228,11 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   }, [source])
   const [query, setQuery] = useState(missingMod)
   const [results, setResults] = useState<DownloadEntry[]>()
+  const [tracking, setTracking] = useState<string>()
+  const stopTracking = useCallback(() => setTracking(undefined), [])
+  const refreshRow = useCallback((item: DownloadEntry) => {
+    setResults(rows => rows?.map(row => row.id === item.id ? item : row))
+  }, [])
   const [tasks, setTasks] = useState<DownloadTask[]>([])
   const [installed, setInstalled] = useState<ManagedMod[]>([])
   const [plan, setPlan] = useState<PackagePlan>()
@@ -263,7 +314,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     setResults(items)
     const ready = items.filter(item => item.workshopState === 'installed').length
     const stale = items.filter(item => item.workshopState === 'needs-update').length
-    setNotice('工坊清单共 ' + items.length + ' 项，可预览迁入 ' + ready + ' 项，提示更新 ' + stale + ' 项，其余 ' + (items.length - ready - stale) + ' 项待核对。')
+    setNotice('扫描时共 ' + items.length + ' 项，可预览迁入 ' + ready + ' 项，提示更新 ' + stale + ' 项，其余 ' + (items.length - ready - stale) + ' 项待核对。')
   })
   const login = () => run('等待你在 Nexus 官网授权…', async () => {
     accountRevision.current++
@@ -372,8 +423,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       {source === 'Steam' && <div className="dl-actions dl-steam">
         <button type="button" className="la-link" disabled={!!busy} data-download="workshop-audit" onClick={() => void workshop(true)}>
           <RefreshCw />复查全部本机记录</button>
-        <small data-download="steam-session">{results?.find(row => row.workshopClient)?.workshopClient
-          ? clientLabels[results.find(row => row.workshopClient)!.workshopClient!] + ' · ' : ''}账号订阅需在 Steam 确认</small>
+        <small data-download="steam-session">Steam 订阅由账号共享，退订可能影响其他版本。账号订阅需在 Steam 确认</small>
       </div>}
       {source === 'Nexus' && <div className="dl-nexus" data-download="nexus">
         {access === 'unconfigured' ? <>
@@ -403,16 +453,27 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       </div>}
       {results && <div className="dl-scroll" aria-label="检索结果">
         {!results.length && <p>未找到匹配的公开项目，请调整搜索词。</p>}
-        {results.map(row => <div className="dl-item dl-result" key={row.id}>
+        {results.map(row => <div className="dl-item dl-result" key={row.id} data-workshop-state={row.workshopState}>
           <div><b>{row.title}</b><small>{row.detail}{row.bytes != null && ' · ' + size(row.bytes)}</small>
             {row.source === 'Nexus' && row.version && <small>版本 {row.version}{row.assetId && ' · 文件号 ' + row.assetId}</small>}
             {row.source === 'Steam' && row.workshopManifest && <small>已安装清单 {row.workshopManifest}
               {row.workshopLatest !== row.workshopManifest && ' · 本机记录的新版清单 ' + row.workshopLatest}</small>}
             {!!row.modIds?.length && <small>Mod ID　{row.modIds.join('、')}</small>}
+            {row.workshopClient && <small data-download="client-signal">{row.workshopSubscriberMatched
+              ? '本机订阅记录与当前用户匹配' : clientLabels[row.workshopClient]}</small>}
+            {row.workshopActivity && <small data-download="workshop-event">
+              本机日志 · {row.workshopActivity.at} {row.workshopActivity.kind === 'subscribe' ? '订阅' : '退订'}（未区分账号）
+            </small>}
+            {row.id === tracking && <WorkshopTracker id={row.id} stop={stopTracking} update={refreshRow} />}
           </div>
           <div className="dl-actions">
-            <button className="la-link" title={row.page} disabled={!!busy} onClick={() => void run('正在打开官方页面…', () => window.vault.downloads.open(row.id))}>
-              {source === 'GitHub' ? '来源页' : source === 'Steam' ? '在 Steam 打开' : '打开官网'}<ArrowUpRight /></button>
+            <button className="la-link" title={row.page} disabled={!!busy} onClick={() => void run('正在打开官方页面…', async () => {
+              await window.vault.downloads.open(row.id)
+              if (row.workshopId) setTracking(row.id)
+            })}>
+              {source === 'GitHub' ? '来源页' : row.workshopId ? '在 Steam 管理订阅' : source === 'Steam' ? '在 Steam 打开' : '打开官网'}<ArrowUpRight /></button>
+            {row.workshopId && row.id !== tracking && <button className="la-filter" data-download="track" disabled={!!busy}
+              onClick={() => setTracking(row.id)}>跟踪下载</button>}
             {row.query && <button className="la-filter" disabled={!!busy} onClick={() => void search(row.query!)}>{source === 'Nexus' ? '查看文件' : '查看发行版'}</button>}
             {row.workshopId && <button className="la-filter" data-download="recheck" disabled={!!busy} onClick={() => void search(row.workshopId!)}>核对详情</button>}
             {row.workshopId && row.workshopState === 'installed' && <button className="la-filter" data-download="migrate-workshop"

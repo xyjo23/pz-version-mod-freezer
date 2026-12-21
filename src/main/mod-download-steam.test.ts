@@ -10,6 +10,8 @@ import { applyIncremental, previewIncremental, rollbackIncremental } from './inc
 import type { Request } from './mod-download-sources'
 import { installedWorkshop, steamEntries } from './mod-download-steam'
 import { clientSignal } from './mod-download-steam-client'
+import { createModDownloads } from './mod-download-service'
+import { workshopActivities } from './mod-download-workshop-activity'
 import { resolveWorkshopSource, workshopState } from './mod-download-workshop'
 
 const offline: Request = async () => { throw new Error('fixture offline') }
@@ -47,6 +49,93 @@ async function fixture(t: TestContext) {
   const locate = async () => ({ steamPath, workshopPath: path.join(areas[0], 'content', '108600') })
   return { root, manifest, mods, metadata, locate }
 }
+
+test('跟踪只读本机，订阅、到齐、退订和清理可分别发生，拒绝非项目和外部伪造的句柄', async t => {
+  const { root, manifest, metadata, locate } = await fixture(t)
+  const { steamPath } = await locate()
+  const log = path.join(steamPath, 'logs', 'workshop_log.txt')
+  await fs.mkdir(path.dirname(log))
+  let requests = 0
+  const opened: string[] = []
+  const { api } = createModDownloads({
+    root, steam: locate, pickZip: async () => null, openExternal: async url => { opened.push(url) },
+    request: async () => { requests++; return response(sample) }
+  })
+  await fs.writeFile(manifest(0), acf('', ''))
+  const [entry] = await api.search('Steam', '123')
+  const [browse] = await api.search('Steam', '关键词')
+  await assert.rejects(api.workshopRefresh(browse.id), /跟踪/)
+  await assert.rejects(api.workshopRefresh('123'), /失效/)
+  assert.equal(entry.workshopState, 'not-found')
+  await api.open(entry.id)
+  assert.deepEqual(opened, ['steam://openurl/https://steamcommunity.com/sharedfiles/filedetails/?id=123'])
+  const refresh = () => api.workshopRefresh(entry.id)
+  await fs.writeFile(log, '[2026-01-01 10:00:00] [AppID 108600] Subscribed to item 123 @ private details\r\n')
+  await fs.writeFile(manifest(0), acf('', record('123')))
+  const pending = await refresh()
+  assert.equal(pending.workshopState, 'details-only')
+  assert.equal(pending.workshopActivity?.kind, 'subscribe')
+  await fs.writeFile(manifest(0), acf(record('123'), record('123')))
+  await metadata(0, '123', 'A/42', 'id=New')
+  const complete = await refresh()
+  assert.equal(complete.id, entry.id)
+  assert.equal(complete.title, 'Demo')
+  assert.equal(complete.workshopVerified, true)
+  assert.equal(complete.workshopState, 'installed')
+  assert.deepEqual(complete.modIds, ['New'])
+  await fs.appendFile(log, '[2026-01-01 10:02:00] [AppID 108600] Unsubscribed from item 123\n')
+  const leftover = await refresh()
+  assert.equal(leftover.workshopState, 'installed')
+  assert.deepEqual(leftover.workshopActivity, { at: '2026-01-01 10:02:00', kind: 'unsubscribe' })
+  assert.equal(leftover.workshopSubscription, 'unknown')
+  assert.doesNotMatch(JSON.stringify(complete), /private|steamapps|workshop_log/)
+  await fs.writeFile(manifest(0), acf('', ''))
+  assert.equal((await refresh()).workshopState, 'not-found')
+  assert.equal(requests, 1)
+  assert.equal(opened.length, 1)
+})
+
+test('工坊事件过滤错误游戏、无效日期、半行、截断行、异常项目号和链接，按完整日志的最后事件显示', async t => {
+  const { root } = await fixture(t)
+  const logs = path.join(root, 'logs')
+  const file = path.join(logs, 'workshop_log.txt')
+  await fs.mkdir(logs)
+  const prefix = '[2026-01-01 10:00:00] [AppID 108600] '
+  await fs.writeFile(file, [
+    'x'.repeat(2 * 1024 * 1024) + prefix + 'Subscribed to item 999',
+    prefix.replace('108600', '999') + 'Subscribed to item 12',
+    prefix.replace('01-01', '02-30') + 'Subscribed to item 13',
+    prefix + 'Subscribed to item 18446744073709551616',
+    prefix + 'Detected workshop change : added subscribed item 123',
+    prefix + 'Detected workshop change : removing unsubscribed item 124',
+    prefix + 'Unsubscribed from item 123'
+  ].join('\n'))
+  const events = await workshopActivities(root)
+  assert.deepEqual(Array.from(events.keys()), ['123', '124'])
+  assert.equal(events.get('123')?.kind, 'subscribe')
+  assert.equal(events.get('124')?.kind, 'unsubscribe')
+  await fs.link(file, path.join(logs, 'link.txt'))
+  assert.equal((await workshopActivities(root)).size, 0)
+  await fs.unlink(file)
+  assert.equal((await workshopActivities(root)).size, 0)
+})
+
+test('本机用户匹配限单库且登录信号一致，未登录、重复或账号切换均撤销标记', async t => {
+  const { manifest, locate } = await fixture(t)
+  const data = acf('', record('123', '17', '"subscribedby" "87654321"'))
+  await fs.writeFile(manifest(1), data)
+  const list = async (expected: string, client: 'assigned' | 'unassigned' = 'assigned') => {
+    const [row] = await installedWorkshop(async () => ({ ...await locate(), client, matchesSubscriber: v => v === expected }), true)
+    assert.doesNotMatch(JSON.stringify(row), /87654321/)
+    assert.equal(row.item.workshopSubscription, 'unknown')
+    return row.item.workshopSubscriberMatched
+  }
+  assert.equal(await list('87654321'), true)
+  assert.equal(await list('87654321', 'unassigned'), undefined)
+  assert.equal(await list('123'), undefined)
+  await fs.writeFile(manifest(0), data)
+  assert.equal(await list('87654321'), undefined)
+})
 
 test('仅把指定工坊号提交给公开详情接口，检查游戏归属，不泄露链接参数或远端描述', async () => {
   let sent: { url: string; init: RequestInit } | undefined

@@ -33,6 +33,13 @@ const getSteamCandidates = async (): Promise<string[]> => {
   return [...new Set(candidates.filter((candidate): candidate is string => Boolean(candidate && existsSync(candidate))).map((candidate) => path.resolve(candidate)))]
 }
 
+// workshopRecords already enumerates the registered libraries. Refreshing an
+// item needs neither a hash of the game nor a scan of the user's saves.
+export const workshopLocations = async () => {
+  const roots = await getSteamCandidates()
+  return { steamPath: roots.find(root => existsSync(path.join(root, 'steamapps'))) ?? null, workshopPath: null }
+}
+
 const getLibraries = async (steamPath: string): Promise<string[]> => {
   const libraries = new Set<string>([path.resolve(steamPath)])
   try {

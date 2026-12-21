@@ -1,7 +1,7 @@
 {
   "name": "pz-vault-launcher",
   "productName": "Project Zomboid Vault",
-  "version": "0.15.0-preview.1",
+  "version": "0.15.1-preview.1",
   "nexusApplication": null,
   "description": "A modern desktop launcher for isolated Project Zomboid environments.",
   "main": "./out/main/index.js",
@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "test:share": "node --experimental-strip-types --test src/main/share-package-format.test.ts src/main/share-package-fingerprint.test.ts src/main/share-package-match.test.ts src/main/share-package-roundtrip.test.ts",
     "test:launch": "tsx --test src/main/launch-arguments.test.ts src/main/launch-monitor.test.ts src/main/game-session.test.ts src/main/launch-guard-policy.test.ts",
-    "test:downloads": "tsx --test src/main/mod-download-service.test.ts src/main/mod-download-steam.test.ts src/main/mod-download-nexus.test.ts src/main/mod-download-sso.test.ts src/main/mod-download-plan.test.ts src/main/mod-package-archive.test.ts src/main/mod-package-service.test.ts",
+    "test:downloads": "tsx --test src/main/mod-download-service.test.ts src/main/mod-download-steam.test.ts src/main/mod-download-steam-client.test.ts src/main/mod-download-nexus.test.ts src/main/mod-download-sso.test.ts src/main/mod-download-plan.test.ts src/main/mod-package-archive.test.ts src/main/mod-package-service.test.ts",
     "test:p2:e2e": "electron scripts/preservation-packaged-smoke.mjs --library",
     "test:guard:e2e": "set NODE_OPTIONS=--import tsx&& electron scripts/launch-guard-fixture-e2e.ts",
     "test:mods": "tsx --test src/main/mod-resolver.test.ts src/main/map-diagnostics.test.ts src/main/mod-catalog.test.ts src/main/java-archive-analysis.test.ts",

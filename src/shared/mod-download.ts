@@ -3,6 +3,8 @@ export type NexusAccess = 'unconfigured' | 'standard' | 'premium'
 export type NexusSsoStatus = 'unavailable' | 'ready' | 'waiting'
 export type WorkshopState = 'not-found' | 'details-only' | 'installed' | 'needs-update' | 'unknown'
 export type WorkshopClient = 'not-running' | 'unassigned' | 'assigned' | 'unknown'
+/** Machine-local evidence. Steam Workshop logs do not identify the signed-in account. */
+export type WorkshopActivity = { kind: 'subscribe' | 'unsubscribe'; at: string }
 export type DownloadEntry = {
   id: string
   source: DownloadSource
@@ -26,6 +28,8 @@ export type DownloadEntry = {
   workshopState?: WorkshopState
   workshopClient?: WorkshopClient
   workshopSubscription?: 'unknown'
+  workshopSubscriberMatched?: true
+  workshopActivity?: WorkshopActivity
   workshopManifest?: string
   workshopLatest?: string
 }
@@ -48,6 +52,7 @@ export type DownloadTask = {
 }
 export type DownloadApi = {
   workshop(includeIncomplete?: boolean): Promise<DownloadEntry[]>
+  workshopRefresh(entryId: string): Promise<DownloadEntry>
   nexusStatus(): Promise<NexusAccess>
   nexusSsoStatus(): Promise<NexusSsoStatus>
   connectNexusSso(): Promise<NexusAccess>

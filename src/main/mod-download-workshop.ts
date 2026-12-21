@@ -5,13 +5,19 @@ import type { WorkshopClient, WorkshopState } from '../shared/mod-download'
 import { checkedDirectory, inspectPath } from './incremental-files'
 import { normalizeModId } from './mod-resolver'
 
-export type SteamLocations = { steamPath: string | null; workshopPath: string | null; client?: WorkshopClient }
+export type SteamLocations = {
+  steamPath: string | null
+  workshopPath: string | null
+  client?: WorkshopClient
+  matchesSubscriber?: (value: string) => boolean
+}
 export type LocalWorkshop = {
   id: string
   state: WorkshopState
   modIds: string[]
   names: string[]
   latest?: string
+  subscriberMatched?: true
   // Main process only. No library path or ACF data goes into a DownloadEntry.
   source?: Extract<IncrementalSource, { kind: 'Workshop' }>
 }
@@ -202,7 +208,15 @@ export async function workshopRecords(locations: SteamLocations, id?: string): P
     }
   }
   if (id && !rows.size) return [blank(id, observed && !uncertain ? 'not-found' : 'unknown')]
+  const subscribers = new Map<string, boolean>()
+  if (!uncertain && locations.client === 'assigned' && locations.matchesSubscriber) {
+    for (const item of work) {
+      const value = item.remote?.get('subscribedby')
+      subscribers.set(item.id, !subscribers.has(item.id) && typeof value === 'string' && locations.matchesSubscriber(value))
+    }
+  }
   return [...rows].map(([key, list]) => {
+    if (list.length === 1 && list[0].state !== 'unknown' && subscribers.get(key)) list[0].subscriberMatched = true
     const indexed = list.filter(confirmed)
     if (indexed.length === 1 && !list.some(row => row.state === 'unknown')) return indexed[0]
     return list.every(row => row.state === 'details-only' && row.latest === list[0].latest) ? list[0] : blank(key, 'unknown')

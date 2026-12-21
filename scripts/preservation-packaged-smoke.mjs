@@ -204,13 +204,22 @@ async function workshopPreview() {
   await click('[data-download=workshop]')
   await until("!!document.querySelector('[data-download=migrate-workshop]:enabled')")
   const count = await js("document.querySelectorAll('.dl-result').length")
+  const matched = await js("Array.from(document.querySelectorAll('[data-download=client-signal]')).filter(el => el.textContent.includes('当前用户匹配')).length")
+  await click('[data-download=track]')
+  await until("document.querySelector('[data-download=tracking]')?.textContent.includes('已检查')")
+  assert.equal(await js("document.querySelectorAll('[data-download=tracking]').length"), 1)
+  await click('[data-download=refresh-local]')
+  await until("!!document.querySelector('[data-download=refresh-local]:enabled')")
+  await click('[data-download=stop-tracking]')
+  await until("!document.querySelector('[data-download=tracking]')")
+  assert.equal(await js("document.querySelectorAll('.dl-result').length"), count)
   await click('[data-download=migrate-workshop]')
   await until("document.querySelector('.pv-source select')?.value.startsWith('Workshop:') && !!document.querySelector('.mod-transfer .pv-choice input')")
   const checked = await js("document.querySelectorAll('.mod-transfer .pv-choice input:checked').length")
   const mismatched = await js("Array.from(document.querySelectorAll('.mod-transfer .pv-choice')).filter(row => !row.innerText.includes(document.querySelector('.pv-source select').value.split(':')[1])).length")
   assert.equal(checked, 0)
   assert.equal(mismatched, 0)
-  console.log('PACKAGED_WORKSHOP_PASS', JSON.stringify({ count, checked, mismatched }))
+  console.log('PACKAGED_WORKSHOP_PASS', JSON.stringify({ count, matched, tracked: 1, stopped: true, checked, mismatched }))
 }
 
 const run = async () => {

@@ -9,7 +9,7 @@ import { createTaskCenter } from './task-center'
 import { createExperimentalAgents } from './experimental-agents'
 import { createZombieBuddy } from './zombiebuddy-service'
 import { resolveWorkshopSource } from './mod-download-workshop'
-import { workshopClient } from './mod-download-steam-client'
+import { workshopClientContext } from './mod-download-steam-client'
 import { stageOfficialZombieBuddy } from './zombiebuddy-official'
 import { createServerManager } from './server-management'
 import { createShareV2 } from './share-v2-service'
@@ -28,7 +28,7 @@ import { executeMigration, previewMigration } from './migration-service'
 import { loadModCenter } from './mod-center-service'
 import { applyModLoadout, applyModProfile, compareModProfile, createModProfile, exportModProfile, importModProfile, listModProfiles, previewModLoadout, undoModProfile } from './mod-profile-service'
 import { createSharePackage, inspectSharePackage, installSharePackage } from './share-package-service'
-import { detectSteamInstallation, validateSteamGame } from './steam-service'
+import { detectSteamInstallation, validateSteamGame, workshopLocations } from './steam-service'
 import { activateSteam, activateVersion, chooseManagerRoot, getSnapshot, importVersion, listCurrentMods, listVersions, openLogs } from './vault-service'
 
 let mainWindow: BrowserWindow | null = null
@@ -150,7 +150,7 @@ app.whenReady().then(() => {
   ipcMain.handle('shareV2:undo', (_, target, id) => exclusiveTask(() => shareV2.undo(target, id)))
   const { api: downloads, packageFor } = createModDownloads({
     nexusApplication,
-    root: base, steam: async () => ({ ...await detectSteamInstallation(), client: await workshopClient() }),
+    root: base, steam: async () => ({ ...await workshopLocations(), ...await workshopClientContext() }),
     readNxm: () => clipboard.readText(), openExternal: url => shell.openExternal(url),
     pickZip: async () => {
       const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'MOD ZIP', extensions: ['zip'] }] })
@@ -216,6 +216,7 @@ app.whenReady().then(() => {
     base, packageFor, target: fullTarget, check: checkGameStopped, checkThin: assertNoThinReferences, after: refreshModCount
   })
   ipcMain.handle('downloads:workshop', (_, all) => downloads.workshop(all === true))
+  ipcMain.handle('downloads:workshopRefresh', (_, id) => downloads.workshopRefresh(id))
   ipcMain.handle('downloads:nexusStatus', () => downloads.nexusStatus())
   ipcMain.handle('downloads:nexusSsoStatus', () => downloads.nexusSsoStatus())
   ipcMain.handle('downloads:connectNexusSso', () => downloads.connectNexusSso())

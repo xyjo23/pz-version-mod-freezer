@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
-import { installedWorkshop } from './mod-download-steam'
+import { installedWorkshop, refreshSteamEntry } from './mod-download-steam'
 import { authorizeNexus, hasNexusApplication, type SocketFactory } from './mod-download-sso'
 import { clearNexusAuthorizations, findNexusDownloads, nexusAccess, openNexusAsset } from './mod-download-nexus'
 import type { DownloadApi, DownloadCommand, DownloadTask, NexusAccess } from '../shared/mod-download'
@@ -342,6 +342,7 @@ export function createModDownloads(options: Options) {
   }
   const api: DownloadApi = {
     async workshop(includeIncomplete) { return remember(await installedWorkshop(options.steam, includeIncomplete === true)) },
+    async workshopRefresh(entryId) { return refreshSteamEntry(lookup(entryId).item, options.steam) },
     async nexusStatus() { return access },
     async nexusSsoStatus() {
       return !hasNexusApplication(options.nexusApplication) ? 'unavailable' : sso ? 'waiting' : 'ready'

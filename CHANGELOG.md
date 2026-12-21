@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.15.1-preview.1 - 2026-12-21
+
+- Open a Workshop item in Steam and track changes locally for up to ten minutes. Recheck on focus or on demand without repeating public requests or scanning saves.
+- Show local subscribe and unsubscribe times, client account matches and installation status separately. Keep Steam account identifiers out of the renderer and distinguish cached evidence from online confirmation.
+- Check that tracker refresh, stop, missing files, account changes, log rotation and multiple libraries leave unrelated items untouched.
+
 ## 0.15.0-preview.1 - 2026-12-20
 
 - Select an older world across the save center, MOD editor, compatibility analysis, profiles and launch guard. Reorder enabled IDs with the mouse or keyboard and scope undo to the selected file.
