@@ -1,4 +1,5 @@
-export type Theme = 'dark' | 'light' | 'system'
+export const themes = { dark: '深色', light: '浅色', linen: '暖纸', ocean: '深海', system: '跟随系统' } as const
+export type Theme = keyof typeof themes
 export type Motion = 'system' | 'reduced' | 'off'
 export type Appearance = { theme: Theme; motion: Motion; compact: boolean }
 
@@ -13,7 +14,7 @@ export function readAppearance(raw: string | null, legacyMotion: string | null):
   const theme = saved?.theme
   const motion = saved?.motion
   return {
-    theme: theme === 'light' || theme === 'system' ? theme : 'dark',
+    theme: typeof theme === 'string' && Object.hasOwn(themes, theme) ? theme : 'dark',
     motion: motion === 'system' || motion === 'off' || motion === 'reduced'
       ? motion
       : legacyMotion === 'false' ? 'off' : 'system',

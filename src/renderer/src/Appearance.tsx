@@ -1,10 +1,9 @@
 import { Check, Palette } from 'lucide-react'
 import { useLayoutEffect, useState, useSyncExternalStore } from 'react'
 
-import { appearanceKey, legacyMotionKey, readAppearance, resolveAppearance, type Appearance } from './appearance-model'
+import { appearanceKey, legacyMotionKey, readAppearance, resolveAppearance, themes, type Appearance } from './appearance-model'
 import './appearance.css'
 
-const themes = { dark: '深色', light: '浅色', system: '跟随系统' } as const
 const motions = { system: '跟随系统', reduced: '减少', off: '关闭' } as const
 
 function useSystemPreference(query: string) {
@@ -75,7 +74,7 @@ export function AppearanceSettings({ preferences, change, theme, motion, unsaved
             <input type="radio" name="theme" value={value} checked={preferences.theme === value}
               onChange={() => change({ theme: value })} />
             <span aria-hidden="true" className={'theme-swatch swatch-' + value} />
-            <span>{themes[value]}{value === 'system' && preferences.theme === 'system' && <small> · {themes[theme]}</small>}</span>
+            <span>{themes[value]}{value === 'system' && preferences.theme === 'system' && <small>当前为{themes[theme]}</small>}</span>
             <Check aria-hidden="true" />
           </label>)}
       </div>

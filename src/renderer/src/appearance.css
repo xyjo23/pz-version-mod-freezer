@@ -1,51 +1,49 @@
-:root {
-  --panel: rgba(16,24,21,.86);
-  --field: #0c130f;
-  --on-lime: #101708;
-  --tone-ok: var(--lime-bright);
-  --tone-warning: #efbd76;
-  --tone-error: #ffafa4;
-  --tone-info: #79c5eb;
-}
+@import './palettes.css';
 
-/* The default palette remains the existing Vault palette. */
-:root[data-theme="dark"] { color-scheme: dark; }
-:root[data-theme="light"] {
-  color-scheme: light;
-  --text: #152f25;
-  --muted: #51675d;
-  --border: rgba(33,67,50,.16);
-  --surface: #fff;
-  --surface-2: #e4eee8;
-  --panel: rgba(255,255,255,.94);
-  --field: #f1f6f3;
-  --lime: #286730;
-  --lime-bright: #1b5327;
-  --on-lime: #fff;
-  --tone-warning: #89500e;
-  --tone-error: #b32b31;
-  --tone-info: #156288;
-  --view-accent: #286730;
-  --view-accent-rgb: 40,103,48;
-  --shadow-soft: 0 8px 26px rgb(36 64 51 / 7%);
-  --shadow-float: 0 18px 54px rgb(14 38 26 / 18%);
-  background: #eff4ef;
+/* The original dark theme uses the base stylesheet. All other palettes share
+   the same surfaces, component states and per-workspace accent rules. */
+:root:is([data-theme="light"], [data-theme="linen"], [data-theme="ocean"]) {
+  --lime: rgb(var(--accent-rgb));
+  --view-accent-rgb: var(--accent-rgb);
+  --view-accent: var(--lime);
+  --control-bg: color-mix(in srgb, var(--surface) 70%, var(--field));
+  --accent-bg: color-mix(in srgb, var(--lime) 9%, var(--surface));
+  --accent-line: color-mix(in srgb, var(--lime) 40%, var(--border));
+  --input-line: color-mix(in srgb, var(--muted) 28%, var(--border));
+  --scrollbar: color-mix(in srgb, var(--muted) 54%, transparent);
+  --button-fill: linear-gradient(115deg, var(--lime), color-mix(in srgb, var(--lime) 55%, var(--lime-bright)));
+  background: var(--canvas);
   color: var(--text);
+  accent-color: var(--lime);
 
-  body { background: #eff4ef; }
-  .app-shell :is(.mod-center-detail, .mod-center-list, .la-history aside) { scrollbar-color: #a5bcae transparent; }
-  .app-shell { background: linear-gradient(122deg,#f3f7f4,#ebf2ed); }
-  .app-shell[data-view="mods"], .app-shell[data-view="downloads"] { --view-accent: #0d6961; --view-accent-rgb: 13,105,97; }
-  .app-shell[data-view="versions"] { --view-accent: #554795; --view-accent-rgb: 85,71,149; }
-  .app-shell[data-view="maintenance"] { --view-accent: #875019; --view-accent-rgb: 135,80,25; }
-  .app-shell[data-view="help"], .app-shell[data-view="sessions"] { --view-accent: #155f81; --view-accent-rgb: 21,95,129; }
-  .app-shell[data-view="settings"] { --view-accent: #3f6250; --view-accent-rgb: 63,98,80; }
+  body { background: var(--canvas); }
+  ::selection { background: var(--lime); color: var(--on-lime); }
+  .app-shell :is(.main-content, .mod-center-detail, .mod-center-list, .la-history aside, .terminal-screen, .help-modal-scroll, .drawer-scroll, .overlap-evidence) {
+    scrollbar-color: var(--scrollbar) transparent;
+  }
+  .app-shell {
+    --view-accent: rgb(var(--view-accent-rgb));
+    background: linear-gradient(122deg, var(--canvas-glow), var(--canvas));
+  }
+  .app-shell[data-view="mods"], .app-shell[data-view="downloads"] { --view-accent-rgb: var(--mods-rgb); }
+  .app-shell[data-view="versions"] { --view-accent-rgb: var(--versions-rgb); }
+  .app-shell[data-view="maintenance"] { --view-accent-rgb: var(--maintenance-rgb); }
+  .app-shell[data-view="help"], .app-shell[data-view="sessions"] { --view-accent-rgb: var(--help-rgb); }
+  .app-shell[data-view="settings"] { --view-accent-rgb: var(--settings-rgb); }
 
   .ambient-orb { opacity: .07; }
   .ambient-scan { opacity: .08; }
-  .titlebar, .sidebar { background: rgba(251,253,251,.91); border-color: var(--border); box-shadow: none; }
-  .brand-mark { box-shadow: 0 0 0 1px #88ad4c; }
-  .brand-mark::after { border-color: #ccdfc6; }
+  .titlebar, .sidebar { background: var(--chrome); border-color: var(--border); box-shadow: none; }
+  .brand-mark { background: var(--button-fill); color: var(--on-lime); box-shadow: 0 0 0 1px var(--accent-line); }
+  .brand-mark::after { border-color: var(--border); }
+  .status-pill.success, .metric-icon.safe {
+    background: color-mix(in srgb, var(--tone-ok) 8%, transparent);
+    border-color: color-mix(in srgb, var(--tone-ok) 28%, transparent);
+  }
+  .status-pill.success span, .engine-chip .pulse-dot {
+    background: var(--tone-ok);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone-ok) 12%, transparent);
+  }
   .titlebar-context small, .brand-copy span, .command-trigger, .command-trigger kbd, .window-button,
   .nav-section-label, .nav-item, .icon-button, .engine-chip span:not(.pulse-dot), .page-heading p,
   .environment-button small, .environment-button > svg:last-child { color: var(--muted); }
@@ -65,54 +63,66 @@
     background: var(--panel); box-shadow: var(--shadow-soft); border-color: var(--border);
   }
   .hero-panel, .version-summary, .version-card.active, .help-card.featured {
-    background: linear-gradient(120deg,#fff 35%,#e8f5df);
-    border-color: #bcdbbc;
+    background: linear-gradient(120deg, var(--panel) 35%, var(--accent-bg));
+    border-color: var(--accent-line);
   }
   .hero-glow { opacity: .24; }
-  .version-card.steam, .steam-console-card { background: linear-gradient(120deg,#fff,#e5f3f8); border-color: #bad6df; }
+  .version-card.steam, .steam-console-card { background: linear-gradient(120deg, var(--panel), color-mix(in srgb, var(--tone-info) 10%, var(--panel))); border-color: color-mix(in srgb, var(--tone-info) 30%, var(--border)); }
   .version-card:hover, .console-version-tools > button:hover:not(:disabled), .tool-card:hover, .help-card:hover {
-    border-color: var(--lime); background: #f7fcf3; box-shadow: var(--shadow-soft);
+    border-color: var(--lime); background: var(--accent-bg); box-shadow: var(--shadow-soft);
   }
+  /* Keep the identity readable even when switching to this version is disabled. */
+  .version-card.unavailable {
+    opacity: 1; filter: none; border: 1px dashed var(--input-line); background: var(--field); box-shadow: none;
+  }
+  .version-card.unavailable :is(.version-badge, .version-name, .tool-action:disabled) {
+    color: var(--muted); background: transparent; border-color: var(--input-line); box-shadow: none;
+  }
+  .version-card.quarantined { border-color: var(--tone-error); box-shadow: inset 3px 0 var(--tone-error); }
+  .version-card.active .tool-action:disabled { opacity: 1; color: var(--lime-bright); background: var(--accent-bg); }
+  .mod-center-no-selection svg, .mod-search-clear:hover { color: var(--view-accent); }
+  .sidebar .nav-item .tc-count { background: var(--accent-bg); }
+  .toast.success svg, .version-state svg { color: var(--tone-ok); }
   .preserve article, .pv-info, .pv-choice, .pv-backup, .la-history aside button, .la-filter,
   .setting-row, .appearance-motion, .secondary-button, .tool-action, .choice-grid > button, .command-icon,
   .profile-card, .mod-center-summary > button, .mod-center-filters button, .mod-center-controls label, .mod-plan-toggle {
-    background: #f8fbf9; border-color: var(--border);
+    background: var(--control-bg); border-color: var(--border);
   }
   .secondary-button, .tool-action, .choice-grid > button, .la-filter, .mod-center-filters button { color: var(--text); }
   .setting-row:hover, .pv-choice:hover, .la-filter:hover, .la-history aside button:hover, .tool-action:hover:not(:disabled),
   .secondary-button:hover:not(:disabled), .choice-grid > button:hover:not(:disabled), .mod-center-row:hover,
   .profile-card:hover, .mod-center-summary > button:hover, .mod-center-filters button:hover {
-    background: var(--surface-2); color: var(--text); border-color: #97b4a0;
+    background: var(--surface-2); color: var(--text); border-color: var(--accent-line);
   }
   .pv-choice[aria-pressed=true], .pv-choice:has(:checked), .mod-center-filters button.active, .profile-card.selected,
   .mod-center-row.selected, .la-filter[aria-pressed=true], .la-history aside button[aria-pressed=true],
   .maintenance-mode-tabs button.active, .mod-plan-toggle.active, .choice-grid > button.selected,
   .analysis-selectors .analysis-selector.selected {
-    color: var(--lime); background: #e6f2df; border-color: #88b584;
+    color: var(--lime); background: var(--accent-bg); border-color: var(--accent-line);
   }
-  .choice-grid > button.risk.selected { background: #fff4df; border-color: #d2984a; }
+  .choice-grid > button.risk.selected { background: color-mix(in srgb, var(--tone-warning) 10%, var(--surface)); border-color: var(--tone-warning); }
   .app-shell :is(.field-label, .profile-capture-grid, .mod-loadout-bar, .la-card, .preserve, .lib-fields) :is(input:not([type=checkbox],[type=radio]), select, textarea),
-  .mod-center-controls input, .dl-nexus input {
-    color: var(--text); background: var(--field); border-color: #b7cabe;
+  .mod-center-controls input, .dl-nexus input, .world-order header input, .world-route select {
+    color: var(--text); background: var(--field); border-color: var(--input-line);
   }
-  .app-shell :is(input, textarea)::placeholder { color: #697f74; }
+  .app-shell :is(input, textarea)::placeholder { color: var(--muted); }
   .app-shell :is(.pv-search, .mod-center-controls label) input { background: transparent; }
   .launch-button, .tool-action.primary, .primary-button, .migration-execute:not(:disabled) {
-    color: var(--on-lime); border-color: var(--lime); background: linear-gradient(120deg,#307638,#225d2b); box-shadow: 0 3px 8px #214d2421;
+    color: var(--on-lime); border-color: var(--lime); background: var(--button-fill); box-shadow: 0 3px 9px rgba(var(--accent-rgb),.13);
   }
   .launch-button:hover:not(:disabled), .tool-action.primary:hover:not(:disabled), .primary-button:hover:not(:disabled), .migration-execute:hover:not(:disabled) {
     color: var(--on-lime); background: var(--lime-bright); box-shadow: var(--shadow-soft);
   }
   .pv-primary, .la-main, .mod-center-filters button.active b, .workflow-progress > div.complete > span,
   .workflow-step.complete .step-index, .monogram span { color: var(--on-lime); }
-  .dl-workspace .la-main:hover { background: #0a534e; }
+  .dl-workspace .la-main:hover { background: color-mix(in srgb, var(--view-accent) 75%, var(--lime-bright)); }
   .dl-record progress::-webkit-progress-bar { background: var(--surface-2); }
-  .toggle { background: #d7e3da; border-color: #a5b9aa; }
-  .toggle i { background: #61786b; }
+  .toggle { background: var(--surface-2); border-color: var(--input-line); }
+  .toggle i { background: var(--muted); }
   .setting-row.enabled .toggle { border-color: var(--lime); background: var(--lime); }
-  .setting-row.enabled .toggle i { background: white; box-shadow: none; }
+  .setting-row.enabled .toggle i { background: var(--on-lime); box-shadow: none; }
   .appearance-picks label:has(:checked), .appearance-picks label:hover, .setting-row:hover { border-color: var(--lime); }
-  .appearance-picks label:has(:checked) { background: #e6f2df; }
+  .appearance-picks label:has(:checked) { background: var(--accent-bg); }
   .app-shell :is(.secondary-button,.tool-action:not(.primary),.la-filter):focus-visible { outline-color: var(--view-accent); }
 
   /* Render raised drawers and popovers over an opaque surface. */
@@ -121,9 +131,9 @@
     color: var(--text); background: var(--surface); border-color: var(--border); box-shadow: var(--shadow-float);
   }
   .terminal-float-button.open, .terminal-float-button:hover, .activity-edge-tab:hover { background: var(--surface-2); color: var(--lime); }
-  .help-modal-backdrop, .onboarding-backdrop, .drawer-backdrop.open, .command-backdrop { background: rgb(18 40 28 / 35%); }
+  .help-modal-backdrop, .onboarding-backdrop, .drawer-backdrop.open, .command-backdrop { background: color-mix(in srgb, var(--canvas) 12%, rgb(0 0 0 / 48%)); }
   .help-modal-nav, .help-modal-footer, .drawer-footer, .la-context > div, .la-card code, .dl-context > div, .dl-nexus,
-  .dl-workspace .dl-empty, .pv-search, .preserve code, .terminal-screen, .activity-result pre, .history-result pre,
+  .dl-workspace .dl-empty, .dl-missing, .pv-search, .preserve code, .terminal-screen, .activity-result pre, .history-result pre,
   .drawer-activity-result pre, .path-item, .mod-list-item, .version-card dl div, .drawer-section dl div, .radar-selection dl div,
   .compatibility-stats > div, .issue-meaning p, .issue-evidence[open], .report-method, .preview-plan, .destination-row,
   .migration-storage-analysis > div, .share-facts > div, .share-principles > div, .share-action-card, .tutorial-section ol li > span,
@@ -133,22 +143,22 @@
   .workflow-step, .mod-center-row, .compatibility-issue, .mod-detail-section, .drawer-section, .command-palette > footer,
   .command-palette > header, .help-modal-footer, .help-modal-header, .operation-row { border-color: var(--border); }
   .workflow-progress > i { background: var(--border); }
-  .help-number { color: rgb(19 71 49 / 8%); }
+  .help-number { color: color-mix(in srgb, var(--muted) 76%, var(--panel)); }
   .help-modal-nav nav button.active, .help-modal-nav nav button:hover { color: var(--lime); background: var(--surface-2); }
 
   /* Preserve a distinct radar grid and separate hues for active, Steam and broken versions. */
   .console-radar, .version-radar {
     background:
-      repeating-radial-gradient(circle, transparent 0 12%, #447e581b 12.2% 12.5%),
-      linear-gradient(#447e5810 1px, transparent 1px) 0 0/24px 24px,
-      linear-gradient(90deg, #447e5810 1px, transparent 1px) 0 0/24px 24px, #edf5ec;
-    border-color: #95b9a0;
+      repeating-radial-gradient(circle, transparent 0 12%, rgba(var(--accent-rgb),.11) 12.2% 12.5%),
+      linear-gradient(rgba(var(--accent-rgb),.06) 1px, transparent 1px) 0 0/24px 24px,
+      linear-gradient(90deg, rgba(var(--accent-rgb),.06) 1px, transparent 1px) 0 0/24px 24px, var(--field);
+    border-color: var(--accent-line);
   }
-  .radar-sweep { background: conic-gradient(transparent 0deg 316deg, #33784435 359deg, transparent); }
-  .radar-ring, .radar-blip::before { border-color: #68927257; }
-  .radar-axis i { background: #68927266; }
-  .radar-dot, .radar-legend i { background: #649625; box-shadow: 0 0 6px #37762a40; }
-  .radar-blip.current .radar-dot, .radar-legend i.current { background: #21572a; box-shadow: 0 0 0 3px #7baf7944; }
+  .radar-sweep { background: conic-gradient(transparent 0deg 316deg, rgba(var(--accent-rgb),.19) 359deg, transparent); }
+  .radar-ring, .radar-blip::before { border-color: rgba(var(--accent-rgb),.28); }
+  .radar-axis i { background: rgba(var(--accent-rgb),.37); }
+  .radar-dot, .radar-legend i { background: var(--tone-ok); box-shadow: 0 0 6px color-mix(in srgb, var(--tone-ok) 25%, transparent); }
+  .radar-blip.current .radar-dot, .radar-legend i.current { background: var(--lime-bright); box-shadow: 0 0 0 3px rgba(var(--accent-rgb),.25); }
   .radar-blip.steam .radar-dot, .radar-legend i.steam { background: var(--tone-info); }
   .radar-blip.unhealthy .radar-dot, .radar-legend i.unhealthy { background: var(--tone-warning); }
 
@@ -211,7 +221,7 @@
   .tutorial-section ol li > span, .terminal-complete, .mod-source.local, .profile-message, .mod-evidence-map .pass b,
   .mod-plan-toggle.active, .preserve h3 small, .analysis-selectors .analysis-selector.selected::before,
   .analysis-empty > svg { color: var(--tone-ok); }
-  .preserve h3 small { background: #def0d5; }
+  .preserve h3 small { background: color-mix(in srgb, var(--tone-ok) 10%, var(--surface)); }
   .console-tool-icon.blue, .metric-icon, .tool-icon.blue, .analysis-result-workspace.compatibility .analysis-empty > svg,
   .compatibility-loading > svg, .report-plain-summary b, .compatibility-verdict.unknown, .compatibility-stats .unknown b,
   .catalog-evidence > svg, .compatibility-issue.unknown .issue-severity, .confidence-label.unverified, .overlap-kind.unknown,
@@ -229,7 +239,7 @@
   .mod-evidence-map .warning b, .mod-detail-alerts > div, .mod-java-list article.partial header i, .mod-java-duplicate,
   .report-decision.warning .report-decision-icon, .issue-state-icon.warning, .migration-preview.blocked .migration-preview-heading > div > span,
   .preserve .risk, .preserve .warning, .preserve .pv-need, .pv-plan[data-preview=replace] .pv-ack, .la-accept,
-  .launch-space .caution { color: var(--tone-warning); }
+  .dl-record [data-state=check], .dl-record [data-state=unknown], .launch-space .caution { color: var(--tone-warning); }
   .status-pill.danger, .issue-line, .result-icon.error, .compatibility-verdict.blocker, .compatibility-stats .danger b,
   .compatibility-issue.blocker .issue-severity, .base-override, .share-findings .blocker svg, .onboarding-warning, .terminal-error,
   .terminal-error span, .profile-message.error, .profile-evidence.blocker, .mod-center-error > svg, .mod-center-summary .danger b,
@@ -243,7 +253,7 @@
 }
 
 
-.appearance-themes { margin: 20px 0 0; padding: 0; border: 0; min-width: 0; }
+.appearance-themes { container-type: inline-size; margin: 20px 0 0; padding: 0; border: 0; min-width: 0; }
 .appearance-themes legend { font-size: 13px; font-weight: 650; padding: 0; margin: 0 0 10px; }
 .appearance-picks { display: flex; gap: 10px; }
 .appearance-picks label {
@@ -255,13 +265,36 @@
 .appearance-picks label:hover { color: var(--text); border-color: var(--muted); }
 .appearance-picks label:has(:checked) { border-color: var(--lime); background: color-mix(in srgb, var(--lime) 9%, transparent); color: var(--lime-bright); }
 .appearance-picks label:has(:focus-visible) { outline: 2px solid var(--view-accent); outline-offset: 3px; }
-.appearance-themes label { flex: 1 1 0; }
-.appearance-themes label svg { width: 16px; height: 16px; margin-left: auto; visibility: hidden; }
+.appearance-themes .appearance-picks {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.2fr);
+  gap: 8px;
+}
+.appearance-themes label { gap: 8px; padding: 9px 11px; white-space: nowrap; }
+.appearance-themes label svg { width: 15px; height: 15px; flex: none; margin-left: auto; visibility: hidden; }
 .appearance-themes label:has(:checked) svg { visibility: visible; }
-.theme-swatch { flex: none; width: 29px; height: 24px; border-radius: 5px; border: 1px solid #728479; }
-.swatch-dark { background: linear-gradient(90deg,#293b31 30%,#0a110d 30%); }
-.swatch-light { background: linear-gradient(90deg,#c7dfcf 30%,#fff 30%); }
-.swatch-system { background: linear-gradient(120deg,#19271f 49%,#edf4f1 50%); }
+.appearance-themes label small { display: block; font-size: 10px; margin-top: 2px; }
+.theme-swatch {
+  flex: none; width: 34px; height: 26px; border-radius: 6px;
+  border: 1px solid rgb(115 129 142 / 50%);
+  background:
+    linear-gradient(var(--sample-ink) 0 0) 13px 6px / 13px 3px no-repeat,
+    linear-gradient(var(--sample-accent) 0 0) 13px 13px / 9px 5px no-repeat,
+    linear-gradient(to right, var(--sample-rail) 27%, var(--sample-bg) 27%);
+}
+.swatch-dark { --sample-rail: #293b31; --sample-bg: #0a110d; --sample-ink: #e3eee9; --sample-accent: #a8e63f; }
+.swatch-light { --sample-rail: #c7dfcf; --sample-bg: #fff; --sample-ink: #425449; --sample-accent: #286730; }
+.swatch-linen { --sample-rail: #e8d5bd; --sample-bg: #fffaf2; --sample-ink: #644d41; --sample-accent: #a03d20; }
+.swatch-ocean { --sample-rail: #24446a; --sample-bg: #0b192e; --sample-ink: #d8e6ff; --sample-accent: #7bcbff; }
+.swatch-system { background: linear-gradient(120deg, #19271f 49%, #edf4f1 50%); }
+@container (max-width: 685px) {
+  .appearance-themes label { padding-inline: 8px; gap: 5px; }
+  .appearance-themes .appearance-picks { gap: 6px; }
+}
+@container (max-width: 580px) {
+  .appearance-themes .appearance-picks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .appearance-themes label:last-child { grid-column: 1 / -1; }
+}
 .appearance-motion {
   display: flex; align-items: center; justify-content: space-between; gap: 18px;
   margin-top: 14px; padding: 17px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.02);

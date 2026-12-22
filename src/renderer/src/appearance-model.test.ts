@@ -25,3 +25,17 @@ test('系统主题与减少动态效果独立联动，更新不改写用户选�
   assert.deepEqual(resolveAppearance({ ...preferences, theme: 'light', motion: 'reduced' }, true, false),
     { theme: 'light', motion: 'reduced', density: 'compact' })
 })
+
+test('暖纸和深海可持久化，切换系统明暗不覆盖手选配色或紧凑模式', () => {
+  for (const theme of ['linen', 'ocean'] as const) {
+    const saved = { theme, compact: true, motion: 'off' } as const
+    const restored = readAppearance(JSON.stringify(saved), 'true')
+    assert.deepEqual(restored, saved)
+    for (const dark of [true, false]) {
+      assert.deepEqual(resolveAppearance(restored, dark, !dark), { theme, density: 'compact', motion: 'off' })
+    }
+  }
+  for (const theme of ['toString', '__proto__', ['ocean'], null, 1]) {
+    assert.equal(readAppearance(JSON.stringify({ theme }), null).theme, 'dark')
+  }
+})

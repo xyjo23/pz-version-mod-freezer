@@ -252,6 +252,21 @@ const run = async () => {
   await until("location.href.includes('app.asar/out/renderer/') && typeof window.vault?.preservation?.getSaves === 'function'")
   await click('.onboarding-actions .primary-button')
   assert.ok(await js("typeof window.vault.runAction === 'undefined' && typeof window.vault.guard.launch === 'function'"))
+  if (process.argv.includes('--themes')) {
+    const { exerciseThemes } = await import('./themes-packaged-fixture.mjs')
+    const resize = async (w, h) => {
+      assert.ok(!win.isVisible())
+      win.setContentSize(w, h)
+      await until('innerWidth === ' + w + ' && innerHeight === ' + h)
+    }
+    const reload = async () => {
+      assert.ok(!win.isVisible())
+      const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve))
+      win.webContents.reload()
+      await loaded
+    }
+    return exerciseThemes({ js, click, until, capture, root, target, write, resize, reload })
+  }
   if (process.argv.includes('--snapshots')) {
     const { exerciseWorldSnapshots } = await import('./world-snapshots-packaged-fixture.mjs')
     return exerciseWorldSnapshots({ js, click, until, capture, root, target, write })

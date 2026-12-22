@@ -1,0 +1,96 @@
+:root {
+  --panel: rgba(16,24,21,.86);
+  --field: #0c130f;
+  --on-lime: #101708;
+  --tone-ok: var(--lime-bright);
+  --tone-warning: #efbd76;
+  --tone-error: #ffafa4;
+  --tone-info: #79c5eb;
+}
+
+:root[data-theme="dark"] { color-scheme: dark; }
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --text: #152f25;
+  --muted: #51675d;
+  --border: rgba(33,67,50,.16);
+  --surface: #fff;
+  --surface-2: #e4eee8;
+  --panel: rgba(255,255,255,.94);
+  --field: #f1f6f3;
+  --canvas: #eff4ef;
+  --canvas-glow: #f3f7f4;
+  --chrome: rgba(251,253,251,.94);
+  --accent-rgb: 40,103,48;
+  --lime-bright: #1b5327;
+  --on-lime: #fff;
+  --tone-warning: #89500e;
+  --tone-error: #b32b31;
+  --tone-info: #156288;
+  --mods-rgb: 13,105,97;
+  --versions-rgb: 85,71,149;
+  --maintenance-rgb: 135,80,25;
+  --help-rgb: 21,95,129;
+  --settings-rgb: 63,98,80;
+  --shadow-soft: 0 8px 26px rgb(36 64 51 / 7%);
+  --shadow-float: 0 18px 54px rgb(14 38 26 / 18%);
+}
+
+/* Warm paper and terracotta, with separate evergreen status markers. */
+:root[data-theme="linen"] {
+  color-scheme: light;
+  --text: #382c26;
+  --muted: #6d5b50;
+  --border: rgb(108 75 51 / 21%);
+  --surface: #fffdf9;
+  --surface-2: #f3e7d9;
+  --panel: #fffdf9;
+  --field: #f8f3eb;
+  --canvas: #f2eade;
+  --canvas-glow: #fbf7ef;
+  --chrome: rgb(255 251 243 / 96%);
+  --accent-rgb: 160,61,32;
+  --lime-bright: #7e2d17;
+  --on-lime: #fffdf9;
+  --tone-ok: #246548;
+  --tone-warning: #805000;
+  --tone-error: #a31d3b;
+  --tone-info: #245e79;
+  --mods-rgb: 25,98,92;
+  --versions-rgb: 108,67,104;
+  --maintenance-rgb: 133,71,24;
+  --help-rgb: 36,94,121;
+  --settings-rgb: 139,62,35;
+  --shadow-soft: 0 5px 18px rgb(81 49 22 / 6%);
+  --shadow-float: 0 18px 50px rgb(69 39 19 / 19%);
+}
+
+/* Deep blue panels, glacial blue controls and a mint status signal. */
+:root[data-theme="ocean"] {
+  color-scheme: dark;
+  --text: #edf5ff;
+  --muted: #b2c6df;
+  --border: rgb(149 188 232 / 22%);
+  --surface: #13243d;
+  --surface-2: #203856;
+  --panel: #102139;
+  --field: #0b192e;
+  --canvas: #071120;
+  --canvas-glow: #0c1b31;
+  --chrome: rgb(9 21 39 / 96%);
+  --accent-rgb: 123,203,255;
+  --lime-bright: #a4e3ff;
+  --on-lime: #061933;
+  --tone-ok: #72e5bb;
+  --tone-warning: #ffcb81;
+  --tone-error: #ff9ea7;
+  --tone-info: #94caff;
+  --mods-rgb: 97,221,216;
+  --versions-rgb: 189,172,255;
+  --maintenance-rgb: 255,197,141;
+  --help-rgb: 142,185,255;
+  --settings-rgb: 152,192,255;
+  --shadow-soft: 0 8px 24px rgb(1 8 22 / 21%);
+  --shadow-float: 0 22px 64px rgb(0 4 15 / 54%);
+}

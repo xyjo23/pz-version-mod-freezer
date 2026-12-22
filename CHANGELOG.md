@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.22.0-preview.2 - 2026-12-22
+
+- Add warm paper and deep ocean window themes with palette previews, persistent selection and distinct status colors. Retain the existing dark, light and system choices.
+- Test narrow-window layout and sample text contrast in seven workspaces in the packaged renderer.
+
 ## 0.22.0-preview.1 - 2026-12-22
 
 - Include the 0.21 single-player world snapshots, multi-generation history, verified restore to a new full version and independent trial copies. Trial sessions require explicit launch confirmation.
