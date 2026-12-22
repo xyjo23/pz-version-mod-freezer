@@ -2,14 +2,15 @@ import path from 'node:path'
 import type { FreezeConfig, FreezeVersionSummary, LauncherSnapshot } from '../shared/types'
 import type { WorldApi, WorldIndex, WorldRef, WorldRow } from '../shared/world-library'
 import { checkedDirectory, inspectPath, readRegularFile, sha } from './incremental-files'
-import { normalizeModId } from './mod-resolver'
+import { discoverLocalMods, normalizeModId } from './mod-resolver'
+import { groupModCandidates, unresolvedModSource } from '../shared/mod-sources'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { createSaveBackup, listSaves } from './save-center'
 import { continuationTarget, type WorldIntent } from './world-continue'
 
 type Version = FreezeVersionSummary
 type Binding = { key: string; digest: string | null; date: string; backup?: string }
-type Entry = { row: WorldRow; version: Version; saveId: string; digest: string; intent: WorldIntent }
+type Entry = { row: WorldRow; version: Version; saveId: string; digest: string; intent: WorldIntent; ids: string[] }
 const hash = (...values: unknown[]) => sha(JSON.stringify(values))
 const pinPath = (base: string, key: string) => path.join(base, 'world-bindings', key + '.json')
 const optional = async (file: string) => {
@@ -82,16 +83,17 @@ async function scan(base: string, versions: Version[], onlyRoot?: string) {
           }
           const state = !binding?.digest ? 'none' : binding.digest === digest ? 'current' : 'changed'
           if (state === 'changed') reason = '绑定后版本、运行设置或 MOD 清单已变化，请先检查，再重新绑定或解绑。'
+          const ids = worldModIds(contents)
           const row: WorldRow = {
-            name: save.name, mode: save.mode, modifiedAt: save.modifiedAt, savePath: save.folder,
+            name: save.name, mode: save.mode, modifiedAt: save.modifiedAt, savePath: save.folder, saveId: save.id,
             version: v.version, versionName: v.name, buildId: v.buildId ?? '', target: root,
             contextPath: contents ? context : null, key, revision: hash(save.id, digest, binding),
             binding: state, boundAt: binding?.digest ? binding.date : undefined,
             copy: copy?.mode === save.mode && copy.name === save.name && ['trial', 'restore'].includes(copy.action)
               ? copy.action : undefined,
-            modCount: worldModIds(contents).length, canContinue: !reason, reason
+            modCount: ids.length, canContinue: !reason, reason
           }
-          entries.push({ row, saveId: save.id, digest, version: v, intent })
+          entries.push({ row, saveId: save.id, digest, version: v, intent, ids })
         } catch (e) { warnings.push(v.name + ' / ' + save.name + ' · ' + errorText(e)) }
       }
     } catch (e) { warnings.push(v.name + ' · ' + errorText(e)) }
@@ -126,10 +128,30 @@ export function createWorldLibrary(options: {
 }): WorldApi {
   const { base, versions, idle, activate } = options
   const find = async (ref: WorldRef) => resolveWorld(base, await versions(), ref)
+  // Only the main process chooses the root. A home-page check must not activate
+  // another version, read all installed assets, or trust a renderer-supplied path.
+  let roots = new Map<string, string>()
   return {
     async list(): Promise<WorldIndex> {
       const { entries, warnings } = await scan(base, await versions())
+      roots = new Map(entries.map(({ row }) => [row.key, row.target]))
       return { worlds: entries.map(e => e.row).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)), warnings }
+    },
+    async check(ref) {
+      const root = roots.get(ref?.key)
+      if (!root) throw new Error('请先刷新世界列表。')
+      const { row, ids, intent } = await resolveWorld(base, await versions(), ref, root)
+      if (!row.contextPath) throw new Error('此世界没有独立的 MOD 清单。')
+      if (!ids.length) return { missing: [], ambiguous: [] }
+      const records = (await discoverLocalMods(path.join(intent.cache, 'mods'), row.version, true)).map(m => m.record)
+      const issue = unresolvedModSource(records)
+      if (issue) throw new Error(issue)
+      const groups = groupModCandidates(records)
+      const uncertain = ids.find(id => groups.get(id)?.some(m => m.sourceUncertainty))
+      if (uncertain) throw new Error('无法确认 ' + uncertain + ' 的版本兼容性，请打开启动检查。')
+      const current = await optional(row.contextPath)
+      if (!current || hash(worldModIds(current)) !== hash(ids)) throw new Error('MOD 清单已变化，请刷新世界列表。')
+      return { missing: ids.filter(id => !groups.has(id)), ambiguous: ids.filter(id => (groups.get(id)?.length ?? 0) > 1) }
     },
     async bind(ref, enabled) {
       if (typeof enabled !== 'boolean') throw new Error('请选择绑定或解除绑定。')

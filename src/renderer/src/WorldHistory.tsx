@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, Copy, History, LoaderCircle } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, Copy, FileClock, History, LoaderCircle } from 'lucide-react'
 import type { WorldRow } from '../../shared/world-library'
 import type { SnapshotList, SnapshotPlan, SnapshotRequest } from '../../shared/world-snapshots'
 import './WorldHistory.css'
@@ -7,6 +7,7 @@ import './WorldHistory.css'
 type Action = SnapshotRequest['action']
 type Props = {
   world?: WorldRow
+  backupAction: ReactNode
   disabled: boolean
   lock(value: boolean): void
   onCopy(copy: WorldRow, message: string): Promise<void>
@@ -46,11 +47,11 @@ function Environment({ changes, modIds }: { changes: string[]; modIds: string[] 
   </>
 }
 
-export function WorldHistory({ world, disabled, lock, onCopy }: Props) {
+export function WorldHistory({ world, backupAction, disabled, lock, onCopy }: Props) {
   const [open, setOpen] = useState(false)
   const [all, setAll] = useState(!world)
   const [list, setList] = useState<SnapshotList>()
-  const [backup, setBackup] = useState<string>()
+  const [backup, setBackup] = useState<{ date?: string; failed: boolean }>()
   const [refresh, setRefresh] = useState(0)
   const [listError, setListError] = useState('')
   const [selectedId, select] = useState('')
@@ -78,9 +79,11 @@ export function WorldHistory({ world, disabled, lock, onCopy }: Props) {
     window.vault.worldSnapshots.list(ref).then(result => {
       if (!active) return
       setList(result)
-      if (ref) setBackup(result.lastBackupAt)
+      if (ref) setBackup({ date: result.lastBackupAt, failed: result.warnings.length > 0 })
     }).catch(e => {
-      if (active) setListError(displayError(e))
+      if (!active) return
+      if (ref) setBackup({ failed: true })
+      setListError(displayError(e))
     })
     return () => { active = false }
   }, [world, all, refresh, showHistory])
@@ -140,8 +143,7 @@ export function WorldHistory({ world, disabled, lock, onCopy }: Props) {
       if (!alive.current) return
       const notice = result.message + '耗时 ' + elapsed(start)
       if (result.world) {
-        await onCopy(result.world, notice + (result.world.canContinue
-          ? '。已选中副本，点击「试运行副本」进入启动检查。' : '。已选中副本，请先检查世界环境。'))
+        await onCopy(result.world, notice + '。请核对副本的写入位置和 MOD 状态。')
       } else {
         reload(!world, result.snapshotId)
         setMessage(notice)
@@ -161,9 +163,11 @@ export function WorldHistory({ world, disabled, lock, onCopy }: Props) {
   return <div className="world-history" data-world-history>
     <div className="wh-bar">
       {world && <>
-        <span className="wh-path">写入位置 <code data-world-path title={world.savePath}>{world.savePath}</code></span>
-        <span data-world-backup>最近存档备份 {backup ? <time dateTime={backup}>{timestamp(backup)}</time>
-          : !all && listError ? '读取失败' : list || all ? '暂无' : '读取中…'}</span>
+        <span data-world-backup><FileClock />最近存档备份
+          {backup?.date ? <time dateTime={backup.date}>{timestamp(backup.date)}</time> :
+            <b>{backup ? backup.failed ? '未能确认' : '暂无' : all ? '未读取' : '读取中…'}</b>}
+        </span>
+        {backupAction}
       </>}
       <button type="button" data-world-action="history" disabled={locked} aria-expanded={open} onClick={toggle}>
         <History />环境快照{list && !all ? ' · ' + list.records.length : ''}<ChevronDown />

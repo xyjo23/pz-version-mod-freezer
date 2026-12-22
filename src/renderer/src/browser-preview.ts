@@ -78,6 +78,7 @@ export const installBrowserPreviewApi = (): void => {
       preview: previewOnly, apply: previewOnly, undo: previewOnly, recover: previewOnly
     },
     worlds: {
+      check: previewOnly,
       list: async () => ({ worlds: [], warnings: [] }),
       bind: async () => { throw new Error('请使用桌面版管理世界。') },
       prepare: async () => { throw new Error('请使用桌面版选择世界。') }

@@ -155,6 +155,7 @@ app.whenReady().then(() => {
   ipcMain.handle('shareV2:undo', (_, target, id) => exclusiveTask(() => shareV2.undo(target, id)))
   const worlds = createWorldLibrary({ base, versions: listVersionsReadOnly, idle: checkGameStopped, activate: activateVersion })
   ipcMain.handle('worlds:list', () => worlds.list())
+  ipcMain.handle('worlds:check', (_, ref) => worlds.check(ref))
   ipcMain.handle('worlds:bind', (_, ref, enabled) => exclusiveTask(() => worlds.bind(ref, enabled)))
   ipcMain.handle('worlds:prepare', (_, ref, action) => exclusiveTask(() => worlds.prepare(ref, action)))
   const runtime = createRuntimeSettings({ base, snapshot: getSnapshot })

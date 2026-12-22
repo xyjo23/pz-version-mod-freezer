@@ -44,6 +44,34 @@ async function setup(t: TestContext) {
   return { write, library, managerRoot, base, versions, v, selected, context, read, intent }
 }
 
+test('首页只比对所选世界所属版本的有效来源，不切换活动版本，保留重复和缺失证据', async t => {
+  const { library, selected, versions, v, write, context } = await setup(t)
+  versions[0].isActive = true
+  const mods = path.join(v.cachePath!, 'mods')
+  await write(path.join(versions[0].cachePath!, 'mods', 'Other', '42', 'mod.info'), 'id=Two')
+  await write(path.join(mods, 'A', '42', 'mod.info'), 'id=One')
+  await write(path.join(mods, 'A', '42.24', 'mod.info'), 'id=Two')
+  await write(path.join(mods, 'legacy', 'mod.info'), 'id=One')
+  assert.deepEqual(await library.check(selected), { missing: ['Two'], ambiguous: [] })
+  await write(path.join(mods, 'WS125__A', 'common', 'mod.info'), 'id=One')
+  await write(path.join(mods, '129', 'mods', 'B', '42.23', 'mod.info'), 'id=Two')
+  assert.deepEqual(await library.check(selected), { missing: [], ambiguous: ['One'] })
+  assert.equal(versions[0].isActive, true)
+  assert.equal(v.isActive, false)
+  await assert.rejects(library.check({ ...selected, key: 'unknown' }), /刷新/)
+  await write(context, 'mod = Changed,')
+  await assert.rejects(library.check(selected), /刷新/)
+})
+
+test('首页检查拒绝跳向其他目录的 MOD 入口', async t => {
+  const { library, selected, managerRoot, v, write } = await setup(t)
+  const mods = path.join(v.cachePath!, 'mods')
+  await fs.mkdir(mods)
+  await write(path.join(managerRoot, 'external', '42', 'mod.info'), 'id=One')
+  await fs.symlink(path.join(managerRoot, 'external'), path.join(mods, 'bad'), 'junction')
+  await assert.rejects(library.check(selected), /链接/)
+})
+
 test('同名世界按版本隔离，只能复查原始的世界和清单', async t => {
   const { library, base, versions, selected, v, context, write } = await setup(t)
   const { worlds } = await library.list()

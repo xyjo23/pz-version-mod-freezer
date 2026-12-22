@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.24.0-preview.1 - 2026-12-22
+
+- Put world selection, save location, environment changes, latest backups and MOD availability at the top of the dashboard.
+- Check the selected world's effective local MOD IDs without switching the active installation. Route repairs to that world and require a new selection if its save directory was replaced.
+
 ## 0.23.0-preview.1 - 2026-12-22
 
 - Inspect Steam Workshop requirements on demand, including local status, nested items and circular links.

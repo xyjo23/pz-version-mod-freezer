@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FreezeVersionSummary } from '../../shared/types'
 import type { SaveCenter, SaveRestorePreview, RestoreMode } from '../../shared/save-center'
 import type { IncrementalPreview, IncrementalReceipt } from '../../shared/incremental'
+import { chooseSave } from './world-home'
 import './preservation.css'
 
 type Common = { target: string; label: string; changed: () => Promise<void> }
@@ -41,24 +42,27 @@ function Filter({ label, value, update }: { label: string; value: string; update
   return <label className="pv-search"><Search /><input type="search" aria-label={label} value={value} placeholder={label} onChange={e => update(e.target.value)} /></label>
 }
 
-export function SaveWorkspace({ target, label, changed, cache, legacy, scope, select, route }: Common & {
-  cache?: string; legacy?: string; scope?: string; select(path?: string): void
+export function SaveWorkspace({ target, label, changed, cache, legacy, scope, initialSaveId, select, route }: Common & {
+  cache?: string; legacy?: string; scope?: string; initialSaveId?: string; select(path?: string, saveId?: string): void
   route(view: 'mods' | 'analysis' | 'guard', path: string): void
 }) {
   const [center, setCenter] = useState<SaveCenter>()
-  const [selection, setSelection] = useState('')
+  const [selection, setSelection] = useState<string>()
   const [filter, setFilter] = useState('')
   const [preview, setPreview] = useState<SaveRestorePreview>()
   const [confirmed, setConfirmed] = useState(false)
   const { busy, run, status } = useOperation()
   const load = async (restored?: string) => {
     setPreview(undefined)
+    setCenter(undefined)
     const next = await window.vault.preservation.getSaves(target)
     setCenter(next)
-    const copy = restored && next.saves.find(s => s.contextPath?.replace(/[\\/]mods\.txt$/i, '') === restored)
-    if (copy) select(copy.contextPath)
-    setSelection(old => copy ? copy.id : next.saves.some(s => s.id === old) ? old :
-      (scope && next.saves.find(s => s.contextPath === scope)?.id) || next.saves[0]?.id || '')
+    if (restored) {
+      const copy = next.saves.find(s => s.contextPath?.replace(/[\\/]mods\.txt$/i, '') === restored ||
+        (cache && [cache, 'Saves', s.mode, s.name].join('\\') === restored))
+      setSelection(copy?.id ?? '')
+      select(copy?.contextPath, copy?.id)
+    } else setSelection(old => chooseSave(next.saves, old, initialSaveId, scope))
   }
   const refresh = () => run('正在读取存档和备份历史…', load)
   useEffect(() => {
@@ -69,7 +73,8 @@ export function SaveWorkspace({ target, label, changed, cache, legacy, scope, se
   const current = center?.saves.find(s => s.id === selection)
   const backups = center?.backups.filter(s => [s.name, s.mode, backupKind[s.kind], s.note].join(' ').toLowerCase().includes(filter.trim().toLowerCase())) ?? []
   const backup = () => run('正在复制单个存档并核对文件摘要，大型存档可能需要几分钟…', async () => {
-    const saved = await window.vault.preservation.backupSave(target, selection)
+    if (!current) throw new Error('请先选择要备份的存档。')
+    const saved = await window.vault.preservation.backupSave(target, current.id)
     setFilter('')
     await load()
     return saved.message + '\n' + saved.path
@@ -107,9 +112,10 @@ export function SaveWorkspace({ target, label, changed, cache, legacy, scope, se
       <article>
         <h3><Archive />选择存档 <small>{center?.saves.length ?? 0}</small></h3>
         <div className="pv-list">
-          {center?.saves.map(s => <button key={s.id} disabled={busy} aria-pressed={s.id === selection} className="pv-choice" onClick={() => { setSelection(s.id); setPreview(undefined); select(s.contextPath) }}>
+          {center?.saves.map(s => <button key={s.id} disabled={busy} aria-pressed={s.id === selection} className="pv-choice" onClick={() => { setSelection(s.id); setPreview(undefined); select(s.contextPath, s.id) }}>
             <span><b>{s.name}</b><small>{s.mode} · {date(s.modifiedAt)}</small></span>{s.id === selection && <Check />}</button>)}
-          {center && !current && <p>这个版本中没有发现存档。</p>}
+          {center && selection === '' && <p role="alert" data-save-unavailable>所选存档已移除或替换，请确认后重新选择。</p>}
+          {center && !center.saves.length && <p>这个版本中没有发现存档。</p>}
         </div>
         {current && (current.contextPath ? <div className="pv-actions" data-world-links>
           <button className="pv-link" disabled={busy} onClick={() => route('mods', current.contextPath!)}>MOD 排序</button>

@@ -3,6 +3,7 @@ import path from 'node:path'
 
 import type { CompatibilityModRecord, ModSummary } from '../shared/types'
 import { modVersionIssue, parseVersion } from '../shared/mod-sources'
+import { checkedDirectory, inspectPath } from './incremental-files'
 export { gameVersionKey, modVersionIssue } from '../shared/mod-sources'
 
 type ModInfo = Record<string, string[]>
@@ -54,10 +55,15 @@ const resolveModRoot = async (
   targetVersion: string,
   workshopId: string | null,
   source: CompatibilityModRecord['source'],
-  keyPrefix: string
+  keyPrefix: string,
+  strict = false
 ): Promise<ResolvedMod> => {
   const target = parseVersion(targetVersion)
+  if (strict) await checkedDirectory(rootPath)
   const entries = await fs.readdir(rootPath, { withFileTypes: true })
+  if (strict && entries.some(e => e.isSymbolicLink() && (parseVersion(e.name) || /^common$/i.test(e.name)))) {
+    throw new Error('MOD 版本目录存在链接，请使用完整启动检查。')
+  }
   const allVariants = entries
     .filter((entry) => entry.isDirectory())
     .map((entry) => ({ name: entry.name, parsed: parseVersion(entry.name) }))
@@ -84,7 +90,13 @@ const resolveModRoot = async (
   const search = usesVersionLayout ? [...layers].reverse().concat(rootPath) : [rootPath]
   for (const layer of search) {
     const file = path.join(layer, 'mod.info')
+    if (strict) {
+      const stat = await inspectPath(file)
+      if (!stat) continue
+      if (!stat.isFile() || stat.size > 1_048_576n) throw new Error('MOD 清单类型或大小异常，请使用完整启动检查。')
+    }
     const info = await readModInfo(file)
+    if (strict && (!info || info.error)) throw new Error('MOD 清单不可读或已变化，请重新检查。')
     if (!info) continue
     metadata = info.data
     metadataPath = file
@@ -148,12 +160,14 @@ const resolveModRoot = async (
   }
 }
 
-export const discoverProjectMods = async (projectPath: string, workshopId: string, targetVersion: string): Promise<ResolvedMod[]> => {
+export const discoverProjectMods = async (projectPath: string, workshopId: string, targetVersion: string, strict = false): Promise<ResolvedMod[]> => {
   const modsPath = path.join(projectPath, 'mods')
+  if (strict) await checkedDirectory(modsPath)
   if (!existsSync(modsPath)) return []
   const entries = await fs.readdir(modsPath, { withFileTypes: true })
+  if (strict && entries.some(e => e.isSymbolicLink())) throw new Error('工坊项目存在链接，请使用完整启动检查。')
   return Promise.all(entries.filter((entry) => entry.isDirectory()).map((entry) =>
-    resolveModRoot(path.join(modsPath, entry.name), targetVersion, workshopId, 'Workshop', workshopId)
+    resolveModRoot(path.join(modsPath, entry.name), targetVersion, workshopId, 'Workshop', workshopId, strict)
   ))
 }
 
@@ -182,18 +196,21 @@ export const discoverWorkshopMods = async (workshopPath: string | null, targetVe
   return groups.flat()
 }
 
-export const discoverLocalMods = async (modsPath: string | null, targetVersion: string): Promise<ResolvedMod[]> => {
+export const discoverLocalMods = async (modsPath: string | null, targetVersion: string, strict = false): Promise<ResolvedMod[]> => {
+  if (strict && modsPath && !await checkedDirectory(modsPath, true)) return []
   if (!modsPath || !existsSync(modsPath)) return []
-  const entries = await directoryEntries(modsPath)
+  const entries = strict ? await fs.readdir(modsPath, { withFileTypes: true }) : await directoryEntries(modsPath)
   const result: ResolvedMod[] = []
   for (const entry of entries) {
+    if (strict && entry.isSymbolicLink()) throw new Error('MOD 目录存在链接，请使用完整启动检查。')
+    if (strict && !entry.isDirectory()) continue
     const entryPath = path.join(modsPath, entry.name)
     if (/^\d+$/.test(entry.name) && existsSync(path.join(entryPath, 'mods'))) {
-      result.push(...await discoverProjectMods(entryPath, entry.name, targetVersion))
+      result.push(...await discoverProjectMods(entryPath, entry.name, targetVersion, strict))
       continue
     }
     const workshopId = entry.name.match(/^WS(\d+)__/)?.[1] ?? null
-    result.push(await resolveModRoot(entryPath, targetVersion, workshopId, workshopId ? 'Workshop' : 'Local', workshopId ?? 'local'))
+    result.push(await resolveModRoot(entryPath, targetVersion, workshopId, workshopId ? 'Workshop' : 'Local', workshopId ?? 'local', strict))
   }
   return result
 }

@@ -60,6 +60,7 @@ import { ModRepairWorkspace } from './ModRepairWorkspace'
 import { ThinMaintenanceWorkspace } from './ThinMaintenanceWorkspace'
 import { contextLabel } from './WorldOrder'
 import { WorldLibrary } from './WorldLibrary'
+import type { WorldAction } from './world-home'
 import type { WorldRef, WorldRow } from '../../shared/world-library'
 import { ModWorkbench, hasModDraft } from './ModWorkbench'
 import { DedupWorkspace } from './DedupWorkspace'
@@ -1139,7 +1140,7 @@ export const App = (): React.JSX.Element => {
     setActiveView('guard')
   }
 
-  const [chosenWorld, setChosenWorld] = useState<{ target: string; path: string }>()
+  const [chosenWorld, setChosenWorld] = useState<{ target: string; path?: string; saveId?: string }>()
   const [resume, setResume] = useState<WorldRef>()
   const openWorldSerial = useRef(0)
   useLayoutEffect(() => () => { openWorldSerial.current++ }, [activeView])
@@ -1237,11 +1238,12 @@ export const App = (): React.JSX.Element => {
     setActiveView('maintenance')
   }
   const workspaceTarget = isSteamCurrent ? 'Steam' : snapshot?.config?.FreezeRoot ?? ''
-  const worldPath = chosenWorld?.target === workspaceTarget ? chosenWorld.path : undefined
-  const selectWorld = (path?: string) => {
+  const activeWorld = chosenWorld?.target === workspaceTarget ? chosenWorld : undefined
+  const worldPath = activeWorld?.path
+  const selectWorld = (path?: string, saveId?: string) => {
     if (worldPath !== path) setResume(undefined)
     if (worldPath !== path) setCompatibilityReport(null)
-    setChosenWorld(path ? { target: workspaceTarget, path } : undefined)
+    setChosenWorld(path || saveId ? { target: workspaceTarget, path, saveId } : undefined)
   }
   const routeWorld = (view: WorldView, path?: string) => {
     selectWorld(path)
@@ -1272,20 +1274,27 @@ export const App = (): React.JSX.Element => {
     await refresh()
   }
 
-  const openWorld = async ({ key, revision }: WorldRow, action: 'continue' | 'trial' | 'review' | 'saves') => {
+  const openWorld = async ({ key, revision }: WorldRow, action: WorldAction) => {
     const serial = ++openWorldSerial.current
     const ref = { key, revision }
-    const selected = await window.vault.worlds.prepare(ref, action === 'trial' ? 'continue' : action)
+    const continuing = action === 'continue' || action === 'trial'
+    const selected = await window.vault.worlds.prepare(ref, continuing ? 'continue' : action === 'saves' ? 'saves' : 'review')
     if (serial !== openWorldSerial.current) { await refresh(); return }
     await refreshPreservation()
     if (serial !== openWorldSerial.current) return
-    if ((action === 'continue' || action === 'trial') && (!selected.contextPath || !selected.canContinue)) {
+    if ((action !== 'saves' && !selected.contextPath) || (continuing && !selected.canContinue)) {
       throw new Error('选定世界已不可用，请刷新并重新选择。')
     }
-    setChosenWorld(selected.contextPath ? { target: selected.target, path: selected.contextPath } : undefined)
+    if (action === 'saves' && !selected.saveId && !selected.contextPath) throw new Error('未能确认存档身份，请刷新世界库。')
+    setChosenWorld({ target: selected.target, path: selected.contextPath ?? undefined, saveId: selected.saveId })
     if (action === 'saves') return openSaveCenter()
-    setResume(action === 'continue' || action === 'trial' ? ref : undefined)
+    setResume(continuing ? ref : undefined)
     requestQuick(action === 'continue' && !selected.copy && quickStart)
+    if (action === 'repair') {
+      setMaintenanceSection('mod-repair')
+      return navigateTo('maintenance')
+    }
+    if (action === 'mods') return navigateTo('mods')
     navigateTo('guard')
   }
 
@@ -1452,19 +1461,20 @@ export const App = (): React.JSX.Element => {
           <div className="view-stage" key={activeView}>
           {activeView === 'console' ? (
             <>
-              <section className="page-heading enter"><div><span className="eyebrow">PROJECT ZOMBOID / BUILD VAULT</span><h1>幸存者控制台</h1><p>查看当前隔离环境，并从这里开始游戏。</p></div>{environmentButton}</section>
+              <section className="page-heading console-heading enter"><div><span className="eyebrow">PROJECT ZOMBOID / BUILD VAULT</span><h1>幸存者控制台</h1></div>{environmentButton}</section>
+              {snapshot && <WorldLibrary key={workspaceTarget} target={workspaceTarget} preferredPath={worldPath} preferredSaveId={activeWorld?.saveId}
+                quickStart={quickStart} onOpen={openWorld} changed={refreshPreservation} />}
               {snapshot && <RuntimeGuide snapshot={snapshot} versions={versions} steam={steam} saveProtection={saveProtection} open={guideAction} />}
-              {snapshot && <WorldLibrary target={workspaceTarget} onOpen={openWorld} changed={refreshPreservation} />}
               {!snapshot ? (
                 <div className="loading-state"><LoaderCircle className="spin" />正在读取环境</div>
               ) : snapshot.activeSource === 'Steam' ? steam?.detected ? (
-                <><section className="hero-panel enter delay-1"><div className="hero-glow" /><div className="hero-content"><div className="status-pill success"><span />当前版本 · STEAM</div><h2>Steam 原版</h2><div className="build-line"><span>版本 {steam.version}</span><i /><span>Build {steam.buildId}</span></div><p className="hero-description">从统一版本集合启动；游戏文件由 Steam 管理，模组、存档和兼容性工具仍围绕当前版本工作。</p><div className="hero-actions"><button className="launch-button" disabled={isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>STEAM MANAGED</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div><ConsoleVersionRadar versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} /></section>{steamMetricGrid}{consoleVersionTools}</>
+                <><section className="hero-panel enter delay-1"><div className="hero-glow" /><div className="hero-content"><div className="status-pill success"><span />当前版本 · STEAM</div><h2>Steam 原版</h2><div className="build-line"><span>版本 {steam.version}</span><i /><span>Build {steam.buildId}</span></div><p className="hero-description">用 Steam 原版进入游戏，在游戏内新建或选择世界。</p><div className="hero-actions"><button className="launch-button" disabled={isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>STEAM MANAGED</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div><ConsoleVersionRadar versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} /></section>{steamMetricGrid}{consoleVersionTools}</>
               ) : (
                 <section className="empty-state enter delay-1"><div className="radar"><span /><span /><span /><ShieldAlert /></div><span className="eyebrow">STEAM NOT DETECTED</span><h2>没有找到 Project Zomboid 原版</h2><p>{steam?.issue ?? '正在检测 Steam 与 AppID 108600。'}</p><button className="primary-button" onClick={() => void refresh()}><RefreshCw />重新检测</button></section>
               ) : (
                 <>
                   <section className="hero-panel enter delay-1">
-                    <div className="hero-glow" /><div className="hero-content"><div className={`status-pill ${status.tone}`}><span />{status.text}</div><VersionName name={currentDisplayName} variant="hero" /><div className="build-line"><span>版本 {snapshot.config?.Version ?? '未知'}</span><i /><span>Build {snapshot.config?.BuildID ?? '—'}</span></div><p className="hero-description">从隔离目录启动，保留独立游戏文件、模组、配置与存档。</p>{snapshot.issue && <div className="issue-line"><CircleAlert />{snapshot.issue}</div>}<div className="hero-actions"><button className="launch-button" disabled={!snapshot.isHealthy || isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>ISOLATED MODE</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div>
+                    <div className="hero-glow" /><div className="hero-content"><div className={`status-pill ${status.tone}`}><span />{status.text}</div><VersionName name={currentDisplayName} variant="hero" /><div className="build-line"><span>版本 {snapshot.config?.Version ?? '未知'}</span><i /><span>Build {snapshot.config?.BuildID ?? '—'}</span></div><p className="hero-description">启动此版本，在游戏内新建或手动选择世界。</p>{snapshot.issue && <div className="issue-line"><CircleAlert />{snapshot.issue}</div>}<div className="hero-actions"><button className="launch-button" disabled={!snapshot.isHealthy || isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>ISOLATED MODE</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div>
                     <ConsoleVersionRadar versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} />
                   </section>
                   <section className="metric-grid enter delay-2">
@@ -1540,7 +1550,7 @@ export const App = (): React.JSX.Element => {
               ) : maintenanceSection === 'dedup' ? (
                 <DedupWorkspace key={snapshot?.managerRoot} managerRoot={snapshot?.managerRoot ?? ''} versions={versions} changed={refreshPreservation} />
               ) : maintenanceSection === 'saves' ? (
-                <SaveWorkspace scope={worldPath} select={selectWorld} route={routeWorld} key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} cache={isSteamCurrent ? steam?.cachePath ?? undefined : snapshot?.config?.CachePath} legacy={snapshot?.config?.BackupPath} />
+                <SaveWorkspace scope={worldPath} initialSaveId={activeWorld?.saveId} select={selectWorld} route={routeWorld} key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} cache={isSteamCurrent ? steam?.cachePath ?? undefined : snapshot?.config?.CachePath} legacy={snapshot?.config?.BackupPath} />
               ) : maintenanceSection === 'increment' ? (
                 <IncrementWorkspace workshopId={workshopId} key={workspaceTarget + (workshopId ?? '')} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} versions={versions} workshop={!!steam?.workshopPath} />
               ) : maintenanceSection === 'version-control' ? <section className="migration-workflow enter delay-2">

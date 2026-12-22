@@ -1,5 +1,6 @@
 export type WorldRef = { key: string; revision: string }
 export type WorldRow = WorldRef & {
+  saveId?: string
   name: string
   mode: string
   modifiedAt: string
@@ -19,6 +20,7 @@ export type WorldRow = WorldRef & {
 export type WorldIndex = { worlds: WorldRow[]; warnings: string[] }
 export type WorldApi = {
   list(): Promise<WorldIndex>
+  check(ref: WorldRef): Promise<{ missing: string[]; ambiguous: string[] }>
   bind(ref: WorldRef, enabled: boolean): Promise<string>
   prepare(ref: WorldRef, action: 'continue' | 'review' | 'saves'): Promise<WorldRow>
 }

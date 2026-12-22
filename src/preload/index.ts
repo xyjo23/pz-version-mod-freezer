@@ -17,6 +17,7 @@ const api: VaultApi = {
   },
   worlds: {
     list: () => ipcRenderer.invoke('worlds:list'),
+    check: ref => ipcRenderer.invoke('worlds:check', ref),
     bind: (ref, enabled) => ipcRenderer.invoke('worlds:bind', ref, enabled),
     prepare: (ref, action) => ipcRenderer.invoke('worlds:prepare', ref, action)
   },
