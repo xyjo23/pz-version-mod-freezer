@@ -39,16 +39,18 @@ function projectId(query: string): string | undefined {
 
 // The details lookup sends just the explicit ID, independently of public list browsing.
 // No inventory, user, library paths, cookies or credentials leave the machine.
-async function fetchDetails(id: string, request: Request): Promise<unknown> {
+export async function fetchWorkshopDetails(ids: string[], request: Request): Promise<unknown> {
+  const body = new URLSearchParams({ itemcount: String(ids.length) })
+  ids.forEach((id, i) => body.set('publishedfileids[' + i + ']', id))
   const response = await request(endpoint, {
     method: 'POST', redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(12_000),
     headers: {
       Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded',
       'User-Agent': 'Project-Zomboid-Vault'
     },
-    body: new URLSearchParams({ itemcount: '1', 'publishedfileids[0]': id }).toString()
+    body: body.toString()
   })
-  const bytes = await readWorkshopBody(response, maxDetails)
+  const bytes = await readWorkshopBody(response, Math.min(ids.length, 4) * maxDetails)
   return bytes ? JSON.parse(bytes.toString('utf8')) : null
 }
 
@@ -56,7 +58,7 @@ const object = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 
 async function verifyProject(id: string, request: Request): Promise<PublicProject | null> {
-  const payload = object(await fetchDetails(id, request).catch(() => null))
+  const payload = object(await fetchWorkshopDetails([id], request).catch(() => null))
   const reply = object(payload?.response)
   const list = reply?.publishedfiledetails
   if (!Array.isArray(list) || list.length !== 1 || (reply?.result != null && reply.result !== 1)) return null
@@ -81,6 +83,7 @@ function result(local: LocalWorkshop, client: WorkshopClient = 'unknown', projec
     workshopClient: client, workshopSubscription: 'unknown',
     workshopSubscriberMatched: local.subscriberMatched, workshopActivity: activity,
     workshopManifest: local.source?.project?.manifest, workshopLatest: local.latest,
+    workshopInstalledTime: local.installedTime,
     modIds, workshopVerified: !!project, canDownload: false,
     title: project?.title || names[0] || modIds[0] || '工坊项目 ' + id,
     page: community + '/sharedfiles/filedetails/?id=' + id,

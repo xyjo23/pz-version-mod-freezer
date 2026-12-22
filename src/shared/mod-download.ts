@@ -21,6 +21,9 @@ export type WorkshopBrowseOptions = {
   sort: 'trend' | 'lastupdated' | 'mostrecent' | 'totaluniquesubscribers'
   page: number
 }
+/** Direct links from the public Workshop page. Local evidence never implies subscription. */
+export type WorkshopRequirement = { workshopId: string; title: string; state: WorkshopState }
+export type WorkshopRequirements = { items: WorkshopRequirement[]; warning?: string }
 export type WorkshopPreview = {
   author?: string
   summary?: string
@@ -65,6 +68,14 @@ export type DownloadEntry = {
   workshopActivity?: WorkshopActivity
   workshopManifest?: string
   workshopLatest?: string
+  workshopInstalledTime?: number
+}
+export const workshopUpdateBatch = 20
+export type WorkshopUpdate = {
+  entryId: string
+  status: 'changed' | 'same' | 'unknown'
+  reason: string
+  updated?: number
 }
 export type DownloadStatus = 'queued' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'failed' | 'cancelled'
 export type DownloadCommand = 'pause' | 'resume' | 'retry' | 'cancel'
@@ -84,8 +95,10 @@ export type DownloadTask = {
   createdAt: string
 }
 export type DownloadApi = {
+  workshopUpdates(entryIds: string[]): Promise<WorkshopUpdate[]>
   workshopBrowse(options: WorkshopBrowseOptions): Promise<WorkshopBrowsePage>
   workshopCover(entryId: string): Promise<string | null>
+  workshopRequired(entryId: string): Promise<WorkshopRequirements>
   workshop(includeIncomplete?: boolean): Promise<DownloadEntry[]>
   workshopRefresh(entryId: string): Promise<DownloadEntry>
   nexusStatus(): Promise<NexusAccess>

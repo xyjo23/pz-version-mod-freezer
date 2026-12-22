@@ -47,13 +47,13 @@ async function run() {
     await win.capturePage()
     await wait(80)
     writeFileSync(path.join(output, label + '.png'), (await win.capturePage()).toPNG())
-    assert.equal(await js("Array.from(document.querySelectorAll('.dl-browser,.dl-workshop-list,.dl-result')).every(e=>e.scrollWidth <= e.clientWidth + 1)"), true)
+    assert.equal(await js("Array.from(document.querySelectorAll('.dl-browser,.dl-workshop-list,.dl-result,.dl-req-panel,.dl-req-item')).every(e=>e.scrollWidth <= e.clientWidth + 1)"), true)
   }
   await win.loadURL(url + '?view=downloads')
   await until("!!document.querySelector('[data-download=workshop-filters]')")
   await js(`(() => {
     const vault = window.vault.downloads
-    window.record = { browse: [], open: [], details: [], covers: [] }
+    window.record = { browse: [], open: [], details: [], covers: [], requirements: [] }
     window.query = (value) => {
       const input = document.querySelector('.dl-form input[type=search]')
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value)
@@ -81,9 +81,23 @@ async function run() {
       return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
     }
     vault.workshopRefresh = async id => ({ ...entry(id.slice(-3)), id, workshopState: 'installed' })
+    vault.workshopRequired = async id => {
+      window.record.requirements.push(id)
+      if (window.noRequirements) return { warning: '模拟公开页暂不可用', items: [] }
+      if (id === 'checked-400') return { items: [] }
+      if (id === 'checked-300') return { items: [
+        { workshopId: '200', title: '来源项目', state: 'unknown' },
+        { workshopId: '400', title: '共用库', state: 'needs-update' }
+      ] }
+      return { items: [
+        { workshopId: '300', title: '装备框架', state: 'installed' },
+        { workshopId: '400', title: '共用库', state: 'unknown' },
+        { workshopId: '500', title: '仅展示名称', state: 'details-only' }
+      ] }
+    }
     vault.search = async (source, id) => {
       window.record.details.push([source, id])
-      return [{ ...entry(id), id: 'checked-' + id, title: '已核对项目 ' + id, workshopVerified: true, workshopState: 'installed' }]
+      return [{ ...entry(id), id: 'checked-' + id, title: '已核对项目 ' + id, workshopVerified: id !== '500', workshopState: 'installed' }]
     }
     window.query('Riverside')
     for (const [index, value] of ['Build 42', 'Map', 'lastupdated'].entries()) {
@@ -104,7 +118,40 @@ async function run() {
   await until("document.querySelector('.dl-result b')?.innerText.includes('已核对项目 200')")
   assert.equal(await js("document.querySelectorAll('.dl-result').length"), 15)
   assert.deepEqual(await js('window.record.details'), [['Steam', '200']])
+  assert.deepEqual(await js('window.record.requirements'), [])
   assert.equal(await js("document.querySelector('[data-download=workshop-next]').disabled"), true)
+  await click('workshop-required')
+  await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('本机已安装')")
+  const follow = async id => {
+    const button = 'document.querySelector(' + JSON.stringify('[data-required-id="' + id + '"]:enabled') + ')'
+    await until('!!' + button)
+    await js(button + '.click()')
+  }
+  await follow('500')
+  await until("document.querySelector('.dl-req [role=alert]')?.innerText.includes('无法核对')")
+  await follow('300')
+  await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('循环引用')")
+  assert.equal(await js('document.querySelector(\'[data-required-id="200"]\').disabled'), true)
+  assert.deepEqual(await js('window.record.requirements'), ['checked-200', 'checked-300'])
+  await js("document.querySelector('.dl-req-item').scrollIntoView({block: 'center'})")
+  await capture('workshop-required-cycle')
+  await follow('400')
+  await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('未列出必需项目')")
+  await click('required-back')
+  await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('循环引用')")
+  await js('window.noRequirements = true')
+  await click('required-retry')
+  await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('暂不可用')")
+  await click('required-open')
+  assert.deepEqual(await js('window.record.open'), ['checked-300'])
+  await js('window.noRequirements = false; window.record.open = []')
+  await click('required-retry')
+  await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('循环引用')")
+  await click('required-back')
+  await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('安装未知')")
+  assert.deepEqual(await js('window.record.requirements'), ['checked-200', 'checked-300', 'checked-400', 'checked-300', 'checked-300'])
+  await click('required-back')
+  await until("!document.querySelector('[data-download=required-panel]')")
   await js("window.decline = true; document.querySelector('.dl-result .dl-actions .la-link').click()")
   await until("window.record.open.length === 1 && !!document.querySelector('[data-download=search]:enabled')")
   assert.equal(await js("!!document.querySelector('[data-download=tracking]')"), false)
@@ -115,6 +162,10 @@ async function run() {
   await click('stop-tracking')
   win.setSize(980, 640)
   await capture('workshop-compact')
+  await click('workshop-required')
+  await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('必需项目')")
+  await js("document.querySelector('.dl-req-panel').scrollIntoView({block: 'start'})")
+  await capture('workshop-required-compact')
   await js("window.query('offline')")
   await click('search')
   await until("document.querySelector('.dl-workshop-nav')?.innerText.includes('模拟网络异常')")
@@ -126,7 +177,7 @@ async function run() {
   await js("window.query('123')")
   await click('search')
   await until("document.querySelector('.dl-result b')?.innerText.includes('已核对项目 123')")
-  assert.deepEqual(await js('window.record.details'), [['Steam', '200'], ['Steam', '123']])
+  assert.deepEqual(await js('window.record.details'), ['200', '500', '300', '400', '123'].map(id => ['Steam', id]))
   assert.equal(await js('window.record.browse.length'), 3)
   assert.deepEqual(blocked, [])
   console.log('WORKSHOP_RENDERER_PASS', output)

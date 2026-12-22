@@ -134,8 +134,10 @@ export const installBrowserPreviewApi = (): void => {
     detectSteam: async () => ({ detected: true, issue: null, steamPath: 'E:\\apps\\games', libraryPath: 'E:\\apps\\games', manifestPath: 'E:\\apps\\games\\steamapps\\appmanifest_108600.acf', gamePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid', executablePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid\\ProjectZomboid64.exe', workshopPath: 'E:\\apps\\games\\steamapps\\workshop\\content\\108600', cachePath: 'C:\\Users\\victor\\Zomboid', version: '42.22.2', fullVersion: '42.22.2 3d39148846', revision: '3d39148846', gameJarSha256: 'PREVIEW', identityStatus: 'verified', cachedVersion: '42.22.2', cachedRevision: '3d39148846', buildId: '26486631', installedAt: new Date(Date.now() - 86400000 * 4).toISOString(), workshopProjectCount: 154 }),
     downloads: {
       workshopRefresh: previewOnly,
+      workshopUpdates: previewOnly,
       workshopBrowse: previewOnly,
       workshopCover: previewOnly,
+      workshopRequired: previewOnly,
       workshop: async () => [{ id: 'demoWorkshop', title: '河畔镇工具包', source: 'Steam', detail: '本机清单和 MOD 目录匹配', page: '', canDownload: false, workshopId: '1234567', workshopState: 'installed', modIds: ['RiversideTools'] }],
       nexusSsoStatus: async () => 'unavailable', connectNexusSso: previewOnly, cancelNexusSso: previewOnly,
       nexusStatus: async () => 'unconfigured', connectNexus: previewOnly, disconnectNexus: previewOnly, nexusLink: previewOnly,

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.23.0-preview.1 - 2026-12-22
+
+- Inspect Steam Workshop requirements on demand, including local status, nested items and circular links.
+- Compare installed Workshop manifests with public files in optional batches. Preserve results on interruption and distinguish unknown versions from matching files.
+- Filter downloads by source, status and search terms. Show transfer rate, estimate time remaining and review eligible GitHub retries before requeuing.
+
 ## 0.22.0-preview.3 - 2026-12-22
 
 - Preserve known B42 MOD preferences, the Project Crossed restart marker and the selected world's single-player Skill Recovery Journal data in new snapshots and trials.

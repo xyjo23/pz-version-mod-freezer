@@ -1,0 +1,43 @@
+.dl-req { margin-top: 7px; }
+.dl-req .la-link { font-size: 12px; }
+.dl-req .la-link svg, .dl-req-item svg { width: 14px; height: 14px; flex-shrink: 0; }
+.dl-req-panel {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(var(--view-accent-rgb), .04);
+}
+.dl-req-head, .dl-req-controls, .dl-req-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 13px;
+}
+.dl-req-head, .dl-req-controls { flex-wrap: wrap; }
+.dl-req-controls { justify-content: flex-start; margin-top: 8px; }
+.dl-req-current { margin: 6px 0; }
+.dl-req-item {
+  margin: 6px 0;
+  padding: 8px 9px;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  font-family: inherit;
+  line-height: 1.5;
+  border-radius: 6px;
+  background: rgba(var(--view-accent-rgb), .06);
+  color: var(--text);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  width: 100%;
+}
+.dl-req-item span { min-width: 0; }
+.dl-req-item small { margin: 1px 0 0; }
+.dl-req-item:enabled:hover, .dl-req-item:focus-visible {
+  background: rgba(var(--view-accent-rgb), .13);
+  border-color: var(--view-accent);
+}
+.dl-req .dl-req-item:disabled { opacity: 1; cursor: default; }
+.dl-req-item svg { color: var(--view-accent); }
+.dl-item:has(.dl-req-panel) { align-items: flex-start; }

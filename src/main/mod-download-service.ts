@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { installedWorkshop, refreshSteamEntry } from './mod-download-steam'
-import { browseWorkshop, workshopCover, type WorkshopResult } from './workshop-browse'
+import { checkWorkshopUpdates } from './workshop-updates'
+import { browseWorkshop, workshopCover, workshopRequired, type WorkshopResult } from './workshop-browse'
 import { authorizeNexus, hasNexusApplication, type SocketFactory } from './mod-download-sso'
 import { clearNexusAuthorizations, findNexusDownloads, nexusAccess, openNexusAsset } from './mod-download-nexus'
 import type { DownloadApi, DownloadCommand, DownloadTask, NexusAccess } from '../shared/mod-download'
@@ -186,6 +187,32 @@ export function createModDownloads(options: Options) {
     if (await regular(partial(job))) await fs.unlink(partial(job))
     job.task.received = 0
   }
+
+  // An asset ID alone is not proof of identical content. A completed ZIP is
+  // reusable only with a matching upstream digest and a fresh on-disk check.
+  function matching(asset: Asset) {
+    return [...jobs.values()].filter(({ task }) => task.source === (asset.source ?? 'GitHub') &&
+      task.repositoryId === asset.repositoryId && task.assetId === asset.assetId)
+  }
+  function sameRelease(job: Job, asset: Asset) {
+    const { task } = job
+    return task.repository === asset.repository && task.name === asset.name && task.version === asset.version &&
+      task.total === asset.bytes && job.expected === asset.expected
+  }
+  async function cached(jobs: Job[], asset: Asset) {
+    if (asset.source === 'Nexus' || !asset.expected) return
+    for (const job of jobs) {
+      if (job.task.status !== 'completed' || !sameRelease(job, asset) || job.task.sha256 !== asset.expected) continue
+      try {
+        await verify(finished(job), asset.bytes, asset.expected)
+        return job
+      } catch {
+        // Retain the old file for inspection. A redownload always gets its own
+        // directory when the destination is occupied.
+        await publish(job, { status: 'failed', error: '缓存包复检失败，已停止使用此副本。', sha256: null })
+      }
+    }
+  }
   async function commit(job: Job) {
     const { task } = job
     task.status = 'verifying'
@@ -308,6 +335,19 @@ export function createModDownloads(options: Options) {
         await save(job)
       }
     } else if (command === 'resume' && task.status === 'paused' || command === 'retry' && task.status === 'failed') {
+      if (task.source === 'Nexus' && !nexusKey) throw new DownloadError('请先连接 Nexus 账号，再继续下载。')
+      const asset = assetFor(job)
+      const others = matching(asset).filter(other => other !== job)
+      if (others.some(other => ['queued', 'downloading', 'verifying'].includes(other.task.status) ||
+          (command === 'retry' && other.task.status === 'paused'))) {
+        throw new DownloadError('同一附件已有活动或已暂停的任务，请查看下载队列。')
+      }
+      if (await cached(others, asset)) throw new DownloadError('同一附件已有通过复检的 ZIP，请在已就绪中查看。')
+      if (await regular(finished(job))) {
+        const next = await create(asset.name, asset.bytes, asset)
+        pump()
+        return { ...next.task }
+      }
       await publish(job, { status: 'queued', error: null })
       pump()
     } else throw new DownloadError('任务状态已变化，请刷新列表。')
@@ -347,12 +387,14 @@ export function createModDownloads(options: Options) {
     return access
   }
   const api: DownloadApi = {
+    workshopUpdates: ids => checkWorkshopUpdates(ids, id => lookup(id).item, publicWorkshop),
     async workshopBrowse(options) {
       const { items, official, ...page } = await browseWorkshop(options, publicWorkshop)
       const [fallback, ...entries] = remember([official, ...items])
       return { ...page, official: fallback, items: entries }
     },
     async workshopCover(entryId) { return workshopCover(publicWorkshop, lookup(entryId)) },
+    async workshopRequired(entryId) { return workshopRequired(publicWorkshop, lookup(entryId), options.steam) },
     async workshop(includeIncomplete) { return remember(await installedWorkshop(options.steam, includeIncomplete === true)) },
     async workshopRefresh(entryId) { return refreshSteamEntry(lookup(entryId).item, options.steam) },
     async nexusStatus() { return access },
@@ -411,9 +453,20 @@ export function createModDownloads(options: Options) {
       const { asset } = lookup(entryId)
       if (!asset) throw new DownloadError('该项目需通过官方页面操作。')
       await ready()
-      const duplicate = [...jobs.values()].find(({ task }) => task.source === (asset.source ?? 'GitHub') && task.assetId === asset.assetId &&
-        task.repositoryId === asset.repositoryId && ['queued','downloading','verifying','paused'].includes(task.status))
-      if (duplicate) return { ...duplicate.task }
+      const related = matching(asset)
+      const duplicate = related.find(({ task }) => ['queued','downloading','verifying','paused'].includes(task.status))
+      if (duplicate) {
+        if (!sameRelease(duplicate, asset)) throw new DownloadError('同号附件的版本、大小或摘要已变化，请先核对队列中的任务。')
+        return { ...duplicate.task }
+      }
+      const completed = await cached(related, asset)
+      if (completed) return { ...completed.task }
+      const failed = related.find(job => job.task.status === 'failed' && sameRelease(job, asset))
+      if (failed && !await regular(finished(failed))) {
+        await publish(failed, { status: 'queued', error: null })
+        pump()
+        return { ...failed.task }
+      }
       const job = await create(asset.name, asset.bytes, asset)
       pump()
       return { ...job.task }

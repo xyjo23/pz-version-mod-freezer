@@ -21,6 +21,14 @@
 .dl-status.completed { color: var(--lime); }
 .dl-status.failed { color: #ffafa4; }
 .dl-status.downloading { color: var(--view-accent); }
+.dl-queue-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 16px; }
+.dl-queue-filter input[type=search] { flex: 1 1 240px; min-width: 0; padding: 10px 12px; }
+.dl-queue-filter select { width: auto; padding: 10px; font-size: 13px; }
+.dl-queue-filter .la-link { white-space: nowrap; }
+.dl-queue-count { margin-top: 10px; }
+.dl-queue-count small, .dl-speed, .dl-status { font-variant-numeric: tabular-nums; }
+.dl-workspace .dl-record .dl-speed { color: var(--view-accent); }
+.dl-missing ul.dl-scroll { margin: 10px 0; padding-left: 20px; line-height: 1.8; font-size: 13px; }
 .dl-scroll { max-height: clamp(190px, 34vh, 380px); overflow-y: auto; scrollbar-width: thin; padding: 0 4px; margin: 0 -4px; }
 .dl-workspace .dl-plan { border-color: rgba(var(--view-accent-rgb), .48); }
 .dl-plan .la-head svg { color: var(--view-accent); }

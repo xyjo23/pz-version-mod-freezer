@@ -1,0 +1,6 @@
+.dl-workspace .ws-updates { border-top: 1px solid var(--border); margin: 12px 0 0; padding: 12px 0 0; }
+.ws-updates summary { cursor: pointer; font-size: 13px; font-weight: 650; }
+.ws-updates .dl-actions { margin-top: 10px; }
+.ws-updates .dl-record small { display: block; }
+.ws-updates [data-update-state="changed"] { border-inline-start: 3px solid var(--view-accent); padding-inline-start: 10px; }
+.ws-updates .dl-scroll { margin: 10px 0 0; padding-inline-start: 0; }

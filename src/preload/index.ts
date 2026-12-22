@@ -93,10 +93,12 @@ const api: VaultApi = {
   getSnapshot: () => ipcRenderer.invoke('vault:get-snapshot'),
   detectSteam: () => ipcRenderer.invoke('vault:detect-steam'),
   downloads: {
+    workshopUpdates: ids => ipcRenderer.invoke('downloads:workshopUpdates', ids),
     workshop: all => ipcRenderer.invoke('downloads:workshop', all),
     workshopRefresh: id => ipcRenderer.invoke('downloads:workshopRefresh', id),
     workshopBrowse: options => ipcRenderer.invoke('downloads:workshopBrowse', options),
     workshopCover: id => ipcRenderer.invoke('downloads:workshopCover', id),
+    workshopRequired: id => ipcRenderer.invoke('downloads:workshopRequired', id),
     nexusStatus: () => ipcRenderer.invoke('downloads:nexusStatus'),
     nexusSsoStatus: () => ipcRenderer.invoke('downloads:nexusSsoStatus'),
     connectNexusSso: () => ipcRenderer.invoke('downloads:connectNexusSso'),

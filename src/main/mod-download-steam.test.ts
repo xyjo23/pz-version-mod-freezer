@@ -50,6 +50,24 @@ async function fixture(t: TestContext) {
   return { root, manifest, mods, metadata, locate }
 }
 
+test('扫描工坊只读本机，显式批量联网核对仅允许已有句柄，不接受任意项目号', async t => {
+  const { root, manifest, metadata, locate } = await fixture(t)
+  await fs.writeFile(manifest(0), acf(record('123', '17', '"timeupdated" "1710000000"'), record('123')))
+  await metadata(0, '123', 'A/42', 'id=New')
+  let calls = 0
+  const { api } = createModDownloads({
+    root, steam: locate, pickZip: async () => null, openExternal: async () => assert.fail('不能打开 Steam'),
+    request: async () => { calls++; return response({ ...sample, hcontent_file: '19' }) }
+  })
+  const [entry] = await api.workshop(true)
+  assert.equal(entry.workshopInstalledTime, 1710000000)
+  await assert.rejects(api.workshopUpdates(['123']), /失效/)
+  assert.equal(calls, 0)
+  const [result] = await api.workshopUpdates([entry.id])
+  assert.equal(result.status, 'changed')
+  assert.equal(calls, 1)
+})
+
 test('跟踪只读本机，订阅、到齐、退订和清理可分别发生，拒绝非项目和外部伪造的句柄', async t => {
   const { root, manifest, metadata, locate } = await fixture(t)
   const { steamPath } = await locate()

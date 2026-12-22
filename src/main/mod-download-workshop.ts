@@ -17,6 +17,7 @@ export type LocalWorkshop = {
   modIds: string[]
   names: string[]
   latest?: string
+  installedTime?: number
   subscriberMatched?: true
   // Main process only. No library path or ACF data goes into a DownloadEntry.
   source?: Extract<IncrementalSource, { kind: 'Workshop' }>
@@ -167,7 +168,10 @@ async function observe({ root, id, local, remote, malformed }: Observation): Pro
     const modsPath = path.join(root, 'content', '108600')
     const info = await metadata(path.join(modsPath, id, 'mods'))
     if (!info.modIds.length) return blank(id, 'unknown')
-    return { id, state: current === latest ? 'installed' : 'needs-update', latest, ...info,
+    const timestamp = local.get('timeupdated')
+    const installedTime = typeof timestamp === 'string' && /^[1-9]\d{0,9}$/.test(timestamp) && Number(timestamp) < 4102444800
+      ? Number(timestamp) : undefined
+    return { id, state: current === latest ? 'installed' : 'needs-update', latest, installedTime, ...info,
       source: { kind: 'Workshop', modsPath, project: { id, manifest: current } } }
   } catch { return blank(id, 'unknown') }
 }

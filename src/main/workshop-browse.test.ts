@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rmdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 import type { WorkshopBrowseOptions } from '../shared/mod-download'
 import { createModDownloads } from './mod-download-service'
 import type { Request } from './mod-download-sources'
-import { browseWorkshop, workshopCover, workshopMetadata } from './workshop-browse'
+import { browseWorkshop, workshopCover, workshopMetadata, workshopRequired } from './workshop-browse'
 
 const options: WorkshopBrowseOptions = { query: '武器 & 战术', category: 'Weapons', build: 'Build 42', page: 2, sort: 'lastupdated' }
 const cdn = 'https://images.steamusercontent.com/ugc/123/' + 'A'.repeat(40) + '/'
@@ -29,6 +29,99 @@ function html(data: Record<string, unknown> = {}) {
   return '<script nonce="abc" id="valve-ssr-data" type="application/json">' + payload + '</script>'
 }
 const offline: Request = async () => { throw new Error('private network error') }
+
+// Anonymous Steam template, reduced to its identity and sidebar markers. Real
+// 2200148440 and 2297098490 both link to one another and to 2169435993.
+const requiredLink = (id: string, label = id) =>
+  '<a href="https://steamcommunity.com/workshop/filedetails/?id=' + id + '" target="_blank" data-subscribed="0">' +
+  '<div class="requiredItem"> ' + label + ' </div></a>'
+const requiredHtml = (id: string, links?: string) =>
+  "<script>var publishedfileid = '" + id + "';</script>" +
+  '<div class="rightDetailsBlock"></div>' +
+  (links === undefined ? '' : '<div class="panel"><div class="rightSectionTopTitle condensed">Required items</div>' +
+    '<div class="requiredItemsContainer" id="RequiredItems">' + links + '</div></div>') +
+  '<!-- created by -->' + requiredLink('888', 'creator decoy') +
+  "<a onclick=\"SubscribeItem( '" + id + "', '108600' );\" id=\"SubscribeItemBtn\"></a>" +
+  '<div class="workshopItemDescription" id="highlightContent">' + requiredLink('999', 'description decoy') + '</div>'
+
+test('工坊必需项目只接受登记句柄，按需匿名读取一层，保留互引但不递归，不采信简介或 data-subscribed', async t => {
+  const calls: string[] = []
+  const { api, opened, scans } = await fixture(t, async (url, init) => {
+    assert.equal(init.method, 'GET')
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.redirect, 'error')
+    calls.push(url)
+    if (url.includes('/browse/')) return new Response(html())
+    return new Response(requiredHtml(row.publishedfileid, requiredLink('123', 'A &amp; B&#39;s &#x4e2d;文') +
+      requiredLink('123', 'ignored duplicate') + requiredLink(row.publishedfileid, 'self')))
+  })
+  const page = await api.workshopBrowse(options)
+  const [item] = page.items
+  item.page = 'https://example.invalid'
+  item.workshopId = '222'
+  await assert.rejects(api.workshopRequired('222'), /失效/)
+  await assert.rejects(api.workshopRequired(page.official.id), /具体/)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(await api.workshopRequired(item.id), { items: [
+    { workshopId: '123', title: "A & B's 中文", state: 'unknown' },
+    { workshopId: row.publishedfileid, title: 'self', state: 'unknown' }
+  ] })
+  assert.deepEqual(calls.slice(1), ['https://steamcommunity.com/sharedfiles/filedetails/?id=' + row.publishedfileid + '&l=english'])
+  assert.equal(scans(), 1)
+  assert.deepEqual(opened, [])
+})
+
+const requiredRow = { item: { id: 'fixture', workshopId: '123', title: '', detail: '', page: '', source: 'Steam' as const, canDownload: false } }
+test('一次本地读取标出已安装、待更新、仅有详情和未知，读取失败不隐藏直接前置', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'pz-required-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const area = path.join(root, 'steamapps', 'workshop')
+  for (const id of ['21', '22']) {
+    const mod = path.join(area, 'content', '108600', id, 'mods', 'Demo', '42')
+    await mkdir(mod, { recursive: true })
+    await writeFile(path.join(mod, 'mod.info'), 'id=Demo' + id)
+  }
+  await writeFile(path.join(area, 'appworkshop_108600.acf'), '"AppWorkshop" { "appid" "108600" ' +
+    '"WorkshopItemsInstalled" { "21" {"manifest" "1"} "22" {"manifest" "1"} } ' +
+    '"WorkshopItemDetails" { "21" {"manifest" "1"} "22" {"manifest" "2"} "23" {"manifest" "3"} } }')
+  const request = async () => new Response(requiredHtml('123', ['21', '22', '23', '24'].map(id => requiredLink(id)).join('')))
+  let scans = 0
+  const list = await workshopRequired(request, requiredRow, async () => {
+    scans++
+    return { steamPath: root, workshopPath: null }
+  })
+  assert.equal(scans, 1)
+  assert.deepEqual(list.items.map(entry => entry.state), ['installed', 'needs-update', 'details-only', 'unknown'])
+  const fallback = await workshopRequired(request, requiredRow, async () => { throw Error('private path') })
+  assert.deepEqual(fallback.items.map(entry => entry.state), Array(4).fill('unknown'))
+})
+
+test('只有匹配项目号及游戏的完整页面才报告未列出前置，错页、外链、超限、限流或离线均可重试', async () => {
+  const noScan = async () => { throw new Error('no library') }
+  const clean = requiredHtml('123')
+  assert.deepEqual(await workshopRequired(async () => new Response(clean), requiredRow, noScan), { items: [] })
+  const panel = requiredHtml('123', requiredLink('42'))
+  for (const raw of [
+    requiredHtml('555'), clean.replace('108600', '730'), clean.replace('highlightContent', 'incomplete'),
+    panel.replace('requiredItemsContainer', 'revised'), panel.replace('steamcommunity.com', 'steamcommunity.com.invalid'),
+    panel.replace('?id=42', '?id=42&secret=private'), panel.replace('id=42', 'id=18446744073709551616'),
+    panel.replace('id=42', 'id=0'), panel.replace('class="requiredItem"', 'class="unrelated"'),
+    requiredHtml('123', ''), panel + 'a'.repeat(3 * 1024 * 1024)
+  ]) {
+    const response = await workshopRequired(async () => new Response(raw), requiredRow, noScan)
+    assert.ok(response.warning && !response.items.length)
+    assert.doesNotMatch(response.warning, /private/)
+  }
+  const limited = await workshopRequired(async () => new Response('', { status: 429 }), requiredRow, noScan)
+  assert.match(limited.warning!, /限制/)
+  const fail = await workshopRequired(offline, requiredRow, noScan)
+  assert.match(fail.warning!, /网络/)
+  assert.doesNotMatch(fail.warning!, /private/)
+  const many = requiredHtml('123', Array.from({ length: 65 }, (_, i) => requiredLink(String(i + 1))).join(''))
+  const partial = await workshopRequired(async () => new Response(many), requiredRow, noScan)
+  assert.equal(partial.items.length, 64)
+  assert.match(partial.warning!, /64/)
+})
 async function fixture(t: TestContext, workshopRequest: Request) {
   const root = await mkdtemp(path.join(tmpdir(), 'pzvault-workshop-'))
   t.after(() => rmdir(root))

@@ -192,6 +192,96 @@ test('重复点击共用活动任务，取消只清理该任务暂存文件', as
   await assert.rejects(packageFor(task.id), /先完成/)
 })
 
+test('同一发行附件重启后复用已复核的 ZIP，同名同大小内容篡改时保留旧文件并重新下载', async t => {
+  let transfers = 0
+  const { start, api, options, folder } = await fixture(t, upstream(async () => {
+    transfers++
+    return new Response(zip)
+  }))
+  const first = await waitFor(api, (await start()).id, 'completed')
+  const reopened = createModDownloads(options).api
+  const [entry] = await reopened.search('GitHub', slug)
+  assert.deepEqual(await reopened.start(entry.id), first)
+  assert.equal(transfers, 1)
+  const old = path.join(folder(first.id), 'package.zip')
+  const tampered = Buffer.concat([zip.subarray(0, -1), Buffer.from('!')])
+  await fs.writeFile(old, tampered)
+  const repeat = await reopened.start(entry.id)
+  assert.notEqual(repeat.id, first.id)
+  await waitFor(reopened, repeat.id, 'completed')
+  assert.equal(transfers, 2)
+  assert.deepEqual(await fs.readFile(old), tampered)
+  assert.match((await waitFor(reopened, first.id, 'failed')).error!, /复检失败/)
+  await assert.rejects(reopened.control(first.id, 'retry'), /已就绪/)
+  assert.equal(transfers, 2)
+})
+
+test('没有上游摘要时不复用已完成的任务，活动任务的元数据发生变化时提示复核', async t => {
+  let transfers = 0
+  const { start, api } = await fixture(t, upstream(async () => {
+    transfers++
+    return new Response(zip)
+  }, { ...item, digest: null }))
+  const first = await waitFor(api, (await start()).id, 'completed')
+  const second = await waitFor(api, (await start()).id, 'completed')
+  assert.notEqual(first.id, second.id)
+  assert.equal(transfers, 2)
+  const changing = { ...item }
+  const active = await fixture(t, upstream(partial, changing))
+  const task = await active.start()
+  await waitFor(active.api, task.id, 'downloading', 7)
+  changing.size++
+  await assert.rejects(active.start(), /附件.*变化/)
+  assert.equal((await active.api.control(task.id, 'cancel')).status, 'cancelled')
+})
+
+test('重新选择同一失败发行附件只重新排队一次，保留可验证的下载片段', async t => {
+  let transfers = 0
+  const { start, api } = await fixture(t, upstream(async (_, init) => {
+    if (++transfers === 1) return new Response(zip.subarray(0, 7))
+    assert.equal(new Headers(init.headers).get('Range'), 'bytes=7-')
+    return new Response(zip.subarray(7), { status: 206,
+      headers: { 'content-range': 'bytes 7-' + (zip.length - 1) + '/' + zip.length } })
+  }))
+  const first = await waitFor(api, (await start()).id, 'failed', 7)
+  const [a, b] = await Promise.all([start(), start()])
+  assert.equal(a.id, first.id)
+  assert.equal(a.id, b.id)
+  assert.equal((await waitFor(api, a.id, 'completed')).sha256, digest.toUpperCase())
+  assert.equal((await api.list()).length, 1)
+  assert.equal(transfers, 2)
+})
+
+test('重启发现下载文件长度改变，重试在独立目录恢复，不覆盖旧文件', async t => {
+  const { start, api, folder, options } = await fixture(t, upstream(async () => new Response(zip)))
+  const task = await waitFor(api, (await start()).id, 'completed')
+  const file = path.join(folder(task.id), 'package.zip')
+  await fs.writeFile(file, 'preserve')
+  const reboot = createModDownloads(options).api
+  const next = await reboot.control(task.id, 'retry')
+  assert.notEqual(task.id, next.id)
+  assert.equal((await waitFor(reboot, next.id, 'completed')).sha256, digest.toUpperCase())
+  assert.equal(await fs.readFile(file, 'utf8'), 'preserve')
+})
+
+test('已暂停的替代任务阻止从旧失败记录重复下载，未授权的 Nexus 任务保持原状', async t => {
+  const { start, api, folder, options } = await fixture(t, upstream(async () => new Response(zip)))
+  const task = await waitFor(api, (await start()).id, 'completed')
+  await fs.writeFile(path.join(folder(task.id), 'package.zip'), 'preserve')
+  const reboot = createModDownloads({ ...options, request: upstream(partial) }).api
+  const next = await reboot.control(task.id, 'retry')
+  await waitFor(reboot, next.id, 'downloading', 7)
+  await reboot.control(next.id, 'pause')
+  await assert.rejects(reboot.control(task.id, 'retry'), /已暂停/)
+  assert.equal((await reboot.list()).length, 2)
+  const meta = path.join(folder(next.id), 'task.json')
+  const saved = JSON.parse(await fs.readFile(meta, 'utf8'))
+  await fs.writeFile(meta, JSON.stringify({ task: { ...saved.task, source: 'Nexus', repository: 'projectzomboid' }, expected: null }))
+  const disconnected = createModDownloads({ ...options, request: none }).api
+  await assert.rejects(disconnected.control(next.id, 'resume'), /先连接 Nexus/)
+  assert.equal((await waitFor(disconnected, next.id, 'paused')).received, 7)
+})
+
 test('无上游摘要时放弃旧片段，禁止跨响应拼接', async (t) => {
   let count = 0
   const { start, api } = await fixture(t, upstream(async (url, init) => {

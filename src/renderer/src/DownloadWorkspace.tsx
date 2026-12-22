@@ -3,9 +3,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DownloadCommand, DownloadEntry, DownloadSource, DownloadStatus, DownloadTask, NexusAccess, NexusSsoStatus, WorkshopBrowsePage, WorkshopClient } from '../../shared/mod-download'
 import { defaultFilters, WorkshopCover, WorkshopDescription, WorkshopFilters, WorkshopPagination } from './WorkshopBrowse'
 import { reviewBatch, reviewUpdate, selectWithDependencies, updateQuery } from '../../shared/mod-download-plan'
+import { clearQueueFilter, estimatedTime, filterQueue, queueStates, retryCandidates, sampleTransfer, type QueueFilter, type TransferSample } from './download-queue'
 import type { ManagedMod, PackagePlan, PackageDependencies } from '../../shared/mod-package'
 import type { FreezeVersionSummary } from '../../shared/types'
 import './download-workspace.css'
+import { WorkshopUpdates } from './WorkshopUpdates'
 
 type Props = {
   missingMod: string
@@ -18,9 +20,6 @@ type Props = {
 }
 type Change = { mod: ManagedMod; action: 'rollback' | 'uninstall' }
 
-const statusText: Record<DownloadStatus, string> = {
-  queued: '排队中', downloading: '下载中', paused: '已暂停', verifying: '校验中', completed: '已就绪', failed: '失败', cancelled: '已取消'
-}
 const sources: Record<DownloadSource, { name: string; hint: string; detail: string }> = {
   GitHub: {
     name: 'GitHub',
@@ -45,25 +44,32 @@ const origin = (task: DownloadTask) => task.source === 'Nexus' ? 'Nexus Mods · 
 const inProgress = (t: DownloadTask) => ['queued', 'downloading', 'verifying'].includes(t.status)
 const rootKey = (root: string) => root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 
-function DownloadRow({ task, disabled, installable, inspect, control }: {
+function DownloadRow({ task, disabled, installable, inspect, control, recover, rate }: {
   task: DownloadTask; disabled: boolean; installable: boolean; inspect: () => void; control: (command: DownloadCommand) => void
+  recover(): void; rate?: number | null
 }) {
   const { status, total, received } = task
   const finished = status === 'completed'
   const pending = status === 'paused' || inProgress(task)
   const progress = total ? Math.min(100, Math.floor(received / total * 100)) + '%' : '…'
-  return <div className="dl-record">
+  return <div className="dl-record" data-queue-id={task.id}>
     <div className="dl-item">
       <div><b>{task.name}</b>
-        <small>{origin(task)}{task.version && ' · ' + task.version} · {size(received)}{pending && total ? ' / ' + size(total) : ''} · {date(task.createdAt)}</small>
+        <small>{origin(task)}{task.version && ' · ' + task.version} · {size(received)}{(pending || status === 'failed') && total ? ' / ' + size(total) : ''} · {date(task.createdAt)}</small>
+        {status === 'downloading' && !!rate && <small className="dl-speed" data-download="rate">
+          {size(rate)}/秒{total && received < total ? ' · ' + estimatedTime(total - received, rate) : ''}
+        </small>}
       </div>
-      <span className={'dl-status ' + status}>{finished && <CheckCircle2 />}{statusText[status]}{pending && ' · ' + progress}</span>
+      <span className={'dl-status ' + status}>{finished && <CheckCircle2 />}{queueStates[status]}{pending && ' · ' + progress}</span>
       <div className="dl-actions">
         {finished && <button className="la-filter" disabled={disabled || !installable} data-download="preview" onClick={inspect}><PackageCheck />预览安装</button>}
+        {task.source === 'Local' && status === 'failed' && <button className="la-link" disabled={disabled} onClick={recover}><FolderOpen />重新选择 ZIP</button>}
+        {task.source === 'Nexus' && (status === 'failed' || status === 'paused') &&
+          <button className="la-link" disabled={disabled} onClick={recover}>核对 Nexus 授权</button>}
         {task.source !== 'Local' && <>
           {(status === 'queued' || status === 'downloading') && <button className="la-link" disabled={disabled} onClick={() => control('pause')}><Pause />暂停</button>}
           {status === 'paused' && <button className="la-link" disabled={disabled} onClick={() => control('resume')}><Play />继续</button>}
-          {status === 'failed' && <button className="la-link" disabled={disabled} onClick={() => control('retry')}><RefreshCw />重试</button>}
+          {status === 'failed' && <button className="la-link" data-download="retry" disabled={disabled} onClick={() => control('retry')}><RefreshCw />重试</button>}
           {!finished && status !== 'cancelled' && status !== 'verifying' && <button className="la-link" disabled={disabled} onClick={() => control('cancel')}><X />取消</button>}
         </>}
       </div>
@@ -239,6 +245,12 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   }, [])
   const clearResults = () => { setPage(undefined); setResults(undefined); stopTracking() }
   const [tasks, setTasks] = useState<DownloadTask[]>([])
+  const [queueFilter, setQueueFilter] = useState(clearQueueFilter)
+  const [transfer, setTransfer] = useState<TransferSample>()
+  const [retryPreview, setRetryPreview] = useState<DownloadTask[]>()
+  const queue = filterQueue(tasks, queueFilter)
+  const retries = retryCandidates(queue.rows, tasks)
+  const filterTasks = (next: QueueFilter) => { setQueueFilter(next); setRetryPreview(undefined) }
   const [installed, setInstalled] = useState<ManagedMod[]>([])
   const [plan, setPlan] = useState<PackagePlan>()
   const [dependencies, setDependencies] = useState<PackageDependencies>()
@@ -260,7 +272,12 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     const seq = ++pending.current
     try {
       const rows = await window.vault.downloads.list()
-      if (pending.current === seq) { setTasks(rows); setTaskError('') }
+      if (pending.current === seq) {
+        const now = performance.now()
+        setTransfer(previous => sampleTransfer(rows, now, previous))
+        setTasks(rows)
+        setTaskError('')
+      }
     } catch (e) { if (pending.current === seq) setTaskError(errorText(e)) }
   }, [])
   const readInstalled = useCallback(async () => {
@@ -280,8 +297,13 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   const polling = tasks.some(inProgress)
   useEffect(() => {
     if (!polling) return
-    const timer = window.setInterval(() => void readTasks(), 1000)
-    return () => window.clearInterval(timer)
+    let disposed = false
+    const tick = async () => {
+      await readTasks()
+      if (!disposed) timer = window.setTimeout(tick, 1000)
+    }
+    let timer = window.setTimeout(tick, 1000)
+    return () => { disposed = true; window.clearTimeout(timer) }
   }, [polling, readTasks])
 
   const run = async (title: string, operation: () => Promise<void>) => {
@@ -294,7 +316,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     catch (e) { setError(errorText(e)); reveal(actions.current) }
     finally { setBusy(''); lease.current = false }
   }
-  const reset = () => { setChange(undefined); setPlan(undefined); setDependencies(undefined) }
+  const reset = () => { setChange(undefined); setPlan(undefined); setDependencies(undefined); setRetryPreview(undefined) }
   const search = (text: string, previous?: DownloadTask) => run('正在检索来源…', async () => {
     reset()
     const platform = previous && previous.source !== 'Local' ? previous.source : source
@@ -397,13 +419,59 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     reset()
     try {
       const task = id ? await window.vault.downloads.start(id) : await window.vault.downloads.importZip()
-      if (task) setNotice(task.status === 'paused' ? '此附件已有暂停的任务，可在列表中继续。'
-        : id ? '已加入下载列表。' : '已导入隔离目录，请选择预览安装。')
+      if (task) {
+        filterTasks(clearQueueFilter)
+        setNotice(task.name + ' · ' + (task.status === 'paused' ? '此附件已有暂停的任务，可在列表中继续。'
+          : !id ? '已导入隔离目录，请选择预览安装。'
+          : task.status === 'completed' ? '已复核缓存包的 SHA-256，可直接预览安装。'
+          : '已加入下载队列，同一附件只下载一次。'))
+      }
     } finally { await showTasks() }
   })
   const control = (id: string, command: DownloadCommand) => run('正在更新任务…', async () => {
-    try { await window.vault.downloads.control(id, command) } finally { await readTasks() }
+    setRetryPreview(undefined)
+    try {
+      const result = await window.vault.downloads.control(id, command)
+      if (command === 'retry' || command === 'resume') {
+        if (result.id !== id) setNotice('保留原文件，已在独立目录重新下载 ' + result.name)
+        if (queueFilter.status) filterTasks({ ...queueFilter, status: '' })
+      }
+    } finally { await readTasks() }
   })
+  const retryFailed = () => run('正在将已确认的任务重新排队…', async () => {
+    if (!retryPreview) return
+    const batch = retryPreview
+    setRetryPreview(undefined)
+    const live = await window.vault.downloads.list()
+    const eligible = retryCandidates(filterQueue(live, queueFilter).rows, live)
+    if (batch.some(task => !eligible.some(row => row.id === task.id))) {
+      await readTasks()
+      throw new Error('任务已变化，请刷新后重新核对重试列表。')
+    }
+    const failed: string[] = []
+    for (const task of batch) {
+      try { await window.vault.downloads.control(task.id, 'retry') }
+      catch (error) { failed.push(task.name + ' · ' + errorText(error)) }
+    }
+    await readTasks()
+    if (failed.length) setError(failed.join('\n'))
+    if (batch.length > failed.length) {
+      setNotice('已重新排队 ' + (batch.length - failed.length) + ' 项，完成后仍需单独预览安装。')
+      filterTasks({ ...queueFilter, status: '' })
+    }
+    reveal(actions.current)
+  })
+  const recover = (task: DownloadTask) => {
+    if (task.source === 'Local') return void start()
+    if (task.source !== 'Nexus') return
+    reset()
+    clearResults()
+    setSource('Nexus')
+    setQuery(task.repositoryId ?? '')
+    setError('')
+    setNotice('请核对账号和文件号 ' + task.assetId + '。普通账号请在官网重新确认下载，读取 NXM 授权后再继续。')
+    reveal(top.current)
+  }
   const inspect = (task: DownloadTask) => run('正在检查 ZIP 结构、内容与目标版本…', async () => {
     reset()
     setPlan(await window.vault.packages.inspect(target, task.id))
@@ -464,6 +532,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
           <RefreshCw />复查全部本机记录</button>
         <small data-download="steam-session">订阅和退订需在 Steam 确认，可能影响其他版本。返回后自动复查本机文件。</small>
       </div>}
+      {source === 'Steam' && <WorkshopUpdates disabled={!!busy} inspect={id => void search(id)} />}
       {source === 'Nexus' && <div className="dl-nexus" data-download="nexus">
         {access === 'unconfigured' ? <>
           <div className="dl-actions" data-download="sso" data-state={sso}>
@@ -497,7 +566,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
         {results.map(row => <div className="dl-item dl-result" key={row.id} data-workshop-state={row.workshopState}>
           {row.workshopPreview && <WorkshopCover entry={row} />}
           <div><b>{row.title}</b><small>{row.detail}{row.bytes != null && ' · ' + size(row.bytes)}</small>
-            {row.workshopPreview && <WorkshopDescription preview={row.workshopPreview} />}
+            {row.workshopId && <WorkshopDescription entry={row} disabled={!!busy} />}
             {row.source === 'Nexus' && row.version && <small>版本 {row.version}{row.assetId && ' · 文件号 ' + row.assetId}</small>}
             {row.source === 'Steam' && row.workshopManifest && <small>已安装清单 {row.workshopManifest}
               {row.workshopLatest !== row.workshopManifest && ' · 本机记录的新版清单 ' + row.workshopLatest}</small>}
@@ -555,7 +624,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
         <button className="la-filter" disabled={!!busy} aria-pressed={!installedFirst} onClick={() => { reset(); setInstalledFirst(false) }}><Download />下载任务 · {tasks.length}</button>
         <button className="la-filter" data-download="installed" disabled={!canInstall || !!busy} aria-pressed={installedFirst} onClick={() => { reset(); setInstalledFirst(true) }}><Archive />受管安装 · {installed.length}</button>
       </div>
-      <div className="dl-actions"><button className="la-link" disabled={!!busy} onClick={() => void run('正在刷新…', async () => {
+      <div className="dl-actions"><button className="la-link" data-download="refresh-queue" disabled={!!busy} onClick={() => void run('正在刷新…', async () => {
         reset(); setChecks(undefined); await Promise.all([readTasks(), readInstalled()])
       })}><RefreshCw />刷新</button><button className="la-link" disabled={!!busy} onClick={onMods}>MOD 中心<ArrowRight /></button></div>
       </div>
@@ -586,8 +655,44 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
         </div>)}
       </> : <>
         {taskError && <p className="bad" role="alert">{taskError}</p>}
-        {!taskError && !tasks.length && <p className="dl-empty">暂无下载任务。选择可下载的 ZIP 或导入本地文件 后，可在这里查看进度、校验摘要和安装预览。</p>}
-        {tasks.map(task => <DownloadRow key={task.id} task={task} disabled={!!busy} installable={canInstall}
+        {!taskError && !tasks.length && <p className="dl-empty">暂无下载任务。选择可下载的 ZIP 或导入本地文件后，可在这里查看进度、校验摘要和安装预览。</p>}
+        {!!tasks.length && <>
+          <div className="dl-queue-filter" data-download="queue-filters">
+            <input type="search" aria-label="筛选下载任务" placeholder="文件名、仓库、版本、编号或摘要" maxLength={200}
+              value={queueFilter.text} onChange={e => filterTasks({ ...queueFilter, text: e.target.value })} />
+            <select aria-label="任务来源" value={queueFilter.source}
+              onChange={e => filterTasks({ ...queueFilter, source: e.target.value as QueueFilter['source'] })}>
+              <option value="">全部来源</option><option value="GitHub">GitHub</option>
+              <option value="Nexus">Nexus Mods</option><option value="Local">本地 ZIP</option>
+            </select>
+            <select aria-label="任务状态" value={queueFilter.status}
+              onChange={e => filterTasks({ ...queueFilter, status: e.target.value as DownloadStatus | '' })}>
+              <option value="">全部状态</option>
+              {(Object.keys(queueStates) as DownloadStatus[]).map(status =>
+                <option key={status} value={status}>{queueStates[status]} · {queue.counts.get(status) ?? 0}</option>)}
+            </select>
+            {(queueFilter.status || queueFilter.source || queueFilter.text) &&
+              <button className="la-link" data-download="clear-queue" onClick={() => filterTasks(clearQueueFilter)}>清空筛选</button>}
+          </div>
+          <div className="la-split dl-queue-count">
+            <small>显示 {queue.rows.length} / {tasks.length} 项</small>
+            {!retryPreview && retries.length > 1 && <button className="la-link" data-download="retry-batch" disabled={!!busy || !!taskError}
+              onClick={() => { reset(); setRetryPreview(retries) }}><RefreshCw />重试 GitHub 失败项 · {retries.length}</button>}
+          </div>
+          {retryPreview && <section className="dl-missing" data-download="retry-plan">
+            <h3>确认重试这 {retryPreview.length} 个 GitHub 附件？</h3>
+            <p>按下列清单依次排队。未提供上游摘要的附件会从头下载。Nexus 授权和本地 ZIP 需分别处理。</p>
+            <ul className="dl-scroll">{retryPreview.map(task =>
+              <li key={task.id}>{task.name} · {origin(task)} · {task.version}{task.total ? ' · ' + size(task.total) : ''}</li>)}</ul>
+            <div className="dl-actions">
+              <button className="la-main" data-download="confirm-retry" disabled={!!busy || !!taskError} onClick={() => void retryFailed()}>确认重试</button>
+              <button className="la-link" data-download="cancel-retry" disabled={!!busy} onClick={() => setRetryPreview(undefined)}>取消</button>
+            </div>
+          </section>}
+          {!queue.rows.length && <p className="dl-empty">没有匹配的任务，请调整筛选条件。</p>}
+        </>}
+        {queue.rows.map(task => <DownloadRow key={task.id} task={task} disabled={!!busy || !!retryPreview} installable={canInstall}
+          recover={() => recover(task)} rate={transfer?.id === task.id ? transfer.rate : null}
           control={command => void control(task.id, command)} inspect={() => void inspect(task)} />)}
       </>}
     </article>

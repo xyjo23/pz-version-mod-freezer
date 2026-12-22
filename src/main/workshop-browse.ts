@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import {
-  workshopBuilds, workshopCategories, type WorkshopBrowseOptions, type WorkshopBrowsePage, type WorkshopPreview
+  workshopBuilds, workshopCategories, type WorkshopBrowseOptions, type WorkshopBrowsePage, type WorkshopPreview,
+  type WorkshopRequirement, type WorkshopRequirements
 } from '../shared/mod-download'
 import { DownloadError } from './mod-download-error'
 import type { Request, Result } from './mod-download-sources'
-import { validWorkshopId } from './mod-download-workshop'
+import { validWorkshopId, workshopRecords, type SteamLocations } from './mod-download-workshop'
 
 type Fields = Record<string, unknown>
 type Metadata = { preview: WorkshopPreview; coverUrl?: string }
@@ -67,6 +68,75 @@ function publicRequest(request: Request, url: string, accept: string) {
     method: 'GET', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10_000),
     headers: { Accept: accept, 'User-Agent': 'Project-Zomboid-Vault' }
   })
+}
+
+const namedEntities: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' }
+function requirementTitle(text: string) {
+  return plain(text.replace(/&(amp|quot|apos|lt|gt|nbsp|#\d{1,7}|#x[a-fA-F0-9]{1,6});/g, (_, entity: string) => {
+    if (!entity.startsWith('#')) return namedEntities[entity]
+    const n = entity.startsWith('#x') ? parseInt(entity.slice(2), 16) : Number(entity.slice(1))
+    return n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : ' '
+  }), 180)
+}
+
+// Parse only the anonymous Steam template, not links in descriptions, collections or comments.
+// A changed or incomplete template is unknown, never evidence that there are no requirements.
+function requirements(html: string, id: string): WorkshopRequirements | undefined {
+  const description = html.indexOf('<div class="workshopItemDescription" id="highlightContent">')
+  if (description < 0) return
+  const header = html.slice(0, description)
+  const marker = /\bvar\s+publishedfileid\s*=\s*'(\d{1,20})'/.exec(header)
+  const project = /<a onclick="SubscribeItem\(\s*'(\d{1,20})',\s*'108600'\s*\);" id="SubscribeItemBtn"/.exec(header)
+  if (marker?.[1] !== id || project?.[1] !== id) return
+  const start = header.indexOf('<div class="rightDetailsBlock">')
+  const end = header.indexOf('<!-- created by -->')
+  if (start < 0 || end <= start || end >= project.index) return
+  const sidebar = header.slice(start, end)
+  const container = '<div class="requiredItemsContainer" id="RequiredItems">'
+  const pos = sidebar.indexOf(container)
+  if (pos < 0) return /required\s*items?/i.test(sidebar) ? undefined : { items: [] }
+  if (sidebar.lastIndexOf(container) !== pos) return
+  const link = /\s*<a href="https:\/\/steamcommunity\.com\/(?:workshop|sharedfiles)\/filedetails\/\?id=(\d{1,20})"(?: target="_blank")?(?: data-subscribed="[01]")?>\s*<div class="requiredItem">([^<]{1,2048})<\/div>\s*<\/a>/y
+  link.lastIndex = pos + container.length
+  const items: WorkshopRequirement[] = []
+  const seen = new Set<string>()
+  for (;;) {
+    const offset = link.lastIndex
+    const next = link.exec(sidebar)
+    if (!next) {
+      if (!items.length || !/^\s*<\/div>\s*<\/div>\s*$/.test(sidebar.slice(offset))) return
+      return { items }
+    }
+    const workshopId = next[1]
+    if (!validWorkshopId(workshopId)) return
+    if (seen.has(workshopId)) continue
+    if (items.length >= 64) return { items, warning: '仅显示前 64 个必需项目，完整列表请查看 Steam 原页。' }
+    seen.add(workshopId)
+    items.push({ workshopId, title: requirementTitle(next[2]) || '工坊项目 ' + workshopId, state: 'unknown' })
+  }
+}
+
+export async function workshopRequired(request: Request, row: WorkshopResult, locate: () => Promise<SteamLocations>): Promise<WorkshopRequirements> {
+  const id = row.item.workshopId
+  if (row.item.source !== 'Steam' || !id || !validWorkshopId(id)) throw new DownloadError('请选择具体的 Steam 工坊项目。')
+  const unavailable = (warning: string) => ({ items: [], warning })
+  try {
+    const url = origin + '/sharedfiles/filedetails/?id=' + id + '&l=english'
+    const response = await publicRequest(request, url, 'text/html')
+    const bytes = await readWorkshopBody(response, 3 * 1024 * 1024)
+    if (response.status === 429 || response.status === 403) return unavailable('Steam 暂时限制了访问，请稍后重试。')
+    const result = bytes && requirements(bytes.toString('utf8'), id)
+    if (!result) return unavailable('无法核实此项目的工坊前置，请在 Steam 原页确认。')
+    if (result.items.length) {
+      // Never submit local IDs to Steam. One local pass covers all direct children.
+      const local = await locate().then(locations => workshopRecords(locations)).catch(() => [])
+      const states = new Map(local.map(item => [item.id, item.state]))
+      for (const item of result.items) item.state = states.get(item.workshopId) ?? 'unknown'
+    }
+    return result
+  } catch {
+    return unavailable('暂时无法读取工坊前置，请检查网络或在 Steam 原页确认。')
+  }
 }
 
 // Rebuild only the official Workshop thumbnail path. Never forward arbitrary query strings.

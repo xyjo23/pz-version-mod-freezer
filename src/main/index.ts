@@ -250,9 +250,11 @@ app.whenReady().then(() => {
     base, packageFor, target: fullTarget, check: checkGameStopped, checkThin: assertNoThinReferences, after: refreshModCount
   })
   ipcMain.handle('downloads:workshop', (_, all) => downloads.workshop(all === true))
+  ipcMain.handle('downloads:workshopUpdates', (_, ids) => downloads.workshopUpdates(ids))
   ipcMain.handle('downloads:workshopRefresh', (_, id) => downloads.workshopRefresh(id))
   ipcMain.handle('downloads:workshopBrowse', (_, options) => downloads.workshopBrowse(options))
   ipcMain.handle('downloads:workshopCover', (_, id) => downloads.workshopCover(id))
+  ipcMain.handle('downloads:workshopRequired', (_, id) => downloads.workshopRequired(id))
   ipcMain.handle('downloads:nexusStatus', () => downloads.nexusStatus())
   ipcMain.handle('downloads:nexusSsoStatus', () => downloads.nexusSsoStatus())
   ipcMain.handle('downloads:connectNexusSso', () => downloads.connectNexusSso())
