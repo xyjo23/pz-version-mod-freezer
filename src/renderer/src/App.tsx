@@ -60,7 +60,7 @@ import { ModRepairWorkspace } from './ModRepairWorkspace'
 import { ThinMaintenanceWorkspace } from './ThinMaintenanceWorkspace'
 import { contextLabel } from './WorldOrder'
 import { WorldLibrary } from './WorldLibrary'
-import type { WorldAction } from './world-home'
+import { chooseContext, type ChosenWorld, type WorldAction } from './world-home'
 import type { WorldRef, WorldRow } from '../../shared/world-library'
 import { ModWorkbench, hasModDraft } from './ModWorkbench'
 import { DedupWorkspace } from './DedupWorkspace'
@@ -1140,7 +1140,7 @@ export const App = (): React.JSX.Element => {
     setActiveView('guard')
   }
 
-  const [chosenWorld, setChosenWorld] = useState<{ target: string; path?: string; saveId?: string }>()
+  const [chosenWorld, setChosenWorld] = useState<ChosenWorld>()
   const [resume, setResume] = useState<WorldRef>()
   const openWorldSerial = useRef(0)
   useLayoutEffect(() => () => { openWorldSerial.current++ }, [activeView])
@@ -1243,7 +1243,7 @@ export const App = (): React.JSX.Element => {
   const selectWorld = (path?: string, saveId?: string) => {
     if (worldPath !== path) setResume(undefined)
     if (worldPath !== path) setCompatibilityReport(null)
-    setChosenWorld(path || saveId ? { target: workspaceTarget, path, saveId } : undefined)
+    setChosenWorld(previous => chooseContext(previous, workspaceTarget, path, saveId))
   }
   const routeWorld = (view: WorldView, path?: string) => {
     selectWorld(path)

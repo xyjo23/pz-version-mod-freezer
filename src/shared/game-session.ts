@@ -12,10 +12,19 @@ export type GameSessionContext = {
 
 export type SessionStatus = 'starting' | 'running' | 'normal' | 'crash' | 'early-exit' | 'launch-failed' | 'unknown' | 'interrupted'
 export type SessionEvidence = {
-  kind: 'memory' | 'graphics' | 'native' | 'java' | 'lua' | 'fatal' | 'error'
+  kind: 'memory' | 'graphics' | 'native' | 'java' | 'lua' | 'fatal' | 'error' | 'warning'
   message: string
   modId: string | null
   count: number
+}
+
+export type WorldLoad = {
+  seconds: number | null
+  entered: boolean
+  saveSeen: boolean
+  target: 'matched' | 'different' | 'unknown'
+  mods: number
+  order: 'matched' | 'different' | 'unknown'
 }
 
 export type GameSession = {
@@ -35,6 +44,9 @@ export type GameSession = {
   suggestion: string
   menuSeen: boolean
   worldSeen: boolean
+  /** Only evidence from this process. Older records have no per-load details. */
+  loads?: WorldLoad[]
+  continueRequested?: boolean
   evidence: SessionEvidence[]
   limitations: string[]
   comparison: {

@@ -14,6 +14,18 @@ const issue: CompatibilityIssue = {
 }
 const damaged: IntegrityFinding = { ...issue, category: 'game', title: '文件损坏' }
 const finding: LaunchGuardFinding = { ...issue, severity: 'unknown' }
+test('warns only for the selected Crossed save with an actual no-sound switch', () => {
+  const check = (modIds: string[], args: string[], kind: 'save' | 'server' = 'save') =>
+    collectGuardFindings({ findings: [] }, { analysisContext: { ...context, kind, modIds }, issues: [] }, [], args)
+  const args = ['-debug', '-NOSOUND']
+  assert.equal(check(['Crossed'], args)[0].severity, 'warning')
+  assert.deepEqual(check(['Crossed'], args)[0].modIds, ['Crossed'])
+  assert.deepEqual(args, ['-debug', '-NOSOUND'])
+  assert.deepEqual(check(['CrossedCN'], args), [])
+  assert.deepEqual(check(['Crossed'], args, 'server'), [])
+  assert.deepEqual(check(['Crossed'], ['-Dother=-nosound']), [])
+})
+
 const setup = () => {
   const report: Omit<LaunchGuardReport, 'token' | 'canLaunch' | 'requiresAcknowledgement'> = {
     checkedAt: '', source: 'Frozen', sourceLabel: '', scopeLabel: '', version: '', buildId: '',

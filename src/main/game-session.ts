@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { GameSession, GameSessionContext, SessionStatus } from '../shared/game-session'
 import { addLimit, SessionLog, type ConsoleSnapshot } from './game-session-log'
 import { atomicWriteJsonIfChanged } from './safe-write'
+import { incompleteResume, validLoads } from './world-load-log'
 
 type SessionStart = {
   source: GameSession['source']
@@ -47,8 +48,8 @@ const valid = (item: Stored, id: string): boolean => {
     [s.version, s.buildId, s.summary, s.suggestion].every(v => typeof v === 'string') &&
     ['starting', 'running', 'normal', 'early-exit', 'launch-failed', 'crash', 'unknown', 'interrupted'].includes(s.status) &&
     [s.modIds, s.limitations].every(items => Array.isArray(items) && items.every(v => typeof v === 'string')) &&
-    Array.isArray(s.evidence) && s.evidence.every(e => typeof e.message === 'string' && typeof e.count === 'number' &&
-      ['memory', 'graphics', 'native', 'lua', 'java', 'fatal', 'error'].includes(e.kind) && (e.modId === null || typeof e.modId === 'string')) &&
+    validLoads(s) && Array.isArray(s.evidence) && s.evidence.every(e => typeof e.message === 'string' && typeof e.count === 'number' &&
+      ['memory', 'graphics', 'native', 'lua', 'java', 'fatal', 'error', 'warning'].includes(e.kind) && (e.modId === null || typeof e.modId === 'string')) &&
     (s.comparison === null || (typeof s.comparison.version === 'string' && typeof s.comparison.buildId === 'string' &&
       Number.isFinite(Date.parse(s.comparison.startedAt)) && [s.comparison.added, s.comparison.removed].every(ids =>
         Array.isArray(ids) && ids.every(v => typeof v === 'string'))))
@@ -111,7 +112,9 @@ function describe(session: GameSession, log: SessionLog, outcome?: Completion, j
   const has = (kind: string) => session.evidence.some(e => e.kind === kind)
   const strongSignal = has('native') || has('memory') || has('fatal')
   if (!outcome) {
-    session.summary = session.worldSeen ? '已观察到进入世界的日志。'
+    const last = session.loads?.at(-1)
+    session.summary = last && !last.entered ? (last.seconds == null ? '已离开菜单，正在等待载入结果。' : '世界资源载入完成，尚未确认入场。')
+      : session.worldSeen ? '已观察到进入世界的日志。'
       : session.menuSeen ? '已观察到主菜单状态日志。'
       : session.status === 'running' ? '进程运行中，尚未看到主菜单或世界载入证据。' : '正在等待游戏进程启动。'
     session.suggestion = '保持启动器运行，退出后可查看会话结论。'
@@ -141,15 +144,22 @@ function describe(session: GameSession, log: SessionLog, outcome?: Completion, j
     session.summary = strongSignal ? '存在严重错误线索，无法确认退出原因。' : '进程已结束，缺少退出码和正常退出线索。'
   }
   if (code === null) addLimit(session, '未取得进程退出码，日志异常不一定导致退出。')
+  if (session.status === 'normal' && incompleteResume(session)) session.summary += '未确认进入所选世界。'
   if (session.evidence.length) addLimit(session, '仅汇总本次新增日志中的线索。关联 MOD 来自同一行的已知 ID，不能据此认定责任。')
   if (has('memory')) session.suggestion = '优先核对 JVM 可用内存、系统剩余内存和崩溃报告。'
   else if (has('native') || (code !== null && (code >>> 0) === 0xc0000005)) session.suggestion = '检查 JVM 崩溃报告、显卡驱动与原生扩展。'
   else if (log.needsTextureCompression && session.status === 'normal') session.suggestion = 'Viewpoint 正在等待游戏开启纹理压缩。请先在测试副本开启该选项，重启后再试低画质。' +
     (log.luaFailure ? '请另行核对 Lua 错误。' : '')
+  else if (log.crossedAudioFailure) session.suggestion = 'Project Crossed 的菜单音频回调报错。若启用了 -nosound，请在副本移除此参数，改用游戏内静音后重试。'
   else if (has('java')) session.suggestion = '对照游戏版本、Java 扩展和缺失类日志。'
   else if (log.luaFailure === 'linked') session.suggestion = '结合 Lua 调用栈核对关联 MOD 的版本和依赖，使用副本复现。'
   else if (log.luaFailure) session.suggestion = '请结合 Lua 调用栈核对出错的脚本和依赖，当前未定位到关联 MOD。'
   else if (has('graphics')) session.suggestion = '检查游戏纹理压缩、显示分辨率、画质和显存占用。'
+  else if (incompleteResume(session)) session.suggestion = '请核对读档目标和入场提示。正常退出仅表示进程结束，不能确认本次继续世界成功。'
+  else if (session.loads?.some(load => load.order === 'different')) session.suggestion = '日志中的 MOD 加载顺序与启动前清单不符。请先核对所进世界和版本，再检查依赖及同 ID 来源。'
+  else if (session.evidence.some(e => /^地图(建筑|房间)编号/.test(e.message))) {
+    session.suggestion = (session.worldSeen ? '已进入世界。' : '') + '地图编号存在差异，请在维护工具核对地图载入日志。排查前先备份世界，保留原地图顺序。'
+  }
   else if (has('lua')) session.suggestion = 'Lua 依赖加载警告不一定影响运行。如有异常，请核对同一时段的其他错误记录。'
   else if (session.status === 'normal' && !session.evidence.length) session.suggestion = '未捕获明确异常。'
   else session.suggestion = '对照本次日志和最近的版本、MOD 变化，使用存档副本复现。'
@@ -194,6 +204,7 @@ export class GameSessionTracker {
   private polling = false
   private steamAlive?: () => Promise<boolean>
   private failedPolls = 0
+  private persisted = ''
   writeFailed = false
 
   constructor(options: SessionStart, before: ConsoleSnapshot, pid: number | null, intervalMs = 2500) {
@@ -201,14 +212,15 @@ export class GameSessionTracker {
     this.directory = options.session.directory
     const session = this.row.session
     session.pid = pid
-    this.log = new SessionLog(before, session, options.session.installedIds)
+    this.log = new SessionLog(before, session, options.session.installedIds, options.session.contextPath)
     this.since = before.capturedAt ?? Date.parse(session.startedAt)
     this.crashRoots = [options.cachePath]
     if (options.executable && path.isAbsolute(options.executable)) this.crashRoots.push(path.dirname(options.executable))
     describe(session, this.log)
     watched.set(session.id, { ...this.row, directory: this.directory })
     this.queue = this.perform(async () => {
-      const prior = (await history(this.directory)).find(entry => entry.scope === this.row.scope && entry.session.status === 'normal')
+      const prior = (await history(this.directory)).find(entry => entry.scope === this.row.scope &&
+        entry.session.status === 'normal' && !incompleteResume(entry.session))
       if (prior) session.comparison = compare(session, prior.session)
       await this.save()
     })
@@ -226,10 +238,13 @@ export class GameSessionTracker {
   }
 
   private async save(): Promise<void> {
-    if (!await validateDirectory(this.directory, true)) throw new Error('会话目录不可用。')
     const session = this.row.session
+    // Ordinary frame logs should not replace the entire session file.
+    if (this.persisted && this.persisted === JSON.stringify(session)) return
+    if (!await validateDirectory(this.directory, true)) throw new Error('会话目录不可用。')
     session.updatedAt = now()
     await atomicWriteJsonIfChanged(path.join(this.directory, session.id + '.json'), this.row)
+    this.persisted = JSON.stringify(session)
   }
 
   private async poll(): Promise<void> {

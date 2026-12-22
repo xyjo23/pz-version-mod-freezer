@@ -9,7 +9,7 @@ import { createSaveBackup, listSaves } from './save-center'
 import { continuationTarget, type WorldIntent } from './world-continue'
 
 type Version = FreezeVersionSummary
-type Binding = { key: string; digest: string | null; date: string; backup?: string }
+type Binding = { key: string; digest: string | null; date: string; backup?: string; saveId?: string }
 type Entry = { row: WorldRow; version: Version; saveId: string; digest: string; intent: WorldIntent; ids: string[] }
 const hash = (...values: unknown[]) => sha(JSON.stringify(values))
 const pinPath = (base: string, key: string) => path.join(base, 'world-bindings', key + '.json')
@@ -81,8 +81,10 @@ async function scan(base: string, versions: Version[], onlyRoot?: string) {
           } else {
             try { await continuationTarget(intent) } catch (e) { reason = errorText(e) }
           }
-          const state = !binding?.digest ? 'none' : binding.digest === digest ? 'current' : 'changed'
-          if (state === 'changed') reason = '绑定后版本、运行设置或 MOD 清单已变化，请先检查，再重新绑定或解绑。'
+          const state = !binding?.digest ? 'none' : binding.digest === digest && binding.saveId === save.id ? 'current' : 'changed'
+          if (state === 'changed') reason = binding?.saveId !== save.id
+            ? '存档目录已替换或旧绑定缺少目录记录。请核对世界后重新绑定或解绑。'
+            : '绑定后版本、运行设置或 MOD 清单已变化，请先检查，再重新绑定或解绑。'
           const ids = worldModIds(contents)
           const row: WorldRow = {
             name: save.name, mode: save.mode, modifiedAt: save.modifiedAt, savePath: save.folder, saveId: save.id,
@@ -157,7 +159,7 @@ export function createWorldLibrary(options: {
       if (typeof enabled !== 'boolean') throw new Error('请选择绑定或解除绑定。')
       await idle()
       const { version: v, row, digest, saveId } = await find(ref)
-      const pin: Binding = { key: row.key, date: new Date().toISOString(), digest: enabled ? digest : null }
+      const pin: Binding = { key: row.key, saveId, date: new Date().toISOString(), digest: enabled ? digest : null }
       if (enabled) {
         if (!row.contextPath) throw new Error('无法绑定没有 MOD 清单的世界。')
         const change = await createSaveBackup({

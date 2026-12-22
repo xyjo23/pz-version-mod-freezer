@@ -112,14 +112,19 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Opt
 
   async function list(ref?: WorldRef): Promise<SnapshotList> {
     const { metas, warnings } = await history()
-    const records = metas.map(m => m.record).filter(r => !ref || r.key === ref.key)
-    if (!ref) return { records, warnings }
-    const { version: v, row } = await resolveWorld(base, await versions(), ref)
+    if (!ref) return { records: metas.map(m => m.record), warnings }
+    const { version: v, row, saveId } = await resolveWorld(base, await versions(), ref)
+    const atPath = metas.map(m => m.record).filter(r => r.key === ref.key)
+    const records = atPath.filter(r => r.sourceSaveId === saveId)
+    if (atPath.length !== records.length) warnings.push('同一路径的其他世界或旧版快照仍可在“查看全部”中找到。')
     try {
       const center = await listSaveCenter({
         managerRoot: v.managerRoot!, cachePath: v.cachePath!, version: row.version, buildId: row.buildId, source: 'Frozen', managed: true
       })
-      const backup = center.backups.find(b => b.canReplace && b.name === row.name && b.mode === row.mode)
+      warnings.push(...center.warnings)
+      const candidates = center.backups.filter(b => b.canReplace && b.name === row.name && b.mode === row.mode)
+      const backup = candidates.find(b => b.sourceSaveId === saveId)
+      if (!backup && candidates.length) warnings.push('同名备份的来源目录无法与当前世界匹配。请到存档中心核对。')
       return { records, warnings, lastBackupAt: backup?.createdAt }
     } catch (error) {
       return { records, warnings: [...warnings, '存档备份时间不可用。' + message(error)] }
@@ -195,11 +200,12 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Opt
       if (baselines.includes(null)) warnings.push('缺失的校验基线将按本地文件生成，请先确认来源可靠。已存在的基线保持原样。')
       const record: SnapshotRecord = {
         id, key: row.key, label: '', createdAt: new Date().toISOString(), folder: targetPath, sourcePath, name: row.name,
-        mode: row.mode, version: row.version, buildId: row.buildId, versionName: row.versionName, modIds,
+        sourceSaveId: row.saveId, mode: row.mode, version: row.version, buildId: row.buildId, versionName: row.versionName, modIds,
         bytes: layout.bytes + baselines.reduce((n, file) => n + (file?.length ?? 0), 0),
         files: layout.items.length + baselines.filter(Boolean).length, changes: []
       }
-      record.changes = differences(record, heap, (await history()).metas.find(m => m.record.key === row.key))
+      record.changes = differences(record, heap, (await history()).metas.find(m =>
+        m.record.key === row.key && m.record.sourceSaveId === row.saveId))
       meta = {
         schema: 1, record, heap, mods: '', digest: '',
         environment: {

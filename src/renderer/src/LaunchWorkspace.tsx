@@ -14,6 +14,7 @@ const statusLabels: Record<SessionStatus, string> = {
   'launch-failed': '启动失败', unknown: '退出原因未明', interrupted: '监控中断'
 }
 const logLabels: Record<SessionEvidence['kind'], string> = {
+  warning: '兼容提示',
   memory: '内存', graphics: '显存与画质', native: '原生进程', java: 'Java', lua: 'Lua', fatal: '严重错误', error: '错误'
 }
 
@@ -55,8 +56,11 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
       }
       setLevel(severities.find(s => fresh.findings.some(f => f.severity === s)) ?? 'blocker')
       setReport(fresh)
-      setScope(fresh.context?.path)
-      select(fresh.context?.path)
+      // An early blocker may leave the report without a context. Keep the
+      // requested scope for retry and when returning to the world picker.
+      const checkedPath = fresh.context?.path ?? contextPath
+      setScope(checkedPath)
+      select(checkedPath)
     } catch (e) { setError(errorText(e)) }
     finally { setBusy('') }
   }
@@ -182,6 +186,17 @@ export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
             <h2>{session.summary}</h2><p>{session.suggestion}</p>
             <div className="la-context"><div><small>启动</small><b>{formatTime(session.startedAt)}</b></div><div><small>退出 / 观察截止</small><b>{formatTime(session.endedAt ?? session.updatedAt)}</b></div><div><small>PID / 退出码</small><b>{session.pid ?? '—'} / {session.exitCode ?? '未知'}</b></div></div>
             <div className="la-row">{[['主菜单', session.menuSeen], ['进入世界', session.worldSeen]].map(([label, seen]) => <span className={seen ? 'ok' : ''} key={String(label)}>{seen && <CheckCircle2 />} {label} · {seen ? '有日志证据' : '未确认'}</span>)}</div>
+            {!!session.loads?.length && <div data-session-loads>
+              {session.loads.map((load, i) => <div className="la-row" data-session-load key={i}>
+                <b>载入 {i + 1}</b>
+                <span>{load.seconds === null ? '耗时未确认' : load.seconds + ' 秒'}</span>
+                <span className={load.entered ? 'ok' : ''}>{load.entered ? '已入场' : '入场未确认'}</span>
+                <span>{load.saveSeen ? '有保存日志' : '保存未确认'}</span>
+                {load.target !== 'unknown' && <span>{load.target === 'matched' ? '所选世界' : '其他世界'}</span>}
+                {!!load.mods && <span>MOD {load.mods} 项 · {load.order === 'matched' ? '顺序一致' : load.order === 'different' ? '与清单不同' : '顺序未核对'}</span>}
+              </div>)}
+              <small>每轮按游戏日志单独统计。保存日志仅说明开始写入，存档是否可用需重载确认。</small>
+            </div>}
             <details><summary>启动前检查范围 · {session.context === 'installed' ? '库存' : session.context === 'server' ? '服务器清单' : '存档清单'} · {session.modIds.length} 个 MOD</summary>
               <code>{session.modIds.join(' → ') || '未确定启用清单'}</code></details>
           </article>

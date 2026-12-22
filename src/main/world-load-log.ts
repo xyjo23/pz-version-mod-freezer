@@ -1,0 +1,89 @@
+import path from 'node:path'
+import type { GameSession, WorldLoad } from '../shared/game-session'
+
+export const maxWorldLoads = 12
+
+export function validLoads(session: GameSession) {
+  const count = (n: number) => Number.isSafeInteger(n) && n >= 0
+  return (session.continueRequested === undefined || typeof session.continueRequested === 'boolean') &&
+    (session.loads === undefined || (Array.isArray(session.loads) && session.loads.length <= maxWorldLoads &&
+      session.loads.every(row => row && typeof row.entered === 'boolean' && typeof row.saveSeen === 'boolean' &&
+        count(row.mods) && (row.seconds === null || Number.isFinite(row.seconds) && row.seconds >= 0) &&
+        [row.order, row.target].every(status => ['matched', 'different', 'unknown'].includes(status)))))
+}
+
+// Store counts and comparisons only. A WorldDictionary read identifies a save,
+// but neither that read nor a loading duration proves that a player entered it.
+export class WorldLoadLog {
+  private current?: WorldLoad
+  private count = 0
+  private matches = true
+  private partial = false
+  private readonly expected?: string
+  private readonly session: GameSession
+
+  constructor(session: GameSession, contextPath?: string) {
+    this.session = session
+    if (session.context === 'save' && contextPath && path.isAbsolute(contextPath)) {
+      const dir = path.basename(contextPath).toLowerCase() === 'mods.txt' ? path.dirname(contextPath) : contextPath
+      this.expected = path.resolve(dir, 'WorldDictionary.bin').toLowerCase()
+    }
+  }
+
+  reset(partial = false) {
+    this.current = undefined
+    this.partial = partial
+    this.count = 0
+    this.matches = true
+  }
+
+  line(line: string) {
+    const mod = /^LOG\s*:\s*Mod\s+f:\d+>\s*loading (.+)$/.exec(line)
+    if (mod) {
+      if (this.session.modIds[this.count] !== mod[1].trim()) this.matches = false
+      this.count++
+      return
+    }
+    const message = line.replace(/^LOG\s*:\s*(?:General|Lua)\s+f:\d+>\s*/, '')
+    if (message === 'PZVAULT_CONTINUE_REQUESTED') this.session.continueRequested = true
+    if (/^STATE:\s*exit\s+(?:zombie\.gameStates\.)?MainScreenState\s*$/.test(message)) {
+      const loads = this.session.loads ??= []
+      if (loads.length >= maxWorldLoads) {
+        loads.shift()
+        const note = '同一进程只显示最近 ' + maxWorldLoads + ' 次载入。'
+        if (!this.session.limitations.includes(note)) this.session.limitations.push(note)
+      }
+      this.current = {
+        mods: this.count, seconds: null, entered: false, saveSeen: false, target: 'unknown',
+        order: this.partial || !this.count || this.session.context !== 'save' ? 'unknown' :
+          this.matches && this.count === this.session.modIds.length ? 'matched' : 'different'
+      }
+      loads.push(this.current)
+      this.count = 0
+      this.partial = false
+      this.matches = true
+      return
+    }
+    if (!this.current) return
+    if (/^STATE:\s*exit\s+(?:zombie\.gameStates\.)?IngameState\s*$/.test(message)) {
+      this.current.entered = true
+      this.reset()
+      return
+    }
+    const file = /^Loading WorldDictionary:\s*(.+[\\/]WorldDictionary\.bin)\s*$/i.exec(message)?.[1]
+    if (file && this.expected && path.isAbsolute(file)) {
+      this.current.target = path.resolve(file).toLowerCase() === this.expected ? 'matched' : 'different'
+    }
+    const seconds = /^game loading took (\d{1,6}(?:\.\d+)?) seconds\s*$/.exec(message)
+    if (seconds) this.current.seconds = Number(seconds[1])
+    if (this.current.entered && /^Saving GlobalModData\s*$/.test(message)) this.current.saveSeen = true
+  }
+
+  entered() {
+    if (this.current) this.current.entered = true
+  }
+}
+
+export function incompleteResume(session: GameSession) {
+  return session.continueRequested && !session.loads?.some(load => load.entered && load.target === 'matched')
+}

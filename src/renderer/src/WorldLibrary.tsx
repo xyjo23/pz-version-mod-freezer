@@ -55,7 +55,9 @@ function InventoryDetails({ inventory }: { inventory: Inventory }) {
 
 export function WorldLibrary({ target, preferredPath, preferredSaveId, quickStart, onOpen, changed }: Props) {
   const [index, setIndex] = useState<WorldIndex>()
-  const [selectedKey, select] = useState('')
+  // The last choice survives an empty scan or a failed refresh. Derive the
+  // visible selection exclusively from the current list and that identity.
+  const [choice, select] = useState<Pick<WorldRow, 'key' | 'saveId'>>()
   const [busy, setBusy] = useState<Action | null>('refresh')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -64,8 +66,9 @@ export function WorldLibrary({ target, preferredPath, preferredSaveId, quickStar
   const request = useRef(0)
   const locked = !!busy || historyBusy
 
-  const refresh = async (message = '', copyKey?: string) => {
+  const refresh = async (message = '', copy?: WorldRow) => {
     const id = ++request.current
+    if (copy) select(copy)
     setBusy('refresh')
     setError('')
     setNotice(message)
@@ -73,16 +76,14 @@ export function WorldLibrary({ target, preferredPath, preferredSaveId, quickStar
       const result = await window.vault.worlds.list()
       if (request.current !== id) return
       const worlds = [...result.worlds].sort((a, b) => (Date.parse(b.modifiedAt) || 0) - (Date.parse(a.modifiedAt) || 0))
-      if (copyKey && !worlds.some(item => item.key === copyKey)) {
+      if (copy && !chooseWorld(worlds, target, copy.key, undefined, copy.saveId)) {
         throw new Error('已创建副本，但暂时无法在世界库中找到它。请刷新后核对写入位置。')
       }
       setIndex({ worlds, warnings: result.warnings })
       setGeneration(n => n + 1)
-      if (copyKey) select(copyKey)
-      else if (!index) select(chooseWorld(worlds, target, '', preferredPath, preferredSaveId))
-      else if (selectedKey || !index.worlds.length) {
-        const previous = index.worlds.find(item => item.key === selectedKey)
-        select(chooseWorld(worlds, target, selectedKey, undefined, previous?.saveId))
+      if (!copy && !choice) {
+        const key = chooseWorld(worlds, target, '', preferredPath, preferredSaveId)
+        select(worlds.find(item => item.key === key))
       }
     } catch (e) {
       if (request.current === id) { setIndex(undefined); setError(displayError(e)) }
@@ -97,6 +98,7 @@ export function WorldLibrary({ target, preferredPath, preferredSaveId, quickStar
     return () => { ++request.current; window.clearTimeout(timer) }
   }, [target])
 
+  const selectedKey = choice && index ? chooseWorld(index.worlds, target, choice.key, undefined, choice.saveId) : ''
   const world = index?.worlds.find(item => item.key === selectedKey)
   const inventory = useInventory(world, generation)
   const state = world && worldReadiness(world, inventory)
@@ -121,7 +123,7 @@ export function WorldLibrary({ target, preferredPath, preferredSaveId, quickStar
     try {
       await changed()
       // Register the new root with the read-only inventory before selecting it.
-      if (request.current === id) await refresh(message, copy.key)
+      if (request.current === id) await refresh(message, copy)
     } catch (e) {
       if (request.current === id) {
         setNotice('')
@@ -160,7 +162,9 @@ export function WorldLibrary({ target, preferredPath, preferredSaveId, quickStar
   const picker = <label className="wl-select">
     <select data-world-select aria-label="选择世界" title={world && worldLabel(world) + '\n' + world.savePath}
       value={selectedKey} disabled={locked} onChange={event => {
-        select(event.target.value)
+        const next = index?.worlds.find(item => item.key === event.target.value)
+        if (!next) return
+        select(next)
         setGeneration(n => n + 1)
         setError('')
         setNotice('')

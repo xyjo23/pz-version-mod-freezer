@@ -17,6 +17,10 @@ import { ZipFile } from 'yazl'
 const base = path.resolve(import.meta.dirname, '..')
 const { version } = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'))
 const archive = path.join(base, 'release', version, 'win-unpacked', 'resources', 'app.asar')
+const sessionLoads = process.argv.includes('--session-loads')
+if (sessionLoads && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
+  throw new Error('Session history smoke must run in isolation')
+}
 const qa = path.join(base, '.qa', version)
 fs.mkdirSync(qa, { recursive: true })
 const root = fs.mkdtempSync(path.join(qa, 'native-'))
@@ -77,6 +81,12 @@ app.on('browser-window-created', (_, window) => {
   // Test a fully configured, loaded preview without showing it on the desktop.
   window.show = () => {}
   window.focus = () => {}
+  if (sessionLoads) {
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.webContents.session.webRequest.onBeforeRequest((request, callback) => {
+      callback({ cancel: !/^(file|data|blob|devtools):/.test(request.url) })
+    })
+  }
   window.on('show', () => { window.hide(); throw new Error('Unexpected visible window in the isolated smoke test') })
   if (win) { window.showInactive = () => { previewWindow = window }; return }
   win = window
@@ -252,6 +262,16 @@ const run = async () => {
   await until("location.href.includes('app.asar/out/renderer/') && typeof window.vault?.preservation?.getSaves === 'function'")
   await click('.onboarding-actions .primary-button')
   assert.ok(await js("typeof window.vault.runAction === 'undefined' && typeof window.vault.guard.launch === 'function'"))
+  if (sessionLoads) {
+    const { exerciseSessionLoads } = await import('./session-loads-fixture.mjs')
+    assert.ok(!win.isVisible())
+    const rawFiles = createRequire(import.meta.url)('original-fs')
+    const hash = createHash('sha256').update(rawFiles.readFileSync(archive)).digest('hex')
+    const checks = await exerciseSessionLoads({ js, click, until, capture, root, user, write })
+    assert.ok(!win.isVisible())
+    console.log('SESSION_LOADS_PACKAGED_PASS', JSON.stringify({ version, hash, root, ...checks }))
+    return
+  }
   if (process.argv.includes('--themes')) {
     const { exerciseThemes } = await import('./themes-packaged-fixture.mjs')
     const resize = async (w, h) => {

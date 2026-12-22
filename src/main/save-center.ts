@@ -187,6 +187,7 @@ type Metadata = {
   sourceLabel: string
   managed?: boolean
   saveId?: string
+  sourceSaveId?: string
   kind?: 'manual' | 'safety'
   version?: string
   buildId?: string
@@ -229,15 +230,18 @@ const getBackups = async (ctx: SaveContext, saves: Save[], warnings: string[]): 
       for (const { folder, name, mode } of entries) {
         const exact = manual && data.version === ctx.version && data.buildId === ctx.buildId
         const original = exact && data.managed === true && path.isAbsolute(data.sourceCache) && same(ctx.cachePath, data.sourceCache)
-        const present = saves.some((s) => s.mode === mode && s.name === name)
-        const canReplace = managed && original && present && !!ctx.buildId && ctx.buildId !== 'unknown' && !!ctx.version && ctx.version !== 'unknown'
+        const present = saves.find((s) => s.mode === mode && s.name === name)
+        const sourceSaveId = manual && typeof data.sourceSaveId === 'string' && /^[a-f0-9]{64}$/.test(data.sourceSaveId)
+          ? data.sourceSaveId : undefined
+        const canReplace = managed && original && !!present && !!ctx.buildId && ctx.buildId !== 'unknown' && !!ctx.version && ctx.version !== 'unknown'
         const note = [data.sourceLabel]
         if (!manual) note.push('迁移快照没有原始哈希，只可恢复为副本，请核对版本与 MOD。')
         else if (!exact) note.push('与当前版本或 Build 不同，禁止覆盖，请核对兼容性。')
         else if (!canReplace) note.push('仅可恢复为新副本。')
+        else if (sourceSaveId !== present?.id) note.push('同名存档的目录身份已变化或缺少旧版记录。请先恢复为副本，确认来源。')
         if (!managed) note.push('请切换到本库受管冻结版后恢复。')
         result.push({
-          id: key(folder, raw), name, mode, folder, kind: manual ? data.kind! : 'migration',
+          id: key(folder, raw), sourceSaveId, name, mode, folder, kind: manual ? data.kind! : 'migration',
           createdAt: data.createdAt, bytes: manual ? data.bytes! : null, files: manual ? data.files! : null,
           digest: manual ? data.digest : undefined, canReplace, canCopy: managed, note: note.join(' · ')
         })
@@ -289,7 +293,7 @@ const stageReceipt = async (ctx: SaveContext, save: Save, tree: Inventory, kind:
     schemaVersion: 2, kind, createdAt: new Date().toISOString(),
     sourceCache: ctx.cachePath, managed,
     sourceLabel: `${ctx.source === 'Steam' ? 'Steam' : '冻结版 ' + path.basename(versionRoot)} · ${ctx.version} · Build ${ctx.buildId}`,
-    version: ctx.version, buildId: ctx.buildId, saveId: key(save.mode, save.name),
+    version: ctx.version, buildId: ctx.buildId, saveId: key(save.mode, save.name), sourceSaveId: save.id,
     files: tree.files.length, bytes: tree.bytes, digest: tree.digest
   }
   const raw = JSON.stringify(metadata, null, 2)

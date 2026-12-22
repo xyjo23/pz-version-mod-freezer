@@ -53,7 +53,7 @@ async function run() {
   await until("!!document.querySelector('[data-download=workshop-filters]')")
   await js(`(() => {
     const vault = window.vault.downloads
-    window.record = { browse: [], open: [], details: [], covers: [], requirements: [] }
+    window.record = { browse: [], open: [], details: [], covers: [], requirements: [], refresh: [] }
     window.query = (value) => {
       const input = document.querySelector('.dl-form input[type=search]')
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value)
@@ -80,7 +80,11 @@ async function run() {
       window.record.covers.push(id)
       return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
     }
-    vault.workshopRefresh = async id => ({ ...entry(id.slice(-3)), id, workshopState: 'installed' })
+    vault.workshopRefresh = async id => {
+      window.record.refresh.push(id)
+      if (window.localFailure) throw Error('isolated fixture')
+      return { ...entry(id.slice(-3)), id, workshopState: window.localState ?? 'installed' }
+    }
     vault.workshopRequired = async id => {
       window.record.requirements.push(id)
       if (window.noRequirements) return { warning: '模拟公开页暂不可用', items: [] }
@@ -137,19 +141,34 @@ async function run() {
   await capture('workshop-required-cycle')
   await follow('400')
   await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('未列出必需项目')")
+  assert.deepEqual(await js('window.record.refresh'), [])
+  await js("window.localState = 'needs-update'")
+  await click('required-retry')
+  await until("document.querySelector('.dl-req-current')?.innerText.includes('已安装 · 待更新')")
+  assert.equal(await js("document.querySelector('.dl-req-current b').innerText"), '已核对项目 400')
   await click('required-back')
   await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('循环引用')")
-  await js('window.noRequirements = true')
+  await js("window.noRequirements = true; window.localState = 'not-found'")
   await click('required-retry')
   await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('暂不可用')")
+  assert.equal(await js("document.querySelector('.dl-req-current').innerText.includes('本机未找到')"), true)
   await click('required-open')
   assert.deepEqual(await js('window.record.open'), ['checked-300'])
-  await js('window.noRequirements = false; window.record.open = []')
+  await js('window.noRequirements = false; window.record.open = []; window.localFailure = true')
   await click('required-retry')
   await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('循环引用')")
+  assert.equal(await js("document.querySelector('.dl-req-current').innerText.includes('安装未知')"), true)
+  await js("window.localFailure = false; window.localState = 'needs-update'")
+  await click('required-retry')
+  await until("document.querySelector('.dl-req-current')?.innerText.includes('已安装 · 待更新')")
   await click('required-back')
-  await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('安装未知')")
-  assert.deepEqual(await js('window.record.requirements'), ['checked-200', 'checked-300', 'checked-400', 'checked-300', 'checked-300'])
+  await until("document.querySelector('[data-required-id=\"300\"]')?.innerText.includes('已安装 · 待更新')")
+  await js('window.localState = null')
+  await click('required-retry')
+  await until("document.querySelector('[data-required-id=\"300\"]')?.innerText.includes('本机已安装')")
+  assert.deepEqual(await js('window.record.refresh'), ['checked-400', 'checked-300', 'checked-300', 'checked-300'])
+  assert.deepEqual(await js('window.record.requirements'), ['checked-200', 'checked-300', 'checked-400', 'checked-400',
+    'checked-300', 'checked-300', 'checked-300', 'checked-200'])
   await click('required-back')
   await until("!document.querySelector('[data-download=required-panel]')")
   await js("window.decline = true; document.querySelector('.dl-result .dl-actions .la-link').click()")

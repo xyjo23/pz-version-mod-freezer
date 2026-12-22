@@ -2,6 +2,7 @@ import type { WorldRef, WorldRow } from './world-library'
 
 export type SnapshotRecord = {
   id: string
+  sourceSaveId?: string
   key: string
   createdAt: string
   label: string

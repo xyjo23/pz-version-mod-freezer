@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.25.0-preview.1 - 2026-12-22
+
+- Shorten large frozen library checks with eight concurrent readers, bounded buffers and deterministic findings. Keep full SHA-256 checks on every run.
+- Track each B42 load, the observed MOD order, selected world, player entry and save signals. Surface Crossed audio failures and separate compatibility warnings from JVM failures.
+- Warn during preflight for saves using Crossed with `-nosound`. Keep unsuccessful automatic resumes out of the successful-session comparison.
+- Retain the selected save through guard navigation and empty or failed scans. Match new backups, snapshots and bindings to the save directory identity. Earlier records remain accessible through the save center and full snapshot history.
+- Refresh the local status of the current Workshop requirement when retrying nested lookups.
+
 ## 0.24.0-preview.1 - 2026-12-22
 
 - Put world selection, save location, environment changes, latest backups and MOD availability at the top of the dashboard.

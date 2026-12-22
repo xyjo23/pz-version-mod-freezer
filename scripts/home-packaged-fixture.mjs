@@ -41,6 +41,24 @@ export async function exerciseHome({ js, click, until, capture, root, target, wr
   await until("!!document.querySelector('.wl-switch') && !!document.querySelector('[data-world-ready=true]')")
   assert.equal(await js("document.querySelector('[data-world-path]').textContent"), row.savePath)
   assert.equal((await js('window.vault.getSnapshot()')).config.FreezeRoot, target)
+  // A transient empty scan must not revert to the active version's world.
+  const paused = [current, row].map(({ savePath }, i) => {
+    const parked = path.join(root, 'temporarily-hidden-' + i)
+    assert.equal(savePath, path.join([target, donor][i], 'cache', 'Saves', 'Sandbox', 'Demo'))
+    assert.equal(fs.realpathSync(savePath), savePath)
+    assert.ok(!fs.existsSync(parked))
+    return { savePath, parked }
+  })
+  try {
+    for (const { savePath, parked } of paused) fs.renameSync(savePath, parked)
+    await click('[data-world-action=refresh]')
+    await until("document.querySelector('.wl-empty')?.textContent.includes('暂未找到可用的世界')")
+  } finally {
+    for (const { savePath, parked } of paused) if (fs.existsSync(parked)) fs.renameSync(parked, savePath)
+  }
+  await click('[data-world-action=refresh]')
+  await until("!!document.querySelector('[data-world-ready=true]')")
+  assert.equal(await js("document.querySelector('[data-world-select]').value"), row.key)
   // A failed check cannot keep the ready state from the previous scan.
   const metadata = path.join(donor, 'cache', 'mods', 'Sample', '42', 'mod.info')
   const valid = fs.readFileSync(metadata)
@@ -53,6 +71,16 @@ export async function exerciseHome({ js, click, until, capture, root, target, wr
     write(metadata, valid)
   }
   await click('[data-world-action=retry]')
+  await until("!!document.querySelector('[data-world-ready=true]')")
+  const duplicate = path.join(donor, 'cache', 'mods', 'SecondSample')
+  assert.ok(!fs.existsSync(duplicate))
+  write(path.join(duplicate, '42', 'mod.info'), valid)
+  await click('[data-world-action=refresh]')
+  await until("!!document.querySelector('.wl-issues')?.textContent.includes('多重来源 · Sample')")
+  assert.ok(await js("!!document.querySelector('[data-world-action=continue]:disabled') && !document.querySelector('[data-world-action=repair]')"))
+  assert.equal(fs.realpathSync(duplicate), duplicate)
+  fs.renameSync(duplicate, path.join(root, 'retired-duplicate'))
+  await click('[data-world-action=refresh]')
   await until("!!document.querySelector('[data-world-ready=true]')")
   await click('[data-world-action=bind]')
   await until("!!document.querySelector('[data-world-binding=current]') && !!document.querySelector('[data-world-backup] time')")
@@ -111,5 +139,27 @@ export async function exerciseHome({ js, click, until, capture, root, target, wr
   assert.ok(await js("!document.querySelector('[data-world-action=continue]')"))
   await select(row.key)
   await until("!!document.querySelector('[data-world-ready=true]')")
+
+  // The guard reports a context path only. That must not drop the save ID:
+  // a different folder with identical files at that path is still a new save.
+  await click('[data-world-action=review]')
+  await until("!!document.querySelector('[data-guard-launch]:disabled') && !!document.querySelector('.la-context select')")
+  assert.equal(await js("document.querySelector('.la-context select').value"), row.contextPath)
+  const prior = path.join(root, 'before-guard-return')
+  assert.ok(!fs.existsSync(prior))
+  assert.equal(fs.realpathSync(row.savePath), row.savePath)
+  fs.renameSync(row.savePath, prior)
+  fs.cpSync(prior, row.savePath, { recursive: true, force: false, errorOnExist: true })
+  await click('[data-workspace=guard] .page-heading button')
+  await until("!!document.querySelector('[data-world-unavailable]')")
+  assert.equal(await js("document.querySelector('[data-world-select]').value"), '')
+  assert.ok(await js("!document.querySelector('[data-world-action=continue]')"))
+  await click('[data-world-action=refresh]')
+  await until("!!document.querySelector('[data-world-unavailable] [data-world-select]:enabled')")
+  assert.equal(await js("document.querySelector('[data-world-select]').value"), '')
+  await select(row.key)
+  await until("!!document.querySelector('[data-world-ready=true]')")
+  await until("!!document.querySelector('[data-world-backup]')?.textContent.includes('未能确认')")
+  assert.ok(await js("!document.querySelector('[data-world-backup] time')"))
   console.log('HOME_PACKAGED_PASS', root)
 }

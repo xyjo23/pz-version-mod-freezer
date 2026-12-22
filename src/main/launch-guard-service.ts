@@ -175,7 +175,7 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
     try { args = await runtimeLaunchArguments(app.getPath('userData'), config) }
     catch (error) { return block('无法应用 Java 内存设置', String(error), '请在维护工具中检查内存设置或恢复游戏默认值。') }
   }
-  const findings = collectGuardFindings(integrity, report, issues)
+  const findings = collectGuardFindings(integrity, report, issues, args)
   const review: Review = {
     ...base, sourceLabel: report.sourceLabel, scopeLabel: report.scopeLabel, version, buildId,
     checkedAt: new Date().toISOString(), checkedFiles: integrity.summary.checkedFiles, installedMods: report.summary.installedMods,

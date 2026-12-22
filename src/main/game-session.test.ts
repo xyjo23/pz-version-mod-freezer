@@ -111,6 +111,107 @@ test('native process remains observed beyond launch, reports stages, links only 
   assert.equal(ended.evidence[0].count, 2)
 })
 
+const general = (line: string) => 'LOG  : General      f:0> ' + line
+const loadMod = (id: string) => 'LOG  : Mod          f:0> loading ' + id
+const departMenu = general('STATE: exit zombie.gameStates.MainScreenState')
+const loadDone = general('STATE: exit zombie.gameStates.GameLoadingState')
+const saveStart = general('Saving GlobalModData')
+const requested = general('    PZVAULT_CONTINUE_REQUESTED')
+
+test('B42 matches the selected world and 246 ordered MODs on both loads without persisting save paths', async t => {
+  const { root, cache, options, session, history, log, directory } = await fixture(t)
+  session.modIds = Array.from({ length: 246 }, (_, i) => 'Mod-' + i)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 423)
+  const round = (seconds: number) => [
+    ...session.modIds.map(loadMod), departMenu,
+    general('Loading WorldDictionary:' + path.join(root, 'personal-world', 'WorldDictionary.bin')),
+    general('game loading took ' + seconds + ' seconds'), loadDone, general('    1 players found'), saveStart
+  ]
+  await fs.writeFile(log, [requested, ...round(246), general('STATE: exit zombie.gameStates.IngameState'), ...round(29)].join('\r\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.equal(row.continueRequested, true)
+  assert.equal(row.worldSeen, true)
+  assert.deepEqual(row.loads, [246, 29].map(seconds => ({
+    seconds, mods: 246, target: 'matched', order: 'matched', entered: true, saveSeen: true
+  })))
+  assert.doesNotMatch(await fs.readFile(path.join(directory, row.id + '.json'), 'utf8'), /personal-world|WorldDictionary/)
+})
+
+test('resource load time, player count before GameLoadingState and save start alone cannot prove entry', async t => {
+  const { root, cache, options, log, history } = await fixture(t)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 424)
+  await fs.writeFile(log, [
+    requested, ...['Tool', 'Library', 'Legacy'].map(loadMod), departMenu,
+    general('Loading WorldDictionary:' + path.join(root, 'another-world', 'WorldDictionary.bin')),
+    general('game loading took 31 seconds'), general('1 players found'), loadDone, saveStart
+  ].join('\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.deepEqual(row.loads, [{ seconds: 31, mods: 3, order: 'different', target: 'different', entered: false, saveSeen: false }])
+  assert.equal(row.worldSeen, false)
+  assert.match(row.summary, /未确认进入所选世界/)
+})
+
+test('menu audio failure with a clean exit gives a specific hint and cannot become a successful resume baseline', async t => {
+  const { options, cache, log, history } = await fixture(t)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 425)
+  await fs.writeFile(log, requested + '\nERROR: Lua f:0> Object tried to call nil in CrossedStopMenuAudio\n')
+  await tracker.finish('exit', 0)
+  const [failed] = await history()
+  assert.equal(failed.status, 'normal')
+  assert.match(failed.summary, /未确认进入所选世界/)
+  assert.match(failed.suggestion, /Crossed.*-nosound/)
+  const next = new GameSessionTracker(options, await snapshotConsole(cache), 426)
+  await next.finish('exit', 0)
+  assert.equal((await history()).find(row => row.pid === 426)?.comparison, null)
+})
+
+test('translation warnings stay distinct from JVM errors and map, model and storage findings', async t => {
+  const { options, cache, log, history } = await fixture(t)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 427)
+  await fs.writeFile(log, [
+    ...Array(14).fill('WARN : General f:0 at Translator.reportMissingArgumentsFromPastAbuse> Exception thrown java.util.IllegalFormatConversionException: a'),
+    'WARN : Mod f:0 at ChooseGameInfo.readModInfoAux > broken modid x cannot use mod storage',
+    'ERROR: General f:0 at BuildingRoomsEditor.checkBuildingAndRoomIDs> buildingDef.ID=12',
+    'ERROR: General f:0 at ImportedSkeleton.collectBoneFrames > Could not find bone index'
+  ].join('\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.deepEqual(row.evidence.map(e => [e.kind, e.count]), [['warning', 14], ['warning', 1], ['error', 1], ['error', 1]])
+  assert.match(row.suggestion, /地图/)
+})
+
+test('large warning groups cannot conceal later memory and Java failures', async t => {
+  const { options, cache, log, session, history } = await fixture(t)
+  session.modIds = Array.from({ length: 55 }, (_, i) => 'Tool-' + i)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 428)
+  await fs.writeFile(log, [
+    ...session.modIds.map(id => 'WARN : Lua f:0> require("[' + id + ']") failed'),
+    'java.lang.NullPointerException', 'java.lang.OutOfMemoryError: Java heap space'
+  ].join('\n'))
+  await tracker.finish('exit', 1)
+  const [row] = await history()
+  assert.equal(row.evidence.length, 40)
+  assert.ok(row.evidence.some(e => e.kind === 'java'))
+  assert.ok(row.evidence.some(e => e.kind === 'memory'))
+  assert.match(row.suggestion, /内存/)
+})
+
+test('load history is bounded and a truncated prefix cannot imply out-of-order mods', async t => {
+  const { options, cache, log, history } = await fixture(t)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 429)
+  await fs.writeFile(log, ['x'.repeat(4 * 1024 * 1024), loadMod('Tool'), departMenu].join('\n') + '\n')
+  await tracker.running()
+  assert.equal((await history())[0].loads?.[0].order, 'unknown')
+  await fs.appendFile(log, Array.from({ length: 14 }, (_, i) => departMenu + '\n' + general('game loading took ' + i + ' seconds')).join('\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.equal(row.loads?.length, 12)
+  assert.equal(row.loads?.[0].seconds, 2)
+  assert.equal(row.limitations.filter(limit => limit.includes('12')).length, 1)
+})
+
 test('Build 42 vanilla require warnings do not imply a MOD failure even beside other ERROR lines', async t => {
   const { options, cache, log, history } = await fixture(t)
   const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 101)

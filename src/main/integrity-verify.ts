@@ -1,0 +1,133 @@
+import { createHash } from 'node:crypto'
+import { constants, promises as fs, type BigIntStats } from 'node:fs'
+import path from 'node:path'
+import { setImmediate as yieldLoop } from 'node:timers/promises'
+import { assertSegment, checkedDirectory, inspectPath } from './incremental-files'
+
+type ManifestEntry = { relativePath: string; bytes: number; sha256: string }
+export type RootVerification = { checked: number; missing: string[]; changed: string[]; added: string[]; unreadable: string[] }
+type Finding = 'missing' | 'changed' | 'unreadable'
+
+export class MissingManifest extends Error {}
+export class UnsafeIntegrityPath extends Error {}
+
+const key = (file: string) => file.toLowerCase()
+const stable = (first: BigIntStats, last: BigIntStats) => first.dev === last.dev && first.ino === last.ino &&
+  first.size === last.size && first.mtimeNs === last.mtimeNs && first.ctimeNs === last.ctimeNs
+
+async function safeDirectory(folder: string) {
+  try { return await checkedDirectory(folder, true) }
+  catch { throw new UnsafeIntegrityPath('目录不可用或包含链接，请检查 ' + folder) }
+}
+
+export async function parseManifest(manifestPath: string) {
+  if (!await safeDirectory(path.dirname(manifestPath))) throw new MissingManifest()
+  const stat = await fs.lstat(manifestPath, { bigint: true }).catch(error => {
+    if (error.code === 'ENOENT') throw new MissingManifest()
+    throw error
+  })
+  if (!stat.isFile() || stat.nlink !== 1n) throw new UnsafeIntegrityPath('基线清单必须是独立文件。')
+  const raw = await fs.readFile(manifestPath, 'utf8')
+  if (!stable(stat, await fs.lstat(manifestPath, { bigint: true }))) throw new UnsafeIntegrityPath('读取期间基线文件已变化。')
+  const lines = raw.replace(/^\uFEFF/, '').split(/\r?\n/)
+  if (lines[0] !== '"RelativePath","Length","SHA256"') throw new Error('基线清单标题无效。')
+  const rows: ManifestEntry[] = []
+  const seen = new Set<string>()
+  for (let index = 1; index < lines.length; index++) {
+    if (index % 1024 === 0) await yieldLoop()
+    const line = lines[index]
+    if (!line.trim()) continue
+    const match = /^"([^"]+)","(\d+)","([A-Fa-f0-9]{64})"$/.exec(line)
+    if (!match || !Number.isSafeInteger(Number(match[2]))) throw new Error('基线清单第 ' + (index + 1) + ' 行格式无效。')
+    const parts = match[1].split(/[\\/]/)
+    try { parts.forEach(assertSegment) }
+    catch { throw new UnsafeIntegrityPath('基线清单第 ' + (index + 1) + ' 行不是有效的相对路径。') }
+    const relativePath = parts.join(path.sep)
+    const id = key(relativePath)
+    if (seen.has(id)) throw new Error('基线清单包含重复路径 ' + relativePath)
+    seen.add(id)
+    rows.push({ relativePath, bytes: Number(match[2]), sha256: match[3].toUpperCase() })
+  }
+  return { rows, stat }
+}
+
+// Only open regular files actually enumerated below the checked root. Never
+// follow a manifest path through a junction, including links absent from the CSV.
+async function inventory(root: string) {
+  const files = new Map<string, string>()
+  if (!await safeDirectory(root)) return files
+  const pending = ['']
+  for (const folder of pending) {
+    const current = path.join(root, folder)
+    if (folder && !(await fs.lstat(current)).isDirectory()) throw new UnsafeIntegrityPath('核对期间目录变化 ' + current)
+    const entries = await fs.readdir(current, { withFileTypes: true })
+    for (const entry of entries) {
+      const relative = path.join(folder, entry.name)
+      if (entry.isDirectory()) pending.push(relative)
+      else if (entry.isFile()) {
+        const id = key(relative)
+        if (files.has(id)) throw new UnsafeIntegrityPath('目录中存在重复路径 ' + relative)
+        files.set(id, relative)
+      } else throw new UnsafeIntegrityPath('拒绝链接或非常规文件 ' + relative)
+    }
+  }
+  return files
+}
+
+async function verifyFile(file: string, row: ManifestEntry, buffer: Buffer): Promise<Finding | undefined> {
+  try {
+    const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    try {
+      const before = await handle.stat({ bigint: true })
+      if (!before.isFile() || path.relative(file, await fs.realpath(file))) return 'unreadable'
+      // Deduplicated builds use regular hard links. Always hash the actual
+      // bytes, including files of the same length with preserved timestamps.
+      const hash = createHash('sha256')
+      let bytes = 0
+      while (bytes < before.size) {
+        const read = await handle.read(buffer, 0, buffer.length, null)
+        if (!read.bytesRead) return 'unreadable'
+        bytes += read.bytesRead
+        hash.update(buffer.subarray(0, read.bytesRead))
+      }
+      const after = await inspectPath(file)
+      if (!after?.isFile() || !stable(before, after) || BigInt(bytes) !== before.size) return 'unreadable'
+      if (hash.digest('hex').toUpperCase() !== row.sha256 || bytes !== row.bytes) return 'changed'
+    } finally { await handle.close() }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable'
+  }
+}
+
+export async function verifyRoot(root: string, manifestPath: string): Promise<RootVerification> {
+  const { rows, stat } = await parseManifest(manifestPath)
+  const files = await inventory(root)
+  const findings: (Finding | undefined)[] = new Array(rows.length)
+  let next = 0
+  // Workers share a cursor, never a buffer. Large files cannot stall the
+  // entire queue, and completion order does not affect the final evidence.
+  async function worker() {
+    const buffer = Buffer.allocUnsafe(256 * 1024)
+    while (next < rows.length) {
+      const index = next++
+      const row = rows[index]
+      const relative = files.get(key(row.relativePath))
+      findings[index] = relative ? await verifyFile(path.join(root, relative), row, buffer) : 'missing'
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, rows.length) }, worker))
+  // Changes while hashing must not hide a late addition or removed file.
+  const remaining = await inventory(root)
+  const baseline = await fs.lstat(manifestPath, { bigint: true }).catch(() => null)
+  if (!baseline?.isFile() || !stable(stat, baseline) || baseline.nlink !== 1n) {
+    throw new UnsafeIntegrityPath('校验期间基线清单已变化，请重新检查。')
+  }
+  const result: RootVerification = { checked: rows.length, missing: [], changed: [], unreadable: [], added: [] }
+  rows.forEach((row, index) => {
+    const exists = remaining.delete(key(row.relativePath))
+    const kind = exists ? findings[index] : 'missing'
+    if (kind) result[kind].push(row.relativePath)
+  })
+  result.added = [...remaining.values()].sort((a, b) => a.localeCompare(b, 'en'))
+  return result
+}

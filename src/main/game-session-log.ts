@@ -5,6 +5,7 @@ import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
 import type { GameSession, SessionEvidence } from '../shared/game-session'
+import { WorldLoadLog } from './world-load-log'
 
 export type ConsoleSnapshot = {
   path: string
@@ -101,6 +102,29 @@ const identify = (line: string): Finding | undefined => {
     return { kind: 'native', message: 'JVM 或原生模块崩溃信号' }
   }
   if (/\bFATAL\b/i.test(line)) return { kind: 'fatal', message: '日志含 FATAL 记录' }
+  // Known B42 messages include exception names or nested "ERROR:" text.
+  // Classify these before the generic JVM and Lua rules, after fatal signals.
+  if (/^WARN\s*:\s*General\b.*Translator\.reportMissingArgumentsFromPastAbuse>\s*Exception thrown java\.util\.[A-Za-z]+Format[A-Za-z]*Exception:/.test(line)) {
+    return { kind: 'warning', message: '翻译文本格式警告，请核对占位符和对应的翻译包。' }
+  }
+  if (/^WARN\s*:\s*Mod\b.*ChooseGameInfo\.readModInfoAux\s*>\s*broken modid .*cannot use mod storage/i.test(line)) {
+    return { kind: 'warning', message: '工坊库存或本地 MOD 的 ID 不符合存储要求，可能无法保存 MOD 设置。请勿直接改动存档内的 ID。' }
+  }
+  if (/^ERROR:\s*General\b.*ImportedSkeleton\.collectBoneFrames\s*>\s*Could not find bone index/.test(line)) {
+    return { kind: 'error', message: '模型动画缺少骨骼索引。若外观或动作异常，请在副本检查模型和服装兼容性。' }
+  }
+  if (/^LOG\s*:\s*General\s+f:\d+>\s*ERROR: template ".+" not found B\s*$/.test(line)) {
+    return { kind: 'error', message: '游戏脚本缺少引用的模板，请在副本检查前置和加载顺序。' }
+  }
+  if (/^ERROR:\s*Lua\b.*Lua\(Vanilla\)\.handleMannequinZone\s*>\s*ERROR: Mannequin zone missing properties/.test(line)) {
+    return { kind: 'error', message: '地图缺少人体模型区域属性。请核对地图来源和游戏版本。' }
+  }
+  if (/^ERROR:\s*General\b.*BuildingRoomsEditor\.checkBuildingAndRoomIDs>\s*buildingDef\.ID=/.test(line)) {
+    return { kind: 'error', message: '地图建筑编号与预期不符。请在维护工具查看地图载入日志。' }
+  }
+  if (/^ERROR:\s*General\b.*(?:invalid room metaID|duplicate RoomDef\.metaID)/.test(line)) {
+    return { kind: 'error', message: '地图房间编号无效或重复。请在维护工具查看地图载入日志。' }
+  }
   // Build 42 logs failed requires as WARN even with no external MODs.
   // Keep the warning visible, but separate it from a failed Lua execution.
   if (/^\s*WARN\s*:\s*Lua\b/i.test(line) && /\brequire\s*\(.*\)\s*failed\b/i.test(line)) {
@@ -132,13 +156,16 @@ export class SessionLog {
   needsTextureCompression = false
   private cursor: ConsoleSnapshot
   private readonly session: GameSession
+  private readonly loads: WorldLoadLog
+  crossedAudioFailure = false
   cleanExit = false
   observed = false
   luaFailure: 'linked' | 'unattributed' | null = null
 
-  constructor(before: ConsoleSnapshot, session: GameSession, installedIds: string[] = []) {
+  constructor(before: ConsoleSnapshot, session: GameSession, installedIds: string[] = [], contextPath?: string) {
     this.cursor = before
     this.session = session
+    this.loads = new WorldLoadLog(session, contextPath)
     this.ids = new Map(session.modIds.map(id => [id.toLowerCase(), id]))
     this.inventory = new Map(installedIds.filter(id => /^[\p{L}\p{N}_. -]{1,160}$/u.test(id) && !/\d{16,}/.test(id))
       .map(id => [id.toLowerCase(), id]))
@@ -146,6 +173,8 @@ export class SessionLog {
 
   private line(text: string): void {
     const line = text.slice(0, 8192)
+    this.loads.line(line)
+    if (/\bObject tried to call nil in CrossedStopMenuAudio\b/.test(line)) this.crossedAudioFailure = true
     // 42.21 can reach the menu without logging a MainScreenState transition.
     // Both reviewed versions also enter this callback with the loader off.
     // A notification proves menu arrival only, never successful activation.
@@ -157,7 +186,10 @@ export class SessionLog {
     }
     if (/\bSTATE:\s*exit\s+(?:zombie\.gameStates\.)?GameLoadingState\b/i.test(line)) this.loaded = true
     if (/\bSTATE:\s*(?:enter|exit)\s+(?:zombie\.gameStates\.)?IngameState\b|\btriggerEvent\s+OnGameStart\b/i.test(line) ||
-        (this.loaded && /\b[1-9]\d* players? found\b/i.test(line))) this.session.worldSeen = true
+      (this.loaded && /\b[1-9]\d* players? found\b/i.test(line))) {
+      this.session.worldSeen = true
+      this.loads.entered()
+    }
     if (/\bGameThread exited\.?\s*$/i.test(line)) this.cleanExit = true
 
     // Viewpoint prints the exit and multiline stderr of its collector test
@@ -186,8 +218,16 @@ export class SessionLog {
     const rows = this.session.evidence
     if (rows.length >= 40) {
       addLimit(this.session, '证据按类型与 MOD 分组，最多保留 40 组。')
-      const expendable = rows.findIndex(row => !['native', 'memory', 'fatal'].includes(row.kind))
-      if (expendable === -1 || !['native', 'memory', 'fatal'].includes(finding.kind)) return
+      const priority = (kind: SessionEvidence['kind'], message: string) =>
+        ['memory', 'native', 'fatal'].includes(kind) ? 3 :
+          kind === 'warning' || message.includes('（WARN）') ? 0 : kind === 'error' ? 1 : 2
+      let expendable = -1
+      let rank = priority(finding.kind, finding.message)
+      for (const [i, row] of rows.entries()) {
+        const weight = priority(row.kind, row.message)
+        if (weight < rank) { expendable = i; rank = weight }
+      }
+      if (expendable === -1) return
       rows.splice(expendable, 1)
     }
     rows.push({ ...finding, modId, count: 1 })
@@ -199,6 +239,7 @@ export class SessionLog {
     const oldLimits = this.session.limitations.length
     if (delta.unavailable) addLimit(this.session, '日志曾不可读，无法确认归属的内容已跳过。')
     if (delta.rotated || delta.truncated) {
+      this.loads.reset(delta.truncated)
       this.decoder = new StringDecoder('utf8')
       this.partial = ''
       this.loaded = false

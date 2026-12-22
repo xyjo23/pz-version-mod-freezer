@@ -9,9 +9,19 @@ const rank = { blocker: 0, warning: 1, unknown: 2 }
 export const collectGuardFindings = (
   integrity: Pick<IntegrityReport, 'findings'>,
   compatibility: Pick<CompatibilityReport, 'issues' | 'analysisContext'>,
-  additional: LaunchGuardFinding[] = []
+  additional: LaunchGuardFinding[] = [],
+  args: readonly string[] = []
 ): LaunchGuardFinding[] => {
   const findings = [...additional]
+  const context = compatibility.analysisContext
+  if (context?.kind === 'save' && context.modIds.includes('Crossed') && args.some(arg => /^-nosound$/i.test(arg))) {
+    findings.push({
+      severity: 'warning', category: 'launch', modIds: ['Crossed'],
+      title: 'Project Crossed 可能无法继续读档',
+      summary: '该存档启用了 Crossed。42.23 实测使用 -nosound 时菜单音频回调报错，未能进入世界。',
+      action: '建议先在副本移除 -nosound，改用游戏内静音。未自动更改启动参数。'
+    })
+  }
   for (const { severity, category, title, summary, action } of integrity.findings) {
     if (severity !== 'pass') findings.push({ severity, category, title, summary, action, modIds: [] })
   }

@@ -10,6 +10,7 @@ export type SaveContext = {
 export type SaveEntry = { id: string; contextPath?: string; name: string; mode: string; modifiedAt: string }
 export type SaveBackup = {
   id: string
+  sourceSaveId?: string
   kind: 'manual' | 'safety' | 'migration' | 'legacy'
   name: string
   mode: string

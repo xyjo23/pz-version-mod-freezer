@@ -10,9 +10,8 @@ import { atomicWriteJsonIfChanged } from './safe-write'
 import { detectSteamInstallation, validateSteamGame } from './steam-service'
 import { getSnapshot } from './vault-service'
 import { managedNativeExclusions } from './experimental-agents'
+import { MissingManifest, UnsafeIntegrityPath, verifyRoot, type RootVerification } from './integrity-verify'
 
-type ManifestEntry = { relativePath: string; sha256: string }
-type RootVerification = { checked: number; missing: string[]; changed: string[]; added: string[]; unreadable: string[] }
 type ReferenceVerification = { missing: string[]; changed: string[]; metadataDrift: string[]; checkedFiles: number }
 
 const severityRank: Record<CompatibilitySeverity, number> = { blocker: 0, warning: 1, unknown: 2, pass: 3 }
@@ -52,47 +51,6 @@ const collectRelativeFiles = async (root: string): Promise<string[]> => {
     }
   }
   return files.sort((left, right) => left.localeCompare(right, 'en'))
-}
-
-const parseManifest = async (manifestPath: string): Promise<ManifestEntry[]> => {
-  const raw = (await fs.readFile(manifestPath, 'utf8')).replace(/^\uFEFF/, '')
-  const rows: ManifestEntry[] = []
-  const seen = new Set<string>()
-  for (const [index, line] of raw.split(/\r?\n/).slice(1).entries()) {
-    if (!line.trim()) continue
-    const match = line.match(/^"((?:[^"]|"")*)","\d+","([A-Fa-f0-9]{64})"$/)
-    if (!match) throw new Error(`基线清单第 ${index + 2} 行格式无效：${line.slice(0, 120)}`)
-    const relativePath = match[1].replace(/""/g, '"')
-    const key = relativePath.replace(/\\/g, '/').toLowerCase()
-    if (seen.has(key)) throw new Error(`基线清单包含重复路径：${relativePath}`)
-    seen.add(key)
-    rows.push({ relativePath, sha256: match[2].toUpperCase() })
-  }
-  return rows
-}
-
-const verifyRoot = async (root: string, manifestPath: string): Promise<RootVerification> => {
-  const manifest = await parseManifest(manifestPath)
-  const expected = new Set(manifest.map((row) => row.relativePath.replace(/\\/g, '/').toLowerCase()))
-  const missing: string[] = []
-  const changed: string[] = []
-  const unreadable: string[] = []
-  for (let index = 0; index < manifest.length; index += 8) {
-    await Promise.all(manifest.slice(index, index + 8).map(async (row) => {
-      const filePath = path.join(root, row.relativePath)
-      if (!existsSync(filePath)) {
-        missing.push(row.relativePath)
-        return
-      }
-      try {
-        if (await hashFile(filePath) !== row.sha256) changed.push(row.relativePath)
-      } catch {
-        unreadable.push(row.relativePath)
-      }
-    }))
-  }
-  const added = (await collectRelativeFiles(root)).filter((relativePath) => !expected.has(relativePath.replace(/\\/g, '/').toLowerCase()))
-  return { checked: manifest.length, missing, changed, added, unreadable }
 }
 
 const verifyReferencedMod = async (mod: ReferencedModRoot): Promise<ReferenceVerification> => {
@@ -204,10 +162,6 @@ const analyzeFullVersion = async (config: FreezeConfig): Promise<{ findings: Int
   const findings: IntegrityFinding[] = []
   const results: Array<{ label: string; category: 'game' | 'mods'; result: RootVerification }> = []
   for (const target of targets) {
-    if (!existsSync(target.manifest)) {
-      findings.push(finding(`baseline-missing-${target.category}`, 'unknown', 'unverified', 'baseline', `${target.label}基线清单缺失`, target.manifest, `无法证明${target.label}内容是否仍为冻结时状态；这不等于文件已经损坏。`, '恢复清单文件，或从可信来源重新创建该冻结版本。', 'FULL-BASELINE-PRESENT', [target.manifest]))
-      continue
-    }
     try {
       const result = await verifyRoot(target.root, target.manifest)
       results.push({ label: target.label, category: target.category, result })
@@ -215,6 +169,16 @@ const analyzeFullVersion = async (config: FreezeConfig): Promise<{ findings: Int
         findings.push(finding('baseline-empty-game', 'unknown', 'unverified', 'baseline', '游戏基线清单为空', '游戏 SHA-256 清单没有任何文件记录。', '即使目录当前也为空，这份清单仍不足以证明存在一个完整可启动的游戏版本。', '从可信 Steam 安装或完整冻结版本重新创建该版本。', 'FULL-GAME-BASELINE-NONEMPTY', [target.manifest, target.root]))
       }
     } catch (error) {
+      if (error instanceof MissingManifest) {
+        findings.push(finding(`baseline-missing-${target.category}`, 'unknown', 'unverified', 'baseline', `${target.label}基线清单缺失`, target.manifest, `无法证明${target.label}内容是否仍为冻结时状态。`, '恢复清单文件，或从可信来源重新创建该冻结版本。', 'FULL-BASELINE-PRESENT', [target.manifest]))
+        continue
+      }
+      if (error instanceof UnsafeIntegrityPath) {
+        findings.push(finding(`unsafe-path-${target.category}`, 'blocker', 'confirmed', target.category,
+          target.label + '校验路径异常', error.message, '无法安全读取文件或确认目录范围。',
+          '请核对目录、文件链接和基线清单，确认后重新检查。', 'FULL-PATH-SAFETY', [target.manifest, target.root]))
+        continue
+      }
       findings.push(finding(`baseline-invalid-${target.category}`, 'unknown', 'unverified', 'baseline', `${target.label}基线无法读取`, error instanceof Error ? error.message : '清单解析失败。', `无法对${target.label}进行完整逐文件核对；这不等于文件已经损坏。`, '恢复有效清单，或重新创建该冻结版本。', 'FULL-BASELINE-VALID', [target.manifest]))
     }
   }
@@ -235,7 +199,7 @@ const analyzeFullVersion = async (config: FreezeConfig): Promise<{ findings: Int
   }
   for (const { label, category, result } of results) {
     if (result.missing.length) findings.push(finding(`${category}-missing`, 'blocker', 'confirmed', category, `${label}文件缺失`, `基线中的 ${result.missing.length} 个文件已不存在。`, `${label}可能无法启动，或运行内容不完整。`, '从可信备份恢复文件，或重新创建该版本。', 'FULL-FILE-PRESENT', result.missing))
-    if (result.changed.length) findings.push(finding(`${category}-changed`, 'blocker', 'confirmed', category, `${label}文件内容变化`, `${result.changed.length} 个文件的 SHA-256 与基线不同。`, `${label}已经不是冻结时的精确内容。`, '确认变化来源；需要可复现版本时从可信备份恢复。', 'FULL-FILE-HASH', result.changed))
+    if (result.changed.length) findings.push(finding(`${category}-changed`, 'blocker', 'confirmed', category, `${label}文件内容变化`, `${result.changed.length} 个文件的长度或 SHA-256 与基线不同。`, `${label}内容与冻结时的记录不一致。`, '确认变化来源，确保需要的版本可从可信备份恢复。', 'FULL-FILE-HASH', result.changed))
     if (result.added.length) findings.push(finding(`${category}-added`, 'warning', 'confirmed', category, `${label}目录出现新增文件`, `${result.added.length} 个文件不在冻结基线中。`, '新增内容可能参与加载，但不会被旧基线证明可信。', '确认这些文件是否为有意添加；否则移出并重新分析。', 'FULL-NO-UNTRACKED-FILES', result.added))
     if (result.unreadable.length) findings.push(finding(`${category}-unreadable`, 'blocker', 'confirmed', category, `${label}文件无法读取`, `${result.unreadable.length} 个文件存在但无法计算 SHA-256。`, '这些文件的内容无法验证，运行时也可能读取失败。', '检查权限、磁盘状态和占用进程后重新分析。', 'FULL-FILE-READABLE', result.unreadable))
   }

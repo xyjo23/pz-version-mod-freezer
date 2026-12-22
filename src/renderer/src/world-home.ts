@@ -2,10 +2,19 @@ import type { WorldRow } from '../../shared/world-library'
 import type { SaveEntry } from '../../shared/save-center'
 
 export type WorldAction = 'continue' | 'trial' | 'review' | 'saves' | 'repair' | 'mods'
+export type ChosenWorld = { target: string; path?: string; saveId?: string }
 export type Inventory =
   | { status: 'checking' }
   | { status: 'unavailable'; message: string }
   | { status: 'checked'; missing: string[]; ambiguous: string[] }
+
+// Guard, analysis and MOD tools report paths, while world and save pickers can
+// also supply a directory identity. A path-only echo must not discard that ID.
+export function chooseContext(previous: ChosenWorld | undefined, target: string, path?: string, saveId?: string) {
+  if (!path && !saveId) return undefined
+  if (!saveId && path && previous?.target === target && previous.path?.toLowerCase() === path.toLowerCase()) return previous
+  return { target, path, saveId }
+}
 
 // The list is already sorted by recency. Only an explicit choice takes
 // precedence over the active version. Never match on the display name.

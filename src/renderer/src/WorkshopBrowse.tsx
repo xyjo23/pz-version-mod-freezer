@@ -139,10 +139,23 @@ export function WorkshopDescription({ entry, disabled }: { entry: DownloadEntry;
           return
         }
         next = detail
+      } else if (trail.length > 1) {
+        // Refresh just the displayed child. Its public title and description
+        // are already verified, and navigation already did a local lookup.
+        const local = await window.vault.downloads.workshopRefresh(focus.id).catch(() => null)
+        const state = local?.id === focus.id && local.workshopId === focus.workshopId ? local.workshopState : undefined
+        next = { ...focus, workshopState: state ?? 'unknown' }
       }
       const required = await window.vault.downloads.workshopRequired(next.id)
       const parents = child ? trail : trail.slice(0, -1)
-      setTrail([...parents, { entry: next, required }])
+      // Returning to an earlier list should show the newly observed state
+      // without querying the parent or its other children again.
+      const updated = parents.map(step => ({ ...step, required: {
+        ...step.required,
+        items: step.required.items.map(item => item.workshopId === next.workshopId
+          ? { ...item, state: next.workshopState ?? 'unknown' } : item)
+      } }))
+      setTrail([...updated, { entry: next, required }])
     } catch {
       setError('无法读取项目，请重试。若结果已失效，请重新检索。')
     } finally { setLoading(false) }

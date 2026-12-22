@@ -103,8 +103,36 @@ async function setup(t: TestContext) {
     }
     for (const file of [...excluded, 'cache/Server', 'cache/console.txt']) await absent(path.join(root, file))
   }
-  return { api, managerRoot, base, home, config, versions, current, write, capture, checkCopy, files }
+  return { api, library, managerRoot, base, home, config, versions, current, write, capture, checkCopy, files }
 }
+
+test('同名世界替换后不会继承原绑定、最近备份、快照或环境差异，损坏的备份有提示', async t => {
+  const { library, api, managerRoot, current, capture, home, write } = await setup(t)
+  await library.bind(await current(), true)
+  const old = await capture('原世界')
+  assert.ok((await api.list(await current())).lastBackupAt)
+  await fs.rename(path.join(home, selected), path.join(managerRoot, 'old-save'))
+  await fs.cp(path.join(managerRoot, 'old-save'), path.join(home, selected), { recursive: true })
+  const replaced = await current()
+  const row = (await library.list()).worlds.find(world => world.key === replaced.key)!
+  assert.equal(row.binding, 'changed')
+  assert.equal(row.canContinue, false)
+  assert.match(row.reason, /存档目录/)
+  const local = await api.list(replaced)
+  assert.equal(local.lastBackupAt, undefined)
+  assert.match(local.warnings.join(' '), /同名备份/)
+  assert.equal(local.records.length, 0)
+  assert.equal((await api.list()).records[0].id, old.record.id)
+  const fresh = await capture('同路径新档')
+  assert.match(fresh.record.changes.join(' '), /首份/)
+  assert.notEqual(old.record.sourceSaveId, fresh.record.sourceSaveId)
+  await library.bind(await current(), true)
+  await write(managerRoot, 'save-backups/broken/backup.json', '{')
+  const rebound = await api.list(await current())
+  assert.ok(rebound.lastBackupAt)
+  assert.match(rebound.warnings.join(' '), /broken/)
+  assert.deepEqual(rebound.records.map(r => r.id), [fresh.record.id])
+})
 
 test('完整快照只收录指定单机世界，保留游戏、配置、未启用 MOD 和两代清单差异', async t => {
   const { api, capture, checkCopy, home, write, managerRoot } = await setup(t)
