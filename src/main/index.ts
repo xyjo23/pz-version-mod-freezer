@@ -21,6 +21,8 @@ import { createModDownloads } from './mod-download-service'
 import { workshopImpact } from './workshop-impact'
 import { createPackageManager } from './mod-package-service'
 import { createWorldLibrary } from './world-library'
+import { createWorldSnapshots } from './world-snapshots'
+import { createModRepair } from './mod-repair'
 import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, isVaultTaskActive, preservation } from './preservation-service'
 
 import { launchGuard } from './launch-guard-service'
@@ -169,6 +171,27 @@ app.whenReady().then(() => {
     }
   })
   const tasks = createTaskCenter(base, downloads)
+  const snapshots = createWorldSnapshots({ base, managerRoot, versions: listVersionsReadOnly, check: checkGameStopped })
+  ipcMain.handle('snapshots:list', (_, ref) => snapshots.list(ref))
+  ipcMain.handle('snapshots:preview', (_, action) => exclusiveTask(() =>
+    tasks.run('preservation', '预览世界环境', () => snapshots.preview(action))))
+  ipcMain.handle('snapshots:apply', (_, token) => exclusiveTask(() =>
+    tasks.run('preservation', '复制并核验世界环境', control => snapshots.apply(token, control.progress))))
+  const modRepair = createModRepair({
+    base, versions: listVersionsReadOnly, target: fullTarget, check: checkGameStopped,
+    checkThin: assertNoThinReferences, after: refreshModCount, steam: workshopLocations,
+    downloads: downloads.list, packageFor, snapshots: snapshots.sources
+  })
+  ipcMain.handle('mod-repair:scan', (_, target, options) => exclusiveTask(() =>
+    tasks.run('analysis', '扫描缺失和损坏的 MOD', () => modRepair.scan(target, options))))
+  ipcMain.handle('mod-repair:preview', (_, target, request) => exclusiveTask(() =>
+    tasks.run('analysis', '预览 MOD 修复', () => modRepair.preview(target, request))))
+  ipcMain.handle('mod-repair:apply', (_, target, token, confirmed) => exclusiveTask(() =>
+    tasks.run('preservation', '修复 MOD', () => modRepair.apply(target, token, confirmed === true))))
+  ipcMain.handle('mod-repair:undo', (_, target, id) => exclusiveTask(() =>
+    tasks.run('preservation', '撤回 MOD 修复', () => modRepair.undo(target, id))))
+  ipcMain.handle('mod-repair:recover', (_, target, id) => exclusiveTask(() =>
+    tasks.run('preservation', '恢复中断的 MOD 修复', () => modRepair.recover(target, id))))
   const overlay = createGameOverlay()
   ipcMain.handle('overlay:configure', (_, enabled, secondary) => overlay.configure(enabled, secondary))
   ipcMain.handle('overlay:preview', () => overlay.preview())

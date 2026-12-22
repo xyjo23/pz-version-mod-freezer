@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.22.0-preview.1 - 2026-12-22
+
+- Include the 0.21 single-player world snapshots, multi-generation history, verified restore to a new full version and independent trial copies. Trial sessions require explicit launch confirmation.
+- Check missing, damaged and dependent mods from a save, the default list or a single Mod ID. Preview repairs from same-build copies and snapshots, with optional local Workshop and ZIP sources.
+- Back up and validate batch repairs, undo the latest batch and recover interrupted transactions before launch. Keep subscriptions and save load orders unchanged.
+
 ## 0.20.0-preview.2 - 2026-12-21
 
 - Choose a managed world from the dashboard, back it up, bind its environment and continue through the launch guard. Keep ordinary launch separate and reject shared game directories or leftover menu scripts for direct resume.

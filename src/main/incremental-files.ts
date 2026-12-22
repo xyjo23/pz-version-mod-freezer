@@ -38,7 +38,11 @@ export const checkedDirectory = async (root: string, optional = false): Promise<
 
 // A staged download may have replaced only part of the catalog if the
 // launcher was killed. Do not launch or start a new MOD transaction over it.
-export async function assertPackagesSettled(root: string) {
+export async function assertPackagesSettled(root: string, allowModRepair = false) {
+  const mods = path.join(root, 'reports', 'mod-repair')
+  if (!allowModRepair && await checkedDirectory(mods, true) && await inspectPath(path.join(mods, 'pending.json'))) {
+    throw new Error('检测到未完成的 MOD 修复，请在维护工具的 MOD 修复中恢复。' + mods)
+  }
   const thin = path.join(root, 'metadata', 'thin-maintenance-pending.json')
   if (await checkedDirectory(path.dirname(thin), true) && await inspectPath(thin)) {
     throw new Error('存在未完成的薄版维护，请核对维护备份。' + thin)

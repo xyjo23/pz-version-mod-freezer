@@ -7,6 +7,8 @@ export type WorldRow = WorldRef & {
   versionName: string
   buildId: string
   target: string
+  savePath: string
+  copy?: 'trial' | 'restore'
   contextPath: string | null
   modCount: number
   binding: 'none' | 'current' | 'changed'

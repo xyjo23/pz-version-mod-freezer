@@ -30,7 +30,7 @@ const exclusive = async <T>(input: IncrementalTarget, operation: (target: Target
   }
 }
 
-export const resolveTarget = async ({ managerRoot, config }: IncrementalTarget): Promise<Target> => {
+export const resolveTarget = async ({ managerRoot, config }: IncrementalTarget, allowModRepair = false): Promise<Target> => {
   const root = config.FreezeRoot
   const version = config.Version ?? ''
   if (!same(config.ManagerRoot, managerRoot) || !same(path.dirname(root), path.join(managerRoot, 'frozen')) ||
@@ -45,7 +45,7 @@ export const resolveTarget = async ({ managerRoot, config }: IncrementalTarget):
   await checkedDirectory(config.GamePath)
   await checkedDirectory(mods, true)
   await checkedDirectory(journal, true)
-  await assertPackagesSettled(root)
+  await assertPackagesSettled(root, allowModRepair)
   const key = sha(JSON.stringify([keyOf(root), version, config.BuildID, config.GameJarSHA256, config.Created]))
   return { root, mods, baseline, journal, version, key }
 }

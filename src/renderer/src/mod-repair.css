@@ -1,0 +1,28 @@
+.mod-repair code { user-select: text; white-space: pre-wrap; }
+.mod-repair .mr-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 10px 22px;
+  align-items: center;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--field);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.mod-repair .mr-row + .mr-row { margin-top: 7px; }
+.mod-repair .mr-row > * { min-width: 0; }
+.mod-repair .mr-row:has(:checked) { border-color: var(--lime); }
+.mod-repair .mr-pick, .mod-repair .mr-diff { display: flex; align-items: center; gap: 8px; }
+.mod-repair .mr-pick > span { flex-shrink: 0; color: var(--tone-warning); font-size: 12px; }
+.mod-repair .mr-pick:has(:enabled) { cursor: pointer; }
+.mod-repair .mr-diff { flex-wrap: wrap; color: var(--lime-bright); }
+.mod-repair .mr-meta { color: var(--muted); font-size: 12px; }
+.mod-repair .mr-row select { text-overflow: ellipsis; }
+.mod-repair .mr-row input { margin: 0; }
+.mod-repair .pv-actions .pv-ack { margin: 0; }
+.mod-repair .pv-plan { scroll-margin-block: 16px; }
+@media (max-width: 1000px) {
+  .mod-repair .mr-row { grid-template-columns: minmax(0, 1fr); }
+}

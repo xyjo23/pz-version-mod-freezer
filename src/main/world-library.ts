@@ -19,10 +19,10 @@ const optional = async (file: string) => {
 const parse = (contents: Buffer) => JSON.parse(contents.toString('utf8').replace(/^\uFEFF/, ''))
 const same = (a?: string, b?: string) => !!a && !!b && path.relative(a, b) === ''
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e)
-const modCount = (file: Buffer | null) => new Set(
-  [...(file?.toString('utf8') ?? '').matchAll(/^\s*mod\s*=\s*([^,\r\n]+)/gim)]
-    .map(match => normalizeModId(match[1])).filter(Boolean)
-).size
+export const worldModIds = (file: Buffer | null) => [...new Set(
+  [...(file?.toString('utf8').replace(/^\uFEFF/, '') ?? '').matchAll(/^[ \t]*mods?[ \t]*=[ \t]*([^\r\n]+)/gim)]
+    .flatMap(match => match[1].split(/[;,]/)).map(normalizeModId).filter(Boolean)
+)]
 
 // Hash the registered environment, not every game file on every visit. The
 // normal launch guard independently verifies actual content and selected mods.
@@ -58,6 +58,8 @@ async function scan(base: string, versions: Version[], onlyRoot?: string) {
       const saves = await listSaves(path.join(v.cachePath, 'Saves'), warnings)
       if (!saves.length) continue
       const env = await environment(base, v)
+      const provenance = await optional(path.join(root, 'metadata', 'world-copy.json'))
+      const copy = provenance && parse(provenance)
       for (const save of saves) {
         if (/^Multiplayer/i.test(save.mode)) continue
         try {
@@ -81,11 +83,13 @@ async function scan(base: string, versions: Version[], onlyRoot?: string) {
           const state = !binding?.digest ? 'none' : binding.digest === digest ? 'current' : 'changed'
           if (state === 'changed') reason = '绑定后版本、运行设置或 MOD 清单已变化，请先检查，再重新绑定或解绑。'
           const row: WorldRow = {
-            name: save.name, mode: save.mode, modifiedAt: save.modifiedAt,
+            name: save.name, mode: save.mode, modifiedAt: save.modifiedAt, savePath: save.folder,
             version: v.version, versionName: v.name, buildId: v.buildId ?? '', target: root,
             contextPath: contents ? context : null, key, revision: hash(save.id, digest, binding),
             binding: state, boundAt: binding?.digest ? binding.date : undefined,
-            modCount: modCount(contents), canContinue: !reason, reason
+            copy: copy?.mode === save.mode && copy.name === save.name && ['trial', 'restore'].includes(copy.action)
+              ? copy.action : undefined,
+            modCount: worldModIds(contents).length, canContinue: !reason, reason
           }
           entries.push({ row, saveId: save.id, digest, version: v, intent })
         } catch (e) { warnings.push(v.name + ' / ' + save.name + ' · ' + errorText(e)) }
@@ -95,7 +99,13 @@ async function scan(base: string, versions: Version[], onlyRoot?: string) {
   return { entries, warnings }
 }
 
-async function resolveWorld(base: string, versions: Version[], ref: WorldRef, onlyRoot?: string) {
+export async function copiedWorld(base: string, version: Version) {
+  const { entries, warnings } = await scan(base, [version])
+  if (entries.length !== 1) throw new Error(warnings.join(' ') || '未能识别独立世界副本。')
+  return entries[0].row
+}
+
+export async function resolveWorld(base: string, versions: Version[], ref: WorldRef, onlyRoot?: string) {
   const { entries } = await scan(base, versions, onlyRoot)
   const selected = entries.filter(item => item.row.key === ref?.key)
   if (selected.length !== 1 || selected[0].row.revision !== ref.revision) throw new Error('世界、环境或绑定已变化，请刷新世界列表。')

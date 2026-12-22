@@ -60,7 +60,9 @@ export async function exerciseWorlds({ js, click, until, capture, root, target, 
   await capture('world-analysis')
   await click('.profile-capture-grid .primary')
   await until("!!document.querySelector('.profile-card')")
-  await click('.world-route button:nth-of-type(2)')
+  // This row also offers MOD repair for managed saves. Select the named
+  // action so a new tool cannot silently redirect the guard regression.
+  await js("Array.from(document.querySelectorAll('.world-route button')).find(b=>b.textContent.trim()==='启动检查').click()")
   await chosen('.la-context select')
   await capture('world-guard')
   await click('[data-nav=mods]')

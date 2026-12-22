@@ -252,6 +252,14 @@ const run = async () => {
   await until("location.href.includes('app.asar/out/renderer/') && typeof window.vault?.preservation?.getSaves === 'function'")
   await click('.onboarding-actions .primary-button')
   assert.ok(await js("typeof window.vault.runAction === 'undefined' && typeof window.vault.guard.launch === 'function'"))
+  if (process.argv.includes('--snapshots')) {
+    const { exerciseWorldSnapshots } = await import('./world-snapshots-packaged-fixture.mjs')
+    return exerciseWorldSnapshots({ js, click, until, capture, root, target, write })
+  }
+  if (process.argv.includes('--mod-repair')) {
+    const { exerciseModRepair } = await import('./mod-repair-packaged-fixture.mjs')
+    return exerciseModRepair({ js, click, until, capture, root, target, write })
+  }
   if (process.argv.includes('--home')) {
     const { exerciseHome } = await import('./home-packaged-fixture.mjs')
     return exerciseHome({ js, click, until, capture, root, target, write })

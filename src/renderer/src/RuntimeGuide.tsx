@@ -4,7 +4,7 @@ import type { FreezeVersionSummary, LauncherSnapshot, SteamInstallation } from '
 import './RuntimeGuide.css'
 
 export type GuideAction = 'choose' | 'setup' | 'guard' | 'settings' | 'versions' | 'version-control'
-  | 'saves' | 'targeted' | 'integrity' | 'compatibility' | 'repair' | 'thin' | 'dedup'
+  | 'saves' | 'targeted' | 'integrity' | 'compatibility' | 'repair' | 'mod-repair' | 'thin' | 'dedup'
   | 'memory' | 'mods' | 'zombiebuddy' | 'sessions' | 'downloads'
 
 type Navigation = { open(action: GuideAction): void }
@@ -108,7 +108,7 @@ export function RuntimeMaintenance({ snapshot, active, label, open }: Maintenanc
     { title: '游戏文件缺失或引用失效', Icon: HardDrive, detail: files.detail,
       links: files.link[0] === 'integrity' ? [files.link] : [files.link, ['integrity', '完整性分析']] },
     { title: 'MOD 缺失、冲突或顺序异常', Icon: Layers, detail: '先查看当前世界的依赖与来源，再补齐缺项或调整顺序。',
-      links: [['compatibility', '兼容性分析'], ['mods', 'MOD 中心'], ['downloads', '查找 MOD']] },
+      links: [['mod-repair', 'MOD 修复'], ['compatibility', '兼容性分析'], ['mods', 'MOD 中心'], ['downloads', '查找 MOD']] },
     { title: '存档打不开或需要回退', Icon: Database, detail: '在存档中心核对世界与备份时间。恢复前请先保护当前进度。',
       links: snapshot?.managerRoot ? [['saves', '存档中心']] : [['choose', '选择管理目录']] },
     { title: '启动闪退或卡在加载页', Icon: Activity, detail: '查看本次会话的异常与上次正常启动的差异，再重新检查启动条件。',

@@ -63,6 +63,23 @@ async function readRecord(file: string, key: string): Promise<ReadResult> {
   return { digest, data: null, damaged: true }
 }
 
+export async function snapshotHeap(base: string, config: FreezeConfig) {
+  const { dir, current, key } = storage(base, config)
+  if (!await checkedDirectory(dir, true)) return null
+  const record = await readRecord(current, key)
+  if (record.damaged) throw new Error(damagedMessage)
+  return record.data?.heap ?? null
+}
+
+export async function installSnapshotHeap(base: string, config: FreezeConfig, heap: HeapSettings) {
+  const { dir, current, key } = storage(base, config)
+  if (heapIssue(heap, Number.MAX_SAFE_INTEGER)) throw new Error(damagedMessage)
+  await checkedDirectory(path.dirname(dir), true)
+  await fs.mkdir(path.dirname(dir), { recursive: true })
+  await fs.mkdir(dir)
+  await fs.writeFile(current, encode(key, heap), { flag: 'wx' })
+}
+
 async function gameDefaults(config: FreezeConfig): Promise<RuntimeStatus['defaults']> {
   try {
     const file = path.join(config.GamePath, 'ProjectZomboid64.json')

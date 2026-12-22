@@ -18,9 +18,9 @@ const logLabels: Record<SessionEvidence['kind'], string> = {
 }
 
 type Nav = { back: () => void; sessions: () => void; mods: () => void; analysis: () => void }
-type GuardProps = Nav & { initialPath?: string; resume?: import('../../shared/world-library').WorldRef; select(path?: string): void; quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void }
+type GuardProps = Nav & { initialPath?: string; resume?: import('../../shared/world-library').WorldRef; select(path?: string): void; quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void; repairMods?: (path: string) => void }
 
-export function GuardWorkspace({ initialPath, resume, select, quick, search, label, back, sessions, mods, analysis, launched, changed }: GuardProps) {
+export function GuardWorkspace({ initialPath, resume, select, quick, search, label, back, sessions, mods, analysis, launched, changed, repairMods }: GuardProps) {
   const [report, setReport] = useState<LaunchGuardReport>()
   const [busy, setBusy] = useState('正在检查游戏身份、文件和 MOD 清单…')
   const [error, setError] = useState('')
@@ -121,6 +121,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
         {report.requiresAcknowledgement && report.canLaunch && <label className="la-accept"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} />我已核对下方风险，确认按当前配置启动</label>}
         <div className="la-row"><button data-guard-launch className="la-main" disabled={!report.canLaunch || (report.requiresAcknowledgement && !accepted)} onClick={() => void launch()}><Play />{report.resume ? '复检并继续世界' : '复检并启动'}</button>
           <button className="la-link" onClick={mods}>打开 MOD 中心<ChevronRight /></button><button className="la-link" onClick={analysis}>维护工具<ChevronRight /></button>
+          {repairMods && report.context?.kind === 'save' && <button className="la-link" data-guard-mod-repair onClick={() => repairMods(report.context!.path)}>检查并修复 MOD<ChevronRight /></button>}
           {fixed && <button className="la-link" onClick={() => void fix(true)}><RotateCcw />撤销清单修复</button>}</div>
       </article>
       {!!report.context?.missingModIds.length && <article className="la-card"><h2>查找缺失 MOD</h2>

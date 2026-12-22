@@ -56,6 +56,7 @@ import { IncrementWorkspace, SaveWorkspace } from './Preservation'
 import { ServerWorkspace } from './ServerWorkspace'
 import { ShareV2Workspace } from './ShareV2Workspace'
 import { GameRepairWorkspace } from './GameRepairWorkspace'
+import { ModRepairWorkspace } from './ModRepairWorkspace'
 import { ThinMaintenanceWorkspace } from './ThinMaintenanceWorkspace'
 import { contextLabel } from './WorldOrder'
 import { WorldLibrary } from './WorldLibrary'
@@ -637,7 +638,7 @@ const hasModCenterIssue = (mod: ModCenterEntry): boolean => (
   mod.flags.duplicateModId || mod.flags.unresolved || mod.flags.incompleteEvidence || mod.dependencies.missingRequired.length > 0 || mod.dependencies.activeIncompatible.length > 0
 )
 
-type WorldView = 'mods' | 'analysis' | 'guard'
+type WorldView = 'mods' | 'analysis' | 'guard' | 'mod-repair'
 type WorldLinks = { scope?: string; select(path?: string): void; route(view: WorldView, path?: string): void }
 
 const ModCenterWorkspace = ({ scope, select, route, search }: WorldLinks & { search(id: string): void }): React.JSX.Element => {
@@ -859,7 +860,7 @@ export const App = (): React.JSX.Element => {
   const [showTerminal, setShowTerminal] = useState(() => previewMode?.get('terminal') === 'open' || window.localStorage.getItem('pz-vault-show-terminal') === 'true' || window.localStorage.getItem('pz-vault-show-recent-activity') === 'true')
   const [showVersionRadar, setShowVersionRadar] = useState(() => previewMode?.get('versionView') === 'radar' || window.localStorage.getItem('pz-vault-version-registry-view') === 'radar')
   const [steam, setSteam] = useState<SteamInstallation | null>(null)
-  const [maintenanceSection, setMaintenanceSection] = useState<'version-control' | 'integrity' | 'share' | 'saves' | 'increment' | 'servers' | 'shareV2' | 'dedup' | 'thin' | 'repair' | 'memory' | 'targeted'>('version-control')
+  const [maintenanceSection, setMaintenanceSection] = useState<'version-control' | 'integrity' | 'share' | 'saves' | 'increment' | 'servers' | 'shareV2' | 'dedup' | 'thin' | 'repair' | 'mod-repair' | 'memory' | 'targeted'>('version-control')
   const [shareSource, setShareSource] = useState<{ target: string; server?: string }>()
   const [migrationMode, setMigrationMode] = useState<MigrationMode>('SafeCopy')
   const [migrationSourceType, setMigrationSourceType] = useState<MigrationSourceType>('Steam')
@@ -1244,7 +1245,11 @@ export const App = (): React.JSX.Element => {
   }
   const routeWorld = (view: WorldView, path?: string) => {
     selectWorld(path)
-    if (view === 'analysis') {
+    if (view === 'mod-repair') {
+      requestQuick(false)
+      setMaintenanceSection('mod-repair')
+      navigateTo('maintenance')
+    } else if (view === 'analysis') {
       setMaintenanceSection('integrity')
       navigateTo('maintenance')
       void runCompatibilityAnalysis(path ?? '')
@@ -1267,20 +1272,20 @@ export const App = (): React.JSX.Element => {
     await refresh()
   }
 
-  const openWorld = async ({ key, revision }: WorldRow, action: 'continue' | 'review' | 'saves') => {
+  const openWorld = async ({ key, revision }: WorldRow, action: 'continue' | 'trial' | 'review' | 'saves') => {
     const serial = ++openWorldSerial.current
     const ref = { key, revision }
-    const selected = await window.vault.worlds.prepare(ref, action)
+    const selected = await window.vault.worlds.prepare(ref, action === 'trial' ? 'continue' : action)
     if (serial !== openWorldSerial.current) { await refresh(); return }
     await refreshPreservation()
     if (serial !== openWorldSerial.current) return
-    if (action === 'continue' && (!selected.contextPath || !selected.canContinue)) {
+    if ((action === 'continue' || action === 'trial') && (!selected.contextPath || !selected.canContinue)) {
       throw new Error('选定世界已不可用，请刷新并重新选择。')
     }
     setChosenWorld(selected.contextPath ? { target: selected.target, path: selected.contextPath } : undefined)
     if (action === 'saves') return openSaveCenter()
-    setResume(action === 'continue' ? ref : undefined)
-    requestQuick(action === 'continue' && quickStart)
+    setResume(action === 'continue' || action === 'trial' ? ref : undefined)
+    requestQuick(action === 'continue' && !selected.copy && quickStart)
     navigateTo('guard')
   }
 
@@ -1449,7 +1454,7 @@ export const App = (): React.JSX.Element => {
             <>
               <section className="page-heading enter"><div><span className="eyebrow">PROJECT ZOMBOID / BUILD VAULT</span><h1>幸存者控制台</h1><p>查看当前隔离环境，并从这里开始游戏。</p></div>{environmentButton}</section>
               {snapshot && <RuntimeGuide snapshot={snapshot} versions={versions} steam={steam} saveProtection={saveProtection} open={guideAction} />}
-              {snapshot && <WorldLibrary target={workspaceTarget} onOpen={openWorld} />}
+              {snapshot && <WorldLibrary target={workspaceTarget} onOpen={openWorld} changed={refreshPreservation} />}
               {!snapshot ? (
                 <div className="loading-state"><LoaderCircle className="spin" />正在读取环境</div>
               ) : snapshot.activeSource === 'Steam' ? steam?.detected ? (
@@ -1484,6 +1489,7 @@ export const App = (): React.JSX.Element => {
           ) : activeView === 'guard' ? (
             <GuardWorkspace key={workspaceTarget} initialPath={worldPath} resume={resume} select={selectWorld} quick={quickRequested} search={id => navigateTo('downloads', id)} label={currentDisplayName} back={() => navigateTo('console')} sessions={() => navigateTo('sessions')}
               mods={() => navigateTo('mods')} analysis={() => routeWorld('analysis', worldPath)}
+              repairMods={isSteamCurrent ? undefined : path => routeWorld('mod-repair', path)}
               changed={() => { void refreshPreservation() }}
               launched={result => { setLastResult(result); void refresh() }} />
           ) : activeView === 'sessions' ? (
@@ -1510,6 +1516,7 @@ export const App = (): React.JSX.Element => {
                 <button data-utility="dedup" className={maintenanceSection === 'dedup' ? 'active' : ''} onClick={() => setMaintenanceSection('dedup')}><Database />去重仓库</button>
                 <button data-utility="thin" className={maintenanceSection === 'thin' ? 'active' : ''} onClick={() => setMaintenanceSection('thin')}><Boxes />薄版维护</button>
                 <button data-utility="repair" className={maintenanceSection === 'repair' ? 'active' : ''} onClick={() => setMaintenanceSection('repair')}><Wrench />游戏补缺</button>
+                <button data-utility="mod-repair" className={maintenanceSection === 'mod-repair' ? 'active' : ''} onClick={() => setMaintenanceSection('mod-repair')}><Wrench />MOD 修复</button>
                 <button data-utility="memory" className={maintenanceSection === 'memory' ? 'active' : ''} onClick={() => setMaintenanceSection('memory')}><MemoryStick />Java 内存</button>
                 <button data-utility="targeted" className={maintenanceSection === 'targeted' ? 'active' : ''} onClick={() => setMaintenanceSection('targeted')}><Activity />定向维护</button>
               </div>
@@ -1519,6 +1526,10 @@ export const App = (): React.JSX.Element => {
                 <RuntimeMemory target={workspaceTarget} label={currentDisplayName} />
               ) : maintenanceSection === 'thin' ? (
                 <ThinMaintenanceWorkspace key={snapshot?.managerRoot} changed={refreshPreservation} />
+              ) : maintenanceSection === 'mod-repair' ? (
+                <ModRepairWorkspace key={workspaceTarget} target={workspaceTarget} label={currentDisplayName}
+                  scope={worldPath && /[\\/]mods\.txt$/i.test(worldPath) ? worldPath : undefined}
+                  search={id => navigateTo('downloads', id)} changed={refreshPreservation} />
               ) : maintenanceSection === 'repair' ? (
                 <GameRepairWorkspace key={workspaceTarget} target={workspaceTarget} versions={versions} changed={refreshPreservation}
                   openMigration={() => { setMigrationMode('SafeCopy'); setMigrationPreview(null); setMaintenanceSection('version-control') }} />
@@ -1563,6 +1574,8 @@ export const App = (): React.JSX.Element => {
                         .map(item => <option value={item.path} key={item.path}>{contextLabel(item)}</option>)}
                     </select> : <code>{worldPath?.split(/[\\/]/).slice(-3).join(' / ')}</code>}
                     <button className="secondary-button" onClick={() => routeWorld('mods', worldPath)}>MOD 排序</button>
+                    {!isSteamCurrent && worldPath && /[\\/]mods\.txt$/i.test(worldPath) &&
+                      <button className="secondary-button" onClick={() => routeWorld('mod-repair', worldPath)}>MOD 修复</button>}
                     <button className="secondary-button" onClick={() => routeWorld('guard', worldPath)}>启动检查</button>
                     {!compatibilityReport && <button className="secondary-button" onClick={() => { selectWorld(undefined); void runCompatibilityAnalysis('') }}>重新发现清单</button>}
                   </section>}

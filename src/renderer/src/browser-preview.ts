@@ -69,6 +69,14 @@ export const installBrowserPreviewApi = (): void => {
       }),
       preview: previewOnly, apply: previewOnly
     },
+    worldSnapshots: {
+      list: async () => ({ records: [], warnings: [] }),
+      preview: previewOnly, apply: previewOnly
+    },
+    modRepair: {
+      scan: async () => ({ revision: '', contexts: [], issues: [], warnings: [], last: null }),
+      preview: previewOnly, apply: previewOnly, undo: previewOnly, recover: previewOnly
+    },
     worlds: {
       list: async () => ({ worlds: [], warnings: [] }),
       bind: async () => { throw new Error('请使用桌面版管理世界。') },

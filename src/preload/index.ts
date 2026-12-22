@@ -3,6 +3,18 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { VaultApi } from '../shared/types'
 
 const api: VaultApi = {
+  worldSnapshots: {
+    list: ref => ipcRenderer.invoke('snapshots:list', ref),
+    preview: request => ipcRenderer.invoke('snapshots:preview', request),
+    apply: token => ipcRenderer.invoke('snapshots:apply', token)
+  },
+  modRepair: {
+    scan: (target, options) => ipcRenderer.invoke('mod-repair:scan', target, options),
+    preview: (target, request) => ipcRenderer.invoke('mod-repair:preview', target, request),
+    apply: (target, token, confirmed) => ipcRenderer.invoke('mod-repair:apply', target, token, confirmed),
+    undo: (target, id) => ipcRenderer.invoke('mod-repair:undo', target, id),
+    recover: (target, id) => ipcRenderer.invoke('mod-repair:recover', target, id)
+  },
   worlds: {
     list: () => ipcRenderer.invoke('worlds:list'),
     bind: (ref, enabled) => ipcRenderer.invoke('worlds:bind', ref, enabled),

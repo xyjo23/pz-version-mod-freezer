@@ -800,6 +800,8 @@ export type CompatibilityReport = {
 
 export type VaultApi = {
   worlds: import('./world-library').WorldApi
+  worldSnapshots: import('./world-snapshots').WorldSnapshotApi
+  modRepair: import('./mod-repair').ModRepairApi
   runtime: import('./runtime-settings').RuntimeApi
   agents: import('./experimental-agents').AgentApi
   zombieBuddy: import('./zombiebuddy').ZombieApi
