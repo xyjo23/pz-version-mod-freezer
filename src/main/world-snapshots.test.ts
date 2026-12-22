@@ -129,6 +129,28 @@ test('完整快照只收录指定单机世界，保留游戏、配置、未启�
   await checkCopy(payload(first.record))
 })
 
+test('保留 B42 已知 MOD 设置和本世界技能日志，排除同名异模式、联机和未知私有数据', async t => {
+  const { api, home, capture, current, write } = await setup(t)
+  const store = 'cache/mod_storage/'
+  const journal = store + 'skillrecoveryjournal/SkillRecoveryJournal/'
+  const included = [store + 'crossed/Crossed-first-restart.txt', store + 'modernstatus/ModernStatusConfig2.txt',
+    journal + 'Sandbox/河畔/SinglePlayer.json']
+  const excluded = [journal + 'Sandbox/邻居/SinglePlayer.json', journal + 'Apocalypse/河畔/SinglePlayer.json',
+    journal + 'Multiplayer/河畔/SinglePlayer.json', store + 'crossed/private.txt', store + 'other/trust.json']
+  for (const file of [...included, ...excluded]) await write(home, file, file)
+  const { record } = await capture()
+  const restore = await api.preview({ action: 'restore', id: record.id, label: '' })
+  const restored = await api.apply(restore.token)
+  const trial = await api.preview({ action: 'trial', ref: await current(), label: '' })
+  const copy = await api.apply(trial.token)
+  for (const root of [payload(record), restored.path, copy.path]) {
+    for (const file of included) assert.equal(await read(root, file), file)
+    for (const file of excluded) await absent(path.join(root, file))
+  }
+  await write(home, store + 'cleanui/CleanUIConfig.txt/private', 'not a config file')
+  await assert.rejects(capture(), /文件缺失、链接或类型异常/)
+})
+
 test('移除来源后，仍可从归档恢复独立完整版本并重新识别世界', async t => {
   const { api, capture, home, managerRoot, versions, checkCopy, write } = await setup(t)
   const { record } = await capture()

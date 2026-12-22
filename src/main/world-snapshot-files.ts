@@ -13,6 +13,18 @@ const settings = /^(options\.ini|version\.txt|Lua|Sandbox Presets|ModOptions|mod
 const windows = (relative: string) => relative.split(path.sep).join('\\')
 const order = (a: string, b: string) => a < b ? -1 : a === b ? 0 : 1
 
+// B42 stores both global preferences and data for several worlds under
+// mod_storage. Do not recursively copy arbitrary plugin data or trust records.
+const sharedModSettings = [
+  'chuckleberryfinnalertsystem/chuckleberryFinn_moddingAlerts.txt',
+  'cleanhotbar/CleanHotbarConfig.txt', 'cleanui/CleanUIConfig.txt',
+  'crossed/Crossed-first-restart.txt', 'crossed/CrossedMenuTrack.txt',
+  'minihealthpanel/Mini_health_conf.ini', 'modtag/ModTag.migrated',
+  ...['', '1', '2', '3'].map(slot => 'modernstatus/ModernStatusConfig' + slot + '.txt'),
+  'theshortcut/ShortcutConfig.txt', 'twistbettercharacterinfo/TTF_BCI_AvatarSettings.txt',
+  'twistmapimprovements/TTF_MapInkPanelPosition.txt'
+]
+
 // Only descend through a registered game, the selected single-player world
 // and local settings. Archives are scanned in full, including unexpected files.
 export async function snapshotLayout(input: { archive: string } | {
@@ -24,9 +36,10 @@ export async function snapshotLayout(input: { archive: string } | {
   function addDir(relative: string) {
     for (let dir = relative; dir && dir !== '.'; dir = path.dirname(dir)) directories.add(dir)
   }
-  async function add(source: string, relative: string, linked = false) {
+  async function add(source: string, relative: string, linked = false, optionalFile = false) {
     const info = await inspectPath(source)
-    if (info?.isDirectory()) {
+    if (!info && optionalFile) return
+    if (info?.isDirectory() && !optionalFile) {
       addDir(relative)
       queue.push({ source, relative, linked })
     } else {
@@ -54,6 +67,16 @@ export async function snapshotLayout(input: { archive: string } | {
       assertSegment(file)
       if (mods) await checkedDirectory(path.join(cache, file))
       await add(path.join(cache, file), path.join('cache', mods ? 'mods' : file), mods)
+    }
+    const storage = path.join(cache, 'mod_storage')
+    if (await checkedDirectory(storage, true)) {
+      const journal = path.join('skillrecoveryjournal', 'SkillRecoveryJournal', mode, name, 'SinglePlayer.json')
+      for (const file of [...sharedModSettings, journal]) {
+        const source = path.join(storage, file)
+        if (await checkedDirectory(path.dirname(source), true)) {
+          await add(source, path.join('cache', 'mod_storage', file), false, true)
+        }
+      }
     }
     if (await checkedDirectory(agents, true)) await add(agents, path.join('components', 'agents'))
   }

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.22.0-preview.3 - 2026-12-22
+
+- Preserve known B42 MOD preferences, the Project Crossed restart marker and the selected world's single-player Skill Recovery Journal data in new snapshots and trials.
+- Test that neighboring worlds, other game modes, multiplayer and unrelated plugin files stay outside the archive.
+
 ## 0.22.0-preview.2 - 2026-12-22
 
 - Add warm paper and deep ocean window themes with palette previews, persistent selection and distinct status colors. Retain the existing dark, light and system choices.
