@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { createWriteStream, promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 
 import { ZipFile } from 'yazl'
 
@@ -11,6 +12,8 @@ import type { GameIdentity } from '../shared/types'
 import { buildModCatalog, persistModCatalog } from './mod-catalog'
 import { discoverLocalMods } from './mod-resolver'
 import { buildModCenterSnapshot } from './mod-center-model'
+import { verifyRoot } from './integrity-verify'
+import { ScanDigests } from './scan-digests'
 
 const write = async (filePath: string, contents: string | Buffer): Promise<void> => {
   await fs.mkdir(path.dirname(filePath), { recursive: true })
@@ -53,6 +56,90 @@ const identity: GameIdentity = {
   version: '42.22.2', revision: 'fixture-revision', buildId: 'fixture-build', jarSha256: 'GAME-JAR', status: 'verified',
   source: 'binary', cachedVersion: '42.22.2', cachedRevision: 'fixture-revision', evidence: ['fixture']
 }
+
+const scanFixture = async (t: TestContext) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-catalog-scan-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const modsRoot = path.join(root, 'mods')
+  const content = path.join(modsRoot, 'Sample', '42', 'item.txt')
+  const manifest = path.join(root, 'mods.csv')
+  await write(path.join(modsRoot, 'Sample', '42', 'mod.info'), 'id=Sample\n')
+  await write(content, 'old')
+  const digest = createHash('sha256').update('old').digest('hex')
+  await write(manifest, '"RelativePath","Length","SHA256"\n"Sample/42/item.txt","3","' + digest + '"\n')
+  const mods = await discoverLocalMods(modsRoot, identity.version)
+  const verify = (scan: ScanDigests) => verifyRoot(modsRoot, manifest, scan)
+  const build = (scan?: ScanDigests) => buildModCatalog({
+    game: identity, mods, catalogPath: path.join(root, 'catalog.json'), source: 'Frozen', sourceLabel: 'test', scan
+  })
+  return { content, verify, build }
+}
+
+test('每次启动检查仅共享本轮已核实的 MOD 摘要，未登记文件仍按内容计算', async t => {
+  const { verify, build, content } = await scanFixture(t)
+  const scan = new ScanDigests()
+  await fs.utimes(content, 1600000010, 1600000010.4568)
+  assert.equal((await verify(scan)).checked, 1)
+  const fromIntegrity = await build(scan)
+  assert.deepEqual(scan.summary(), { reused: 1, bytes: 3 })
+  assert.equal(fromIntegrity.mods[0].content.files.find(f => f.sourcePath === content)?.modifiedAt, (await fs.stat(content)).mtime.toISOString())
+  const fresh = await build()
+  assert.equal(fromIntegrity.catalogDigest, fresh.catalogDigest)
+  assert.deepEqual(fromIntegrity.mods, fresh.mods)
+  const before = await fs.stat(content)
+  await write(content, 'new')
+  await fs.utimes(content, before.atime, before.mtime)
+  const next = new ScanDigests()
+  assert.equal((await verify(next)).changed.length, 1)
+  assert.notEqual((await build(next)).catalogDigest, fresh.catalogDigest)
+  assert.equal(next.summary().reused, 0)
+})
+
+test('校验后同长文件被替换并恢复时间戳，也不能复用原始摘要', async t => {
+  const { verify, build, content } = await scanFixture(t)
+  const scan = new ScanDigests()
+  await verify(scan)
+  const before = await fs.stat(content)
+  await fs.rename(content, content + '.old')
+  await write(content, 'new')
+  await fs.utimes(content, before.atime, before.mtime)
+  await assert.rejects(build(scan), /MOD 文件发生变化/)
+  assert.equal(scan.summary().reused, 0)
+})
+
+test('首次完整性检查通过后撤销读取权限，目录不采用缓存结果', async t => {
+  const { verify, build, content } = await scanFixture(t)
+  const scan = new ScanDigests()
+  await verify(scan)
+  const open = fs.open
+  t.mock.method(fs, 'open', async (file: string, flags: number) => {
+    if (file === content) throw Object.assign(new Error('fixture'), { code: 'EACCES' })
+    return open(file, flags)
+  })
+  await assert.rejects(build(scan), /MOD 文件发生变化/)
+  assert.equal(scan.summary().reused, 0)
+  const result = await build()
+  assert.equal(result.completeness, 'partial')
+  assert.equal(result.summary.unreadable, 1)
+})
+
+test('校验后复核期间文件被更换，不能通过重试掩盖变化', async t => {
+  const { verify, build, content } = await scanFixture(t)
+  const scan = new ScanDigests()
+  await verify(scan)
+  const lstat = fs.lstat
+  let replaced = false
+  t.mock.method(fs, 'lstat', async (file: string, options: { bigint: true }) => {
+    if (file === content && !replaced) {
+      replaced = true
+      await fs.rename(content, content + '.old')
+      await write(content, 'new')
+    }
+    return lstat(file, options)
+  })
+  await assert.rejects(build(scan), /MOD 文件发生变化/)
+  assert.equal(replaced, true)
+})
 
 test('统一数据库记录 B42 生效层、文件哈希、二进制和依赖索引', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-mod-catalog-'))

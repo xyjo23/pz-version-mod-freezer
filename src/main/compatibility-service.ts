@@ -17,6 +17,7 @@ import type {
 } from '../shared/types'
 import { readGameIdentity } from './game-identity'
 import { buildModCatalog, persistModCatalog } from './mod-catalog'
+import type { ScanDigests } from './scan-digests'
 import { groupModCandidates } from './mod-sources'
 import { analyzeMapDiagnostics } from './map-diagnostics'
 import { selectEffectiveJavaClassOwners } from './java-archive-analysis'
@@ -346,12 +347,12 @@ const analyzeFiles = async (
 // Only accept a path rediscovered in this version, never read an IPC path directly.
 export const analyzeCompatibility = (contextPath?: string): Promise<CompatibilityReport> => analyzeScope(contextPath)
 
-export const analyzeLaunchCompatibility = async (contextPath?: string): Promise<{ report: CompatibilityReport; contexts: CompatibilityContext[] }> => {
-  const report = await analyzeScope(contextPath)
+export const analyzeLaunchCompatibility = async (contextPath?: string, scan?: ScanDigests): Promise<{ report: CompatibilityReport; contexts: CompatibilityContext[] }> => {
+  const report = await analyzeScope(contextPath, scan)
   return { report, contexts: [...(report.saveContexts ?? []), ...report.serverContexts] }
 }
 
-const analyzeScope = async (contextPath?: string): Promise<CompatibilityReport> => {
+const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<CompatibilityReport> => {
   if (contextPath !== undefined && (typeof contextPath !== 'string' || !contextPath.trim())) throw new Error('请选择当前版本中有效的清单。')
   const source = await resolveSource()
   const issues: CompatibilityIssue[] = []
@@ -399,6 +400,7 @@ const analyzeScope = async (contextPath?: string): Promise<CompatibilityReport> 
     catalogPath,
     game: source.identity,
     gamePath: source.gamePath,
+    scan,
     mods
   }))
 

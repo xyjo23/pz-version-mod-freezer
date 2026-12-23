@@ -6,6 +6,7 @@ import { app } from 'electron'
 
 import type { AnalysisConfidence, CompatibilitySeverity, FreezeConfig, IntegrityFinding, IntegrityReport, ReferencedModRoot } from '../shared/types'
 import { readGameIdentity } from './game-identity'
+import type { ScanDigests } from './scan-digests'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { detectSteamInstallation, validateSteamGame } from './steam-service'
 import { getSnapshot } from './vault-service'
@@ -153,7 +154,7 @@ const analyzeThinVersion = async (config: FreezeConfig): Promise<{ findings: Int
   return { findings, summary, rawOutput: [...identityEvidence, ...missing, ...changed, ...metadataDrift].join('\n') }
 }
 
-const analyzeFullVersion = async (config: FreezeConfig): Promise<{ findings: IntegrityFinding[]; summary: IntegrityReport['summary']; rawOutput: string }> => {
+const analyzeFullVersion = async (config: FreezeConfig, scan?: ScanDigests): Promise<{ findings: IntegrityFinding[]; summary: IntegrityReport['summary']; rawOutput: string }> => {
   if (!config.ManifestPath) throw new Error('冻结元数据没有登记 SHA-256 基线目录。')
   const targets = [
     { label: '游戏', category: 'game' as const, root: config.GamePath, manifest: path.join(config.ManifestPath, 'game.sha256.csv') },
@@ -163,7 +164,7 @@ const analyzeFullVersion = async (config: FreezeConfig): Promise<{ findings: Int
   const results: Array<{ label: string; category: 'game' | 'mods'; result: RootVerification }> = []
   for (const target of targets) {
     try {
-      const result = await verifyRoot(target.root, target.manifest)
+      const result = await verifyRoot(target.root, target.manifest, target.category === 'mods' ? scan : undefined)
       results.push({ label: target.label, category: target.category, result })
       if (target.category === 'game' && result.checked === 0) {
         findings.push(finding('baseline-empty-game', 'unknown', 'unverified', 'baseline', '游戏基线清单为空', '游戏 SHA-256 清单没有任何文件记录。', '即使目录当前也为空，这份清单仍不足以证明存在一个完整可启动的游戏版本。', '从可信 Steam 安装或完整冻结版本重新创建该版本。', 'FULL-GAME-BASELINE-NONEMPTY', [target.manifest, target.root]))
@@ -209,7 +210,7 @@ const analyzeFullVersion = async (config: FreezeConfig): Promise<{ findings: Int
   return { findings, summary, rawOutput: findings.flatMap((item) => item.evidence).join('\n') }
 }
 
-export const analyzeIntegrity = async (options: { submitSteamValidation?: boolean } = {}): Promise<IntegrityReport> => {
+export const analyzeIntegrity = async (options: { submitSteamValidation?: boolean } = {}, scan?: ScanDigests): Promise<IntegrityReport> => {
   const snapshot = await getSnapshot()
   const generatedAt = new Date().toISOString()
   const source = snapshot.activeSource
@@ -229,7 +230,7 @@ export const analyzeIntegrity = async (options: { submitSteamValidation?: boolea
       return persist({ schemaVersion: 1, generatedAt, source, sourceLabel, plainSummary: submitted ? '已向 Steam 提交官方文件验证；必须等待 Steam 客户端完成后才能确认结果。' : '本次只读取 Steam 安装信息和游戏身份，没有触发官方文件验证。', reportPath: null, verdict: 'unknown', methodology, limitations, summary, findings: [finding('steam-external-verification', 'unknown', 'unverified', 'external', submitted ? '等待 Steam 完成官方文件验证' : '本次未触发 Steam 官方文件验证', submitted ? '启动器已经提交验证请求，但 Steam 未提供完成状态。' : '本次只读检查未向 Steam 提交验证或更新请求，无法判断全部官方文件是否完整。', '当前不能宣告全部 Steam 文件完整，也不能宣告文件损坏。', submitted ? '等待 Steam 下载页面中的验证任务完成，再返回重新检测游戏身份。' : '需要官方文件验证时，请在完整性维护页面明确执行。', 'STEAM-EXTERNAL-VERIFICATION', [submitted ? 'steam://validate/108600' : 'read-only', steam.gamePath])], rawOutput: submitted ? 'steam://validate/108600' : 'read-only' }, outputRoot)
     }
     if (!snapshot.config) throw new Error(snapshot.issue ?? '当前冻结版本没有可读取的元数据。')
-    const analyzed = snapshot.config.StorageMode === 'ThinReference' ? await analyzeThinVersion(snapshot.config) : await analyzeFullVersion(snapshot.config)
+    const analyzed = snapshot.config.StorageMode === 'ThinReference' ? await analyzeThinVersion(snapshot.config) : await analyzeFullVersion(snapshot.config, scan)
     analyzed.findings.sort((left, right) => severityRank[left.severity] - severityRank[right.severity] || left.title.localeCompare(right.title, 'zh-CN'))
     const verdict = reportVerdict(analyzed.findings)
     return persist({ schemaVersion: 1, generatedAt, source, sourceLabel, plainSummary: plainIntegritySummary(verdict, analyzed.summary), reportPath: null, verdict, storageMode: snapshot.config.StorageMode, methodology, limitations, summary: analyzed.summary, findings: analyzed.findings, rawOutput: analyzed.rawOutput }, outputRoot)

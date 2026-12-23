@@ -12,6 +12,7 @@ import { assertServerSettled } from './server-management'
 import { assertDedupSettled } from './dedup-service'
 import { assertPackagesSettled } from './incremental-files'
 import { analyzeIntegrity } from './integrity-service'
+import { ScanDigests } from './scan-digests'
 import { runtimeLaunchArguments } from './runtime-settings'
 import { probeVram } from './vram-probe'
 import { collectGuardFindings, createGuard } from './launch-guard-policy'
@@ -145,9 +146,11 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
   }
 
   progress?.('integrity')
-  const integrity = await runtime.integrity({ submitSteamValidation: false })
+  // Fresh for every pass, including the second check and a delayed Steam start.
+  const scan = new ScanDigests()
+  const integrity = await runtime.integrity({ submitSteamValidation: false }, scan)
   progress?.('compatibility')
-  const { report, contexts } = await runtime.compatibility(contextPath)
+  const { report, contexts } = await runtime.compatibility(contextPath, scan)
   progress?.('review')
   if (integrity.source !== source || report.source !== source) throw new Error('分析期间当前版本已切换，请重新检查。')
   const context = report.analysisContext

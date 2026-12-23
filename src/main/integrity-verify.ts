@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { constants, promises as fs, type BigIntStats } from 'node:fs'
+import { constants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { setImmediate as yieldLoop } from 'node:timers/promises'
 import { assertSegment, checkedDirectory, inspectPath } from './incremental-files'
+import { sameVersion as stable, type ScanDigests } from './scan-digests'
 
 type ManifestEntry = { relativePath: string; bytes: number; sha256: string }
 export type RootVerification = { checked: number; missing: string[]; changed: string[]; added: string[]; unreadable: string[] }
@@ -12,8 +13,6 @@ export class MissingManifest extends Error {}
 export class UnsafeIntegrityPath extends Error {}
 
 const key = (file: string) => file.toLowerCase()
-const stable = (first: BigIntStats, last: BigIntStats) => first.dev === last.dev && first.ino === last.ino &&
-  first.size === last.size && first.mtimeNs === last.mtimeNs && first.ctimeNs === last.ctimeNs
 
 async function safeDirectory(folder: string) {
   try { return await checkedDirectory(folder, true) }
@@ -74,7 +73,7 @@ async function inventory(root: string) {
   return files
 }
 
-async function verifyFile(file: string, row: ManifestEntry, buffer: Buffer): Promise<Finding | undefined> {
+async function verifyFile(file: string, row: ManifestEntry, buffer: Buffer, scan?: ScanDigests): Promise<Finding | undefined> {
   try {
     const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     try {
@@ -92,14 +91,16 @@ async function verifyFile(file: string, row: ManifestEntry, buffer: Buffer): Pro
       }
       const after = await inspectPath(file)
       if (!after?.isFile() || !stable(before, after) || BigInt(bytes) !== before.size) return 'unreadable'
-      if (hash.digest('hex').toUpperCase() !== row.sha256 || bytes !== row.bytes) return 'changed'
+      const digest = hash.digest('hex').toUpperCase()
+      if (digest !== row.sha256 || bytes !== row.bytes) return 'changed'
+      scan?.remember(file, after, digest)
     } finally { await handle.close() }
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable'
   }
 }
 
-export async function verifyRoot(root: string, manifestPath: string): Promise<RootVerification> {
+export async function verifyRoot(root: string, manifestPath: string, scan?: ScanDigests): Promise<RootVerification> {
   const { rows, stat } = await parseManifest(manifestPath)
   const files = await inventory(root)
   const findings: (Finding | undefined)[] = new Array(rows.length)
@@ -112,7 +113,7 @@ export async function verifyRoot(root: string, manifestPath: string): Promise<Ro
       const index = next++
       const row = rows[index]
       const relative = files.get(key(row.relativePath))
-      findings[index] = relative ? await verifyFile(path.join(root, relative), row, buffer) : 'missing'
+      findings[index] = relative ? await verifyFile(path.join(root, relative), row, buffer, scan) : 'missing'
     }
   }
   await Promise.all(Array.from({ length: Math.min(8, rows.length) }, worker))

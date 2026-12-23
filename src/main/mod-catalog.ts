@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, promises as fs } from 'node:fs'
+import { constants, createReadStream, existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 
 import type { GameIdentity, JavaArchiveEvidence, ModCatalog, ModCatalogEntry, ModCatalogFile, ModCatalogFileKind } from '../shared/types'
 import { analyzeJavaArchive, readJavaRuntimeEvidence, selectEffectiveJavaClassOwners } from './java-archive-analysis'
 import type { ResolvedMod } from './mod-resolver'
 import { atomicWriteJsonIfChanged } from './safe-write'
+import { sameVersion, type ScanDigests } from './scan-digests'
 
 type CatalogOptions = {
   source: ModCatalog['source']
@@ -14,6 +15,7 @@ type CatalogOptions = {
   game: GameIdentity
   gamePath?: string
   mods: ResolvedMod[]
+  scan?: ScanDigests
 }
 
 type CandidateFile = { relativePath: string; sourcePath: string; layerPath: string }
@@ -28,20 +30,46 @@ const sha256File = (filePath: string): Promise<string> => new Promise((resolve, 
   stream.on('end', () => resolve(hash.digest('hex').toUpperCase()))
 })
 
-const inspectStableFile = async (candidate: CandidateFile): Promise<ModCatalogFile> => {
+// Keep the original fs.Stats Date rounding. BigIntStats.mtime truncates
+// sub-millisecond precision, even though we need mtimeNs for verification.
+const catalogTimestamp = (ns: bigint): string => {
+  const ms = Number(ns / 1_000_000_000n) * 1000 + Number(ns % 1_000_000_000n) / 1e6
+  return new Date(Math.round(ms)).toISOString()
+}
+
+const inspectStableFile = async (candidate: CandidateFile, buffer: Buffer, scan?: ScanDigests): Promise<ModCatalogFile> => {
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const before = await fs.stat(candidate.sourcePath)
-    const sha256 = await sha256File(candidate.sourcePath)
-    const after = await fs.stat(candidate.sourcePath)
-    if (before.size === after.size && before.mtimeMs === after.mtimeMs) {
+    const name = candidate.sourcePath
+    const handle = await fs.open(name, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    try {
+      const before = await handle.stat({ bigint: true })
+      if (!before.isFile() || path.relative(name, await fs.realpath(name))) throw new Error('文件不是普通文件或路径含链接。')
+      let sha256 = scan?.take(name, before)
+      if (!sha256) {
+        const hash = createHash('sha256')
+        let bytes = 0
+        while (bytes < before.size) {
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
+          if (!bytesRead) break
+          bytes += bytesRead
+          hash.update(buffer.subarray(0, bytesRead))
+        }
+        if (BigInt(bytes) !== before.size) continue
+        sha256 = hash.digest('hex').toUpperCase()
+      }
+      const after = await fs.lstat(name, { bigint: true })
+      if (!after.isFile() || !sameVersion(before, after)) {
+        if (scan) throw new Error('复核时文件已变化。')
+        continue
+      }
       return {
         ...candidate,
-        bytes: after.size,
-        modifiedAt: after.mtime.toISOString(),
+        bytes: Number(after.size),
+        modifiedAt: catalogTimestamp(after.mtimeNs),
         sha256,
         kind: classifyFile(candidate.relativePath)
       }
-    }
+    } finally { await handle.close() }
   }
   throw new Error('文件在扫描期间发生变化；本次未采用不稳定结果。')
 }
@@ -154,7 +182,7 @@ const logicalCatalogDigest = (game: GameIdentity, javaRuntime: ModCatalog['javaR
   return createHash('sha256').update(JSON.stringify(logical), 'utf8').digest('hex').toUpperCase()
 }
 
-const buildEntry = async (mod: ResolvedMod, targetVersion: string): Promise<ModCatalogEntry> => {
+const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buffer[], scan?: ScanDigests): Promise<ModCatalogEntry> => {
   const catalogId = `mod-${createHash('sha256').update(path.resolve(mod.record.rootPath).toLowerCase(), 'utf8').digest('hex').slice(0, 20)}`
   const skippedLinks: string[] = []
   const unreadable: Array<{ path: string; error: string }> = []
@@ -170,18 +198,25 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string): Promise<ModC
   }
 
   const candidates = [...effective.values()].sort((left, right) => left.relativePath.localeCompare(right.relativePath, 'en'))
-  const files: ModCatalogFile[] = []
-  for (let index = 0; index < candidates.length; index += 8) {
-    const inspected = await Promise.all(candidates.slice(index, index + 8).map(async (candidate) => {
+  const inspected = new Array<ModCatalogFile | null>(candidates.length)
+  let next = 0
+  const worker = async (buffer: Buffer) => {
+    while (next < candidates.length) {
+      const index = next++
+      const candidate = candidates[index]
+      const verified = scan?.has(candidate.sourcePath)
       try {
-        return await inspectStableFile(candidate)
+        inspected[index] = await inspectStableFile(candidate, buffer, verified ? scan : undefined)
       } catch (error) {
+        if (verified) scan?.invalidate()
         unreadable.push({ path: candidate.sourcePath, error: error instanceof Error ? error.message : String(error) })
-        return null
+        inspected[index] = null
       }
-    }))
-    files.push(...inspected.filter((file): file is ModCatalogFile => file !== null))
+    }
   }
+  await Promise.all(buffers.slice(0, candidates.length).map(worker))
+  scan?.assertStable()
+  const files = inspected.filter((file): file is ModCatalogFile => file !== null)
 
   let metadataSha256: string | null = null
   if (mod.metadataPath) {
@@ -279,8 +314,9 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string): Promise<ModC
 export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatalog> => {
   const javaRuntime = options.gamePath ? await readJavaRuntimeEvidence(options.gamePath) : null
   const mods: ModCatalogEntry[] = []
+  const buffers = Array.from({ length: 8 }, () => Buffer.allocUnsafe(256 * 1024))
   for (const mod of [...options.mods].sort((left, right) => left.record.rootPath.localeCompare(right.record.rootPath, 'en'))) {
-    mods.push(await buildEntry(mod, options.game.version))
+    mods.push(await buildEntry(mod, options.game.version, buffers, options.scan))
   }
   const candidates = mods.filter((mod) => !mod.version.resolutionIssue)
   const byModId = mapIndex(candidates.map((mod) => [mod.modId, mod.catalogId]))
