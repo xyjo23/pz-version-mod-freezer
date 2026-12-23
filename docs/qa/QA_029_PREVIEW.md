@@ -1,6 +1,6 @@
 # 0.29.0-preview.1 · 个人环境备份、Nexus 与大型 MOD 检查
 
-2026-12-23，Windows x64。0.28 的 Nexus 改动随 0.29 一并交付。安装包和便携版均未进行代码签名。没有在系统安装或启动游戏。
+2026-12-23，Windows x64。0.28 的 Nexus 改动随 0.29 一并交付。安装包和便携版均未进行代码签名。首轮没有在系统安装或启动游戏。重启后的补测见 [42.23 全量备份、恢复及启动实测](QA_029_REAL.md)。
 
 ## 验收范围
 
@@ -30,4 +30,4 @@
 
 - 运行 `pnpm test:snapshots`、`pnpm test:downloads`、`pnpm test:mods` 和 `pnpm test:qa`。较大文件的专项压力样例需单独预留空间。
 - 构建后运行 `pnpm test:personal:fixture`、`pnpm test:queue:fixture`、`pnpm test:snapshots:fixture`、`pnpm test:home:fixture` 和 `pnpm test:themes:fixture`。启动守卫、分析夹具使用各自新建的测试目录。
-- 待磁盘正常后，对 42.23 测试副本重新导出，导入另一空库。检查世界身份和 MOD 顺序，逐项对比数据库、地图文件和校验基线，确认源库与订阅保持不变。
+- 已在重启后从 42.23 测试副本导出并导入另一空库。对照世界身份、MOD 顺序、数据库、地图文件、校验基线和本机工坊 ID 集合的结果见[补测记录](QA_029_REAL.md)。运行时仍观察到工坊来源。
