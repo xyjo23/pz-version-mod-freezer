@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { GameSession, GameSessionContext, SessionStatus } from '../shared/game-session'
 import { addLimit, SessionLog, type ConsoleSnapshot } from './game-session-log'
 import { atomicWriteJsonIfChanged } from './safe-write'
+import { validStorageWarnings } from './storage-warning-log'
 import { incompleteResume, validLoads } from './world-load-log'
 import { recordVram, validReading, validSessionVram } from '../shared/vram'
 import { probeVram } from './vram-probe'
@@ -50,7 +51,8 @@ const valid = (item: Stored, id: string): boolean => {
     [s.version, s.buildId, s.summary, s.suggestion].every(v => typeof v === 'string') &&
     ['starting', 'running', 'normal', 'early-exit', 'launch-failed', 'crash', 'unknown', 'interrupted'].includes(s.status) &&
     [s.modIds, s.limitations].every(items => Array.isArray(items) && items.every(v => typeof v === 'string')) &&
-    validSessionVram(s.vram) && validLoads(s) && Array.isArray(s.evidence) && s.evidence.every(e => typeof e.message === 'string' && typeof e.count === 'number' &&
+    validSessionVram(s.vram) && validLoads(s) && validStorageWarnings(s) &&
+    Array.isArray(s.evidence) && s.evidence.every(e => typeof e.message === 'string' && typeof e.count === 'number' &&
       ['memory', 'graphics', 'native', 'lua', 'java', 'fatal', 'error', 'warning'].includes(e.kind) && (e.modId === null || typeof e.modId === 'string')) &&
     (s.comparison === null || (typeof s.comparison.version === 'string' && typeof s.comparison.buildId === 'string' &&
       Number.isFinite(Date.parse(s.comparison.startedAt)) && [s.comparison.added, s.comparison.removed].every(ids =>
@@ -163,6 +165,11 @@ function describe(session: GameSession, log: SessionLog, outcome?: Completion, j
     session.suggestion = (session.worldSeen ? '已进入世界。' : '') + '地图编号存在差异，请在维护工具核对地图载入日志。排查前先备份世界，保留原地图顺序。'
   }
   else if (has('lua')) session.suggestion = 'Lua 依赖加载警告不一定影响运行。如有异常，请核对同一时段的其他错误记录。'
+  else if (session.status === 'normal' && session.storageWarnings && session.evidence.length === 1 && has('warning')) {
+    session.suggestion = session.storageWarnings.mods.some(row => row.selected)
+      ? '启动前清单中有 MOD 收到存储警告。若设置未保留，请在副本中核对该 MOD 的版本和设置，保留原 ID。'
+      : '扫描已安装 MOD 时也会出现存储警告，无法据此确认实际启用或存档受损。请保留原 ID。'
+  }
   else if (session.status === 'normal' && !session.evidence.length) session.suggestion = '未捕获明确异常。'
   else session.suggestion = '对照本次日志和最近的版本、MOD 变化，使用存档副本复现。'
 }

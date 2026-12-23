@@ -126,6 +126,11 @@ const api: VaultApi = {
     change: (...args) => ipcRenderer.invoke('packages:change', ...args)
   },
   guard: {
+    onStage: notify => {
+      const listener = (_event: Electron.IpcRendererEvent, stage: import('../shared/launch-guard').GuardStage) => notify(stage)
+      ipcRenderer.on('guard:stage', listener)
+      return () => { ipcRenderer.removeListener('guard:stage', listener) }
+    },
     inspect: (contextPath, resume) => ipcRenderer.invoke('guard:inspect', contextPath, resume),
     repair: token => ipcRenderer.invoke('guard:repair', token),
     launch: (token, accepted) => ipcRenderer.invoke('guard:launch', token, accepted)

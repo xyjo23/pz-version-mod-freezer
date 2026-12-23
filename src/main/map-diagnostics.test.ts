@@ -5,6 +5,7 @@ import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 
 import { analyzeMapDiagnostics } from './map-diagnostics'
+import type { MapLogScope } from './map-log-sources'
 
 const fixture = async (t: TestContext, lines: string[] = []) => {
   const cache = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-vault-map-'))
@@ -12,7 +13,7 @@ const fixture = async (t: TestContext, lines: string[] = []) => {
   const file = path.join(cache, 'console.txt')
   const write = (entries: string[]) => fs.writeFile(file, entries.join('\r\n'))
   if (lines.length) await write(lines)
-  return { file, write, scan: (game = '42.21.0') => analyzeMapDiagnostics(cache, game) }
+  return { cache, file, write, scan: (game = '42.21.0', scope?: MapLogScope) => analyzeMapDiagnostics(cache, game, scope) }
 }
 
 const version = 'LOG  : General      f:0> version=42.21.0 4a0e9546ec demo=false'
@@ -24,6 +25,132 @@ const mismatch = prefix + 'BuildingRoomsEditor.checkBuildingAndRoomIDs> building
 const mapRoom = prefix + 'IsoMetaGrid$MetaGridLoaderThread.loadCell> duplicate RoomDef.metaID for room at x=6784, y=10293, level=0, filename=26_40.lotheader'
 const basement = prefix + 'Basements.mergeRoomsOntoMetaCell    > duplicate RoomDef.metaID for room at 10707,9484,0'
 const invalid = (kind: string, id: number) => prefix + 'IsoMetaGrid.load    > invalid ' + kind + ' metaID #' + id + ' in cell 25,33 while reading map_meta.bin'
+
+const menuExit = 'LOG  : General      f:0> STATE: exit zombie.gameStates.MainScreenState'
+const loading = (id: string) => 'LOG  : Mod          f:0> loading ' + id
+const files = (modId: string, paths: string[], active = true) => ({
+  modId, active, content: { files: paths.map(relativePath => ({ relativePath })) }
+})
+const sourceRule = 'MAP-LOG-CELL-SOURCES'
+const mapFixture = async (t: TestContext, ids: string[]) => {
+  const { scan, write, cache } = await fixture(t)
+  const world = path.join(cache, 'Saves', 'Sandbox', 'PrivateName')
+  const dictionary = 'LOG  : General      f:0> Loading WorldDictionary:' + path.join(world, 'WorldDictionary.bin')
+  const scope: MapLogScope = {
+    context: { kind: 'save', path: path.join(world, 'mods.txt'), modIds: ids },
+    identity: { source: 'binary', revision: '4a0e9546ec' },
+    mods: ids.map(id => files(id, ['media/maps/Map/26_40.lotheader']))
+  }
+  const replay = async (lines: string[], target = scope) => {
+    await write(lines)
+    return scan('42.21.0', target)
+  }
+  return { replay, scope, dictionary }
+}
+
+test('matches the complete world and MOD order, showing effective same-cell headers as advisory evidence only', async t => {
+  const ids = ['Map Two', 'MapOne', 'NotActive', 'Other', 'Private/Path', '76561199999999999']
+  const { replay, scope, dictionary } = await mapFixture(t, ids)
+  scope.mods = [
+    files('MapOne', ['media/maps/PrivateDirectory/26_40.lotheader', 'MEDIA\\MAPS\\Overlay\\26_40.LOTHEADER', 'media/maps/Map/25_33.lotheader']),
+    files('Map Two', ['media/maps/Map/26_40.lotheader', 'media/maps/Map/38_36.lotheader']),
+    files('NotActive', ['media/maps/Map/26_40.lotheader'], false),
+    files('Other', ['media/maps/Map/26_40.lotpack', 'media/maps/Map/26_40.lotheader.bak', 'media/maps/Map/sub/26_40.lotheader',
+      'media/maps/../26_40.lotheader', 'backup/media/maps/Map/26_40.lotheader', 'media/maps/Map/41_37.lotheader']),
+    files('NotSelected', ['media/maps/Map/26_40.lotheader']),
+    ...scope.mods.slice(4)
+  ]
+  const issues = await replay([version, ...ids.map(loading), menuExit, start, mapRoom,
+    dictionary.replaceAll('\\', '/').replace('PrivateName', 'privatename'), basement, invalid('room', 231),
+    mismatch + '10133262370340864 expected=10133262370340868', end])
+  assert.equal(issues.length, 4)
+  assert.ok(issues.every(issue => !issue.appliesToScope && issue.modIds.length === 0 && issue.severity !== 'blocker'))
+  const candidate = issues.find(issue => issue.rule === sourceRule)!
+  assert.equal(candidate.confidence, 'unverified')
+  assert.equal(candidate.severity, 'unknown')
+  assert.match(candidate.summary, /当前存档路径和 6 项 MOD 顺序匹配.*3 个地块.*2 个候选 MOD/)
+  assert.match(candidate.impact, /原版地图/)
+  assert.deepEqual(candidate.evidence, [
+    '日志地块 26_40.lotheader · #1 Map Two、#2 MapOne',
+    '日志地块 25_33.lotheader · #2 MapOne',
+    '建筑编号推算 38_36.lotheader · #1 Map Two'
+  ])
+  assert.doesNotMatch(JSON.stringify(issues), /Private|NotSelected|NotActive|Other|765611|WorldDictionary|pz-vault-map-|4a0e9546ec/i)
+})
+
+test('preserves actual B42 punctuation but never copies private or control-bearing MOD labels', async t => {
+  const ids = [`[B42] Farmer's Map (East)+`, '"小镇"', 'X:\\Home\\Private', 'Private\u0007', '76561199999999999', 'Private@host']
+  const { replay, dictionary } = await mapFixture(t, ids)
+  const issues = await replay([version, ...ids.map(loading), menuExit, start, mapRoom, dictionary, end])
+  const candidate = issues.find(issue => issue.rule === sourceRule)!
+  assert.deepEqual(candidate.evidence, [`日志地块 26_40.lotheader · #1 [B42] Farmer's Map (East)+、#2 "小镇"`])
+  assert.doesNotMatch(JSON.stringify(issues), /Private|765611/)
+})
+
+test('does not associate a different save, incomplete load, server, version drift, or stale MOD order', async t => {
+  const { replay, scope, dictionary } = await mapFixture(t, ['MapPackage', 'Library'])
+  const ordered = [loading('MapPackage'), loading('Library'), menuExit]
+  const complete = [version, ...ordered, start, mapRoom, dictionary, end]
+  const different = dictionary.replace('Sandbox', 'Apocalypse')
+  for (const lines of [
+    [version, ...ordered, start, mapRoom, different, end],
+    [version, ...ordered, start, mapRoom, different, dictionary, end],
+    [version, ...ordered, start, mapRoom, dictionary + 'x'.repeat(2090), dictionary, end],
+    [version, ...ordered, start, mapRoom, 'LOG  : General f:0> Loading WorldDictionary:PrivateName/WorldDictionary.bin', end],
+    [version, ...ordered, mapRoom, dictionary, end],
+    complete.slice(0, -1),
+    [version.replace('42.21.0', '42.21.1'), ...complete.slice(1)],
+    [version.replace('4a0e9546ec', 'abcd123'), ...complete.slice(1)],
+    [version, loading('Library'), loading('MapPackage'), menuExit, start, mapRoom, dictionary, end],
+    [version, loading('MapPackage'), ...ordered, start, mapRoom, dictionary, end],
+    [version, ...ordered, start, loading('Extra'), mapRoom, dictionary, end],
+    [version, loading('MapPackage'), menuExit, start, mapRoom, dictionary, end],
+    [version, start, mapRoom, dictionary, end],
+    [...complete, start, mapRoom, dictionary, end],
+    ['x'.repeat(8 * 1024 * 1024), ...complete]
+  ]) {
+    const issues = await replay(lines)
+    assert.equal(issues.length, 1)
+    assert.equal(issues[0].rule, 'MAP-LOG-DUPLICATE-ROOMS')
+    assert.equal(issues[0].confidence, 'unverified')
+    assert.doesNotMatch(JSON.stringify(issues), /MapPackage|Library|PrivateName/)
+  }
+  for (const target of [
+    { ...scope, identity: { source: 'cache' as const, revision: null } },
+    { ...scope, context: null },
+    { ...scope, context: { ...scope.context!, kind: 'server' as const } }
+  ]) {
+    const issues = await replay(complete, target)
+    assert.equal(issues.length, 1)
+    assert.equal(issues[0].confidence, 'unverified')
+  }
+})
+
+test('latest load independently matches the list, does not infer basement cells or blame the base game on a miss', async t => {
+  const { replay, dictionary } = await mapFixture(t, ['MapPackage'])
+  const first = [version, loading('Other'), menuExit, start, mapRoom, dictionary, end]
+  const second = [loading('MapPackage'), menuExit, start, basement, dictionary]
+  const basementOnly = await replay([...first, ...second, end])
+  assert.equal(basementOnly.length, 1)
+  const issues = await replay([...first, ...second, invalid('room', 231), end])
+  const candidate = issues.find(issue => issue.rule === sourceRule)!
+  assert.match(candidate.summary, /第 2 次载入.*1 项 MOD 顺序匹配.*未发现同格/)
+  assert.deepEqual(candidate.evidence, ['日志地块 25_33.lotheader · 未匹配到候选 MOD'])
+  assert.doesNotMatch(JSON.stringify(candidate), /26_40|MapPackage|41_37/)
+})
+
+test('bounds source evidence without inflating the number of affected cells or MODs', async t => {
+  const ids = Array.from({ length: 6 }, (_, n) => 'Map' + n)
+  const { replay, dictionary, scope } = await mapFixture(t, ids)
+  const cells = Array.from({ length: 70 }, (_, n) => n)
+  scope.mods = ids.map(id => files(id, cells.map(x => 'media/maps/Map/' + x + '_33.lotheader')))
+  const refs = cells.map(x => invalid('room', x).replace('25,33', x + ',33'))
+  const issues = await replay([version, ...ids.map(loading), menuExit, start, dictionary, ...refs, ...refs, end])
+  const candidate = issues.find(issue => issue.rule === sourceRule)!
+  assert.match(candidate.summary, /70 个地块有同名文件，涉及 6 个候选 MOD.*前 64 个地块/)
+  assert.equal(candidate.evidence.length, 64)
+  assert.ok(candidate.evidence.every(line => line.endsWith('#4 Map3 等 6 项')))
+})
 
 test('reports building pairs without IEEE-754 rounding or duplicate line inflation', async (t) => {
   const a = mismatch + '10133262370340864 expected=10133262370340868'

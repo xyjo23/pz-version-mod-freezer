@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.27.0-preview.1 - 2026-12-23
+
+- Show launch check phases and elapsed time while inspecting, rechecking and dispatching. Keep a full integrity and compatibility check on both passes.
+- Match B42 map logs to the selected world, game build and MOD order before listing possible same-cell map providers. Keep these observations outside the configuration verdict.
+- Group repeated MOD storage ID warnings by exact inventory ID in new sessions. Separate selected, inventory-only and unmatched records without storing raw log lines.
+
 ## 0.26.0-preview.1 - 2026-12-23
 
 - Show optional whole-card NVIDIA memory readings in preflight and sample during tracked sessions. Keep the latest reading, sampled peak and count. Missing or fluctuating readings never block launch.

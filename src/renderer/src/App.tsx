@@ -431,7 +431,7 @@ const FindingCard = ({ entry, index }: { entry: ReadableFinding; index: number }
       </div>
       <details className="issue-evidence">
         <summary>查看判定依据 <span>{entry.rule}</span></summary>
-        {entry.evidence.length > 0 ? <code>{entry.evidence.slice(0, 12).join('\n')}</code> : <small>该规则没有额外路径或日志证据。</small>}
+        {entry.evidence.length > 0 ? <code>{entry.evidence.slice(0, entry.rule === 'MAP-LOG-CELL-SOURCES' ? 64 : 12).join('\n')}</code> : <small>该规则没有额外路径或日志证据。</small>}
       </details>
     </div>
   </article>
@@ -455,6 +455,7 @@ const ReportMethod = ({ methodology, limitations }: { methodology: string[]; lim
 
 const CompatibilityResults = ({ report }: { report: CompatibilityReport }): React.JSX.Element => {
   const mapLogs = report.issues.filter((entry) => entry.rule.startsWith('MAP-LOG-'))
+  const mapSources = mapLogs.find(entry => entry.rule === 'MAP-LOG-CELL-SOURCES')
   const checks = report.issues.filter((entry) => !entry.rule.startsWith('MAP-LOG-'))
   return (
   <section className="compatibility-report enter">
@@ -484,9 +485,10 @@ const CompatibilityResults = ({ report }: { report: CompatibilityReport }): Reac
       <GitBranch /><div><b>游戏更新影响基线 · {report.versionImpact.baselineVersion} → {report.versionImpact.currentVersion}</b><span>MOD 实体交集 {report.versionImpact.modScriptDefinitionsAffected} · 同路径原版变化 {report.versionImpact.overriddenBaseFilesChanged}（旧版精确副本 {report.versionImpact.exactOldBaseCopies}）· Java 类变化 {report.versionImpact.javaClassesChanged} / 移除 {report.versionImpact.javaClassesRemoved} / 未定位 {report.versionImpact.javaClassesUnresolved}</span><code>{report.versionImpact.digest}</code><small>{report.versionImpact.path}</small></div>
     </div>}
     {mapLogs.length > 0 && <details className="map-log-report">
-      <summary>地图载入日志 · {mapLogs.length} 类异常<span>仅作参考，不计入当前配置结论</span></summary>
+      <summary>地图载入日志 · {mapSources ? (mapLogs.length - 1) + ' 类异常及地块来源' : mapLogs.length + ' 类异常'}<span>仅作参考，不计入当前配置结论</span></summary>
       <p>来自此游戏缓存的最近一次读档，可能与当前分析的存档不同。展开各项证据可查看地块、坐标或日志位置。</p>
-      {mapLogs.map((entry, index) => <FindingCard entry={entry} index={index} key={entry.id} />)}
+      {(mapSources ? [mapSources, ...mapLogs.filter(entry => entry !== mapSources)] : mapLogs)
+        .map((entry, index) => <FindingCard entry={entry} index={index} key={entry.id} />)}
     </details>}
     <div className="compatibility-columns">
       <div className="compatibility-issues">

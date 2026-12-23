@@ -669,7 +669,12 @@ const analyzeScope = async (contextPath?: string): Promise<CompatibilityReport> 
       : issue('tiledef-coverage-incomplete', 'unknown', 'conflict', 'tiledef 检查没有覆盖缺失 MOD', `已检查当前可读取的 ${tileNumbers.size} 个编号；缺失 MOD 的编号未知。`, [selectedContext!.path], selectedContext!.missingModIds, { confidence: 'unverified', impact: '当前结果不能排除缺失 MOD 恢复后出现 tiledef 编号重复。', action: '恢复缺失 MOD 后重新分析。', rule: 'TILEDEF-COVERAGE' }))
   }
 
-  issues.push(...await analyzeMapDiagnostics(source.cachePath, source.identity.version))
+  issues.push(...await analyzeMapDiagnostics(source.cachePath, source.identity.version, {
+    context: selectedContext,
+    identity: source.identity,
+    mods: scopedCatalogMods.filter(mod => mod.active && mod.modId && byId.get(mod.modId)?.length === 1 &&
+      !mod.version.sourceUncertainty && !mod.metadata.readError)
+  }))
   issues.sort((left, right) => severityRank[left.severity] - severityRank[right.severity] || left.title.localeCompare(right.title, 'zh-CN'))
   const scopedIssues = issues.filter((entry) => entry.appliesToScope)
   const blockers = scopedIssues.filter((entry) => entry.severity === 'blocker').length
@@ -751,7 +756,7 @@ const analyzeScope = async (contextPath?: string): Promise<CompatibilityReport> 
     limitations: [
       selectedContext ? `本报告的主要结论只适用于“${scopeLabel}”。` : '没有唯一启用上下文，因此依赖和覆盖分析只能描述已安装内容，不能代表某个实际存档或服务器。',
       ...(selectedContext?.missingModIds.length ? [`${selectedContext.missingModIds.length} 个缺失 Mod ID 没有文件可供解析；它们的依赖、互斥、tiledef 和文件覆盖不在已完成扫描内。`] : []),
-      '地图诊断最多读取 console.txt 末尾 8 MiB。最近一次载入可能来自其他存档，日志结果单独展示，不计入当前配置结论。',
+      '地图诊断最多读取 console.txt 末尾 8 MiB。仅在完整日志的游戏版本、世界路径和 MOD 顺序匹配时对照当前目录。地块同名文件只能提供排查线索，日志结果不计入当前配置结论。',
       '静态分析不会执行 Lua、Java 或本地二进制代码。反射、动态类生成、类加载器先后和 Mixin 实际应用仍需运行日志验证。',
       '多个 MOD 的 Lua 相对路径相同不等于互相覆盖；只有静态证据确认同名写入或注册差异时才提升为警告。',
       '全局脚本索引只覆盖当前分析范围内实际生效且能完整解析的文件；未解析文件会单独列为待验证。',

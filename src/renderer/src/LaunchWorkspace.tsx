@@ -1,7 +1,7 @@
 import { Activity, AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, ChevronRight, FileClock, LoaderCircle, Play, RefreshCw, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { ActionResult } from '../../shared/types'
-import type { LaunchGuardFinding, LaunchGuardReport } from '../../shared/launch-guard'
+import type { GuardStage, LaunchGuardFinding, LaunchGuardReport } from '../../shared/launch-guard'
 import type { GameSession, SessionEvidence, SessionStatus } from '../../shared/game-session'
 import { vramPressure, type VramReading, type SessionVram } from '../../shared/vram'
 import './launch-workspace.css'
@@ -21,6 +21,25 @@ const logLabels: Record<SessionEvidence['kind'], string> = {
 
 type Nav = { back: () => void; sessions: () => void; mods: () => void; analysis: () => void }
 type GuardProps = Nav & { initialPath?: string; resume?: import('../../shared/world-library').WorldRef; select(path?: string): void; quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void; repairMods?: (path: string) => void; graphics?: () => void }
+
+function StorageWarnings({ report }: { report: NonNullable<GameSession['storageWarnings']> }) {
+  const { mods, total, unmatched, omitted } = report
+  const selected = mods.filter(m => m.selected).length
+  return <details data-storage-warnings>
+    <summary>MOD 存储 ID 警告 · {total} 行 · {omitted ? '已列出 ' : '已匹配 '}{mods.length} 个 ID</summary>
+    <p>游戏提示这些 ID 无法使用 MOD 存储。扫描或返回菜单时可能重复记录，无法据此判断闪退原因。</p>
+    {!!mods.length && <>
+      <small>所列 ID 中有 {selected} 项在启动前清单内，其余仅在库存中找到。请结合实际加载顺序核对。</small>
+      <ul className="la-storage-list">
+        {mods.map(m => <li key={m.modId}>
+          <bdi>{m.modId}</bdi><span>{m.selected ? '清单内' : '仅库存'}</span><span>{m.count} 行</span>
+        </li>)}
+      </ul>
+    </>}
+    {!!unmatched && <p>另有 {unmatched} 行无法唯一匹配库存 ID。</p>}
+    {!!omitted && <p>列表仅展示部分 ID，还有 {omitted} 行未列出。</p>}
+  </details>
+}
 
 function VramPanel({ data, graphics, session = false }: {
   data: VramReading | SessionVram | null | undefined; graphics?: () => void; session?: boolean
@@ -50,7 +69,31 @@ function VramPanel({ data, graphics, session = false }: {
   </section>
 }
 
+const stages: Record<GuardStage, string> = {
+  identity: '核对版本和游戏进程',
+  integrity: '校验游戏和 MOD 文件',
+  compatibility: '分析 MOD 清单、依赖和文件覆盖',
+  review: '核对启动参数和检查结果',
+  starting: '等待 Steam 和游戏进程'
+}
+
+function GuardProgress({ message, stage }: { message: string; stage?: GuardStage }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const start = performance.now()
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - start) / 1000)), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return <div className="la-message la-progress" data-guard-stage={stage}>
+    <LoaderCircle className="spin" />
+    <div role="status">{message}<br /><strong>{stage && stages[stage]}</strong> 大型版本库可能需要几分钟。</div>
+    <span>已用时 {Math.floor(seconds / 60)} 分 {seconds % 60} 秒</span>
+  </div>
+}
+
 export function GuardWorkspace({ initialPath, resume, select, quick, search, label, back, sessions, mods, analysis, launched, changed, repairMods, graphics }: GuardProps) {
+  const [stage, setStage] = useState<GuardStage>()
+  useEffect(() => window.vault.guard.onStage?.(setStage), [])
   const [report, setReport] = useState<LaunchGuardReport>()
   const [busy, setBusy] = useState('正在检查游戏身份、文件和 MOD 清单…')
   const [error, setError] = useState('')
@@ -62,6 +105,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
   const fixed = repair && repair.scope === scope
   const [started, setStarted] = useState<ActionResult>()
   const inspect = async (contextPath?: string, message = '', auto?: () => boolean) => {
+    setStage(undefined)
     setNote(message)
     setBusy('正在检查游戏身份、文件和 MOD 清单…')
     setReport(undefined)
@@ -78,6 +122,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
       }
       if (auto?.() && fresh.canLaunch && !fresh.requiresAcknowledgement && !fresh.findings.length) {
         setBusy('检查通过，正在复检并启动…')
+        setStage(undefined)
         const result = await window.vault.guard.launch(fresh.token, false)
         setStarted(result)
         launched(result)
@@ -101,6 +146,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
 
   const fix = async (undo = false) => {
     if (busy || (undo && !fixed) || (!undo && !report?.repair)) return
+    setStage(undefined)
     setBusy(undo ? '正在核对并撤销…' : '正在复核预览、备份和应用清单…')
     setError('')
     setNote('')
@@ -117,6 +163,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
     setError('')
     setNote('')
     setBusy('正在复检并等待游戏进程…')
+    setStage(undefined)
     try {
       const result = await window.vault.guard.launch(report.token, accepted)
       setStarted(result)
@@ -131,7 +178,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
     <section className="page-heading enter"><div><span className="eyebrow">LAUNCH CHECK</span><h1>启动守卫</h1><p>{label} · {report?.resume ? '继续 ' + report.resume + '。使用一次性菜单脚本，保留游戏内确认。' : resume && busy ? '正在核对所选世界…' : '检查范围不会指定自动读档或进服。'}</p></div>
       <button className="secondary-button" disabled={!!busy} onClick={back}><ArrowLeft />返回控制台</button></section>
     {note && <div className="la-message ok" role="status">{note}</div>}
-    {busy && <div className="la-message" role="status"><LoaderCircle className="spin" />{busy} 大型版本库可能需要几分钟。</div>}
+    {busy && <GuardProgress message={busy} stage={stage} />}
     {error && <div className="la-message bad" role="alert">{error}</div>}
     {started && <article className="la-card"><h2>{started.ok ? '已完成启动观察' : '启动未完成'}</h2><p>{started.message}</p>
       <div className="la-row"><button className="la-main" onClick={sessions}><Activity />查看会话与诊断</button></div></article>}
@@ -232,8 +279,9 @@ export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
               <code>{session.modIds.join(' → ') || '未确定启用清单'}</code></details>
           </article>
           <article className="la-card"><h2>日志证据 · {session.evidence.length} 组</h2>
-            {!session.evidence.length && <p>暂未捕获可分类的错误。</p>}
+            {!session.evidence.length && !session.storageWarnings && <p>暂未捕获可分类的错误。</p>}
             {session.evidence.map((e, i) => <details key={i} open={!i}><summary>{logLabels[e.kind]} · {e.count} 次 {e.modId && ' · 相关 MOD ' + e.modId}</summary><code>{e.message}</code></details>)}
+            {session.storageWarnings && <StorageWarnings report={session.storageWarnings} />}
             {session.limitations.map((note, i) => <p key={i}>{note}</p>)}
           </article>
           <article className="la-card"><h2>与上次正常退出的会话比较</h2>

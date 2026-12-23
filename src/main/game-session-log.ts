@@ -5,6 +5,7 @@ import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
 import type { GameSession, SessionEvidence } from '../shared/game-session'
+import { StorageWarningLog } from './storage-warning-log'
 import { WorldLoadLog } from './world-load-log'
 
 export type ConsoleSnapshot = {
@@ -86,7 +87,7 @@ export const addLimit = (session: GameSession, text: string): void => {
   if (!session.limitations.includes(text)) session.limitations.push(text)
 }
 
-type Finding = Pick<SessionEvidence, 'kind' | 'message'> & { dependencyWarning?: boolean }
+type Finding = Pick<SessionEvidence, 'kind' | 'message'> & { dependencyWarning?: boolean; storageWarning?: boolean }
 const vanillaLua = /\bat\s+Lua\(Vanilla\)\./i
 const waitForCompression = /^LOG\s*:\s*General\s+f:\d+>\s*\[Viewpoint\] setup: first person waits for the game's Texture compression\s*$/
 
@@ -108,7 +109,7 @@ const identify = (line: string): Finding | undefined => {
     return { kind: 'warning', message: '翻译文本格式警告，请核对占位符和对应的翻译包。' }
   }
   if (/^WARN\s*:\s*Mod\b.*ChooseGameInfo\.readModInfoAux\s*>\s*broken modid .*cannot use mod storage/i.test(line)) {
-    return { kind: 'warning', message: '工坊库存或本地 MOD 的 ID 不符合存储要求，可能无法保存 MOD 设置。请勿直接改动存档内的 ID。' }
+    return { kind: 'warning', message: '工坊库存或本地 MOD 的 ID 不符合存储要求，可能无法保存 MOD 设置。请勿直接改动存档内的 ID。', storageWarning: true }
   }
   if (/^ERROR:\s*General\b.*ImportedSkeleton\.collectBoneFrames\s*>\s*Could not find bone index/.test(line)) {
     return { kind: 'error', message: '模型动画缺少骨骼索引。若外观或动作异常，请在副本检查模型和服装兼容性。' }
@@ -157,6 +158,7 @@ export class SessionLog {
   private cursor: ConsoleSnapshot
   private readonly session: GameSession
   private readonly loads: WorldLoadLog
+  private readonly storage: StorageWarningLog
   crossedAudioFailure = false
   cleanExit = false
   observed = false
@@ -166,6 +168,7 @@ export class SessionLog {
     this.cursor = before
     this.session = session
     this.loads = new WorldLoadLog(session, contextPath)
+    this.storage = new StorageWarningLog(session, installedIds)
     this.ids = new Map(session.modIds.map(id => [id.toLowerCase(), id]))
     this.inventory = new Map(installedIds.filter(id => /^[\p{L}\p{N}_. -]{1,160}$/u.test(id) && !/\d{16,}/.test(id))
       .map(id => [id.toLowerCase(), id]))
@@ -204,11 +207,12 @@ export class SessionLog {
     const diagnosis: Finding | undefined = childFailure
       ? { kind: 'java', message: 'Viewpoint 的 Java 垃圾回收器检测子进程加载 Agent 失败' } : identify(line)
     if (!diagnosis) return
-    const { dependencyWarning, ...finding } = diagnosis
+    const { dependencyWarning, storageWarning, ...finding } = diagnosis
+    if (storageWarning) this.storage.record(line)
     const label = finding.kind === 'lua' ? line.match(/\bLua\(\(MOD:([^)\r\n]{1,160})\)\)\./i)?.[1].trim().toLowerCase() : undefined
     const explicitId = label ? this.inventory.get(label) : undefined
     const tokens = line.matchAll(/\[([^\]\r\n]{1,160})\]|\bMOD\s*[:=]\s*([^\r\n,;)\]]{1,160})|[\\/]mods[\\/]([^\\/\r\n]{1,160})[\\/]/gi)
-    const modId = vanillaLua.test(line) ? null : explicitId ?? Array.from(tokens,
+    const modId = storageWarning || vanillaLua.test(line) ? null : explicitId ?? Array.from(tokens,
       match => this.ids.get((match[1] ?? match[2] ?? match[3]).trim().toLowerCase())).find(Boolean) ?? null
     if (finding.kind === 'lua' && !dependencyWarning && this.luaFailure !== 'linked') {
       this.luaFailure = modId ? 'linked' : 'unattributed'

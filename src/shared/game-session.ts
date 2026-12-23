@@ -4,7 +4,7 @@ export type GameSessionContext = {
   directory: string
   /** Ordered IDs from preflight. An unselected (inventory-only) scope has no enabled ID claims. */
   modIds: string[]
-  /** Inventory evidence for explicit Lua MOD labels only. Never an activation list. */
+  /** Inventory evidence for explicit Lua and storage warning IDs. Never an activation list. */
   installedIds?: string[]
   context?: 'save' | 'server' | 'installed'
   /** Used to scope comparisons; the absolute path is never written into session records. */
@@ -17,6 +17,15 @@ export type SessionEvidence = {
   message: string
   modId: string | null
   count: number
+}
+
+export type StorageWarnings = {
+  /** Counts of log lines, not the number of different MODs. */
+  total: number
+  unmatched: number
+  omitted: number
+  /** Exact inventory matches only. Selected refers to the preflight list. */
+  mods: { modId: string; selected: boolean; count: number }[]
 }
 
 export type WorldLoad = {
@@ -49,6 +58,7 @@ export type GameSession = {
   /** Only evidence from this process. Older records have no per-load details. */
   loads?: WorldLoad[]
   continueRequested?: boolean
+  storageWarnings?: StorageWarnings
   evidence: SessionEvidence[]
   limitations: string[]
   comparison: {

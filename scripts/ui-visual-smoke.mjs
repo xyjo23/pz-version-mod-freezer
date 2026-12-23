@@ -328,6 +328,23 @@ const main = async () => {
       !document.querySelector('.compatibility-issues')?.textContent.includes('MAP-LOG-')
   })()`)
   if (!mapEvidenceOk) throw new Error('Map diagnostics did not display independently or overflowed the report.')
+  if (process.env.PZ_UI_MAP_ISSUES) {
+    const items = JSON.parse(await fs.readFile(process.env.PZ_UI_MAP_ISSUES, 'utf8'))
+    const sources = items.find(item => item.rule === 'MAP-LOG-CELL-SOURCES')
+    if (sources) {
+      const result = await window.webContents.executeJavaScript(`(() => {
+        const section = document.querySelector('.map-log-report')
+        return {
+          heading: section.querySelector('summary').textContent,
+          evidence: section.querySelector('.issue-evidence[open] code')?.textContent
+        }
+      })()`)
+      assert.ok(result.heading.includes((items.length - 1) + ' 类异常及地块来源'))
+      assert.equal(result.evidence, sources.evidence.join('\n'))
+      await scrollToSelector(window, '.map-log-report .issue-evidence')
+      captures.push(await captureFrame('map-cell-sources'))
+    }
+  }
 
   await window.loadURL(`${baseUrl}?view=console`)
   await window.webContents.executeJavaScript("localStorage.setItem('pz-vault-show-terminal', 'true'); location.reload()")

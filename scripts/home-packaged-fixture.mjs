@@ -93,8 +93,10 @@ export async function exerciseHome({ js, click, until, capture, root, target, wr
   write(row.contextPath, original)
   await click('[data-world-action=refresh]')
   await until("!!document.querySelector('[data-world-binding=current]')")
+  await js('window.guardStages = []; window.unsubscribeGuard = window.vault.guard.onStage(s => { window.guardStages.push(s) }); true')
   await click('[data-world-action=continue]')
   await until("!!document.querySelector('[data-guard-launch]:disabled') && document.body.innerText.includes('继续 Sandbox / Demo')")
+  assert.deepEqual(await js('window.unsubscribeGuard(); window.guardStages'), ['identity', 'integrity', 'compatibility', 'review'])
   assert.equal((await js('window.vault.getSnapshot()')).config.FreezeRoot, donor)
   assert.equal(await js("document.querySelector('.la-context select').value"), row.contextPath)
   await capture('home-selected-guard')
@@ -144,6 +146,7 @@ export async function exerciseHome({ js, click, until, capture, root, target, wr
   // a different folder with identical files at that path is still a new save.
   await click('[data-world-action=review]')
   await until("!!document.querySelector('[data-guard-launch]:disabled') && !!document.querySelector('.la-context select')")
+  assert.equal(await js('window.guardStages.length'), 4)
   assert.equal(await js("document.querySelector('.la-context select').value"), row.contextPath)
   const prior = path.join(root, 'before-guard-return')
   assert.ok(!fs.existsSync(prior))

@@ -101,10 +101,12 @@ const run = async () => {
     },
     compatibility: analyzeLaunchCompatibility
   }
-  const guard = createLaunchGuard(runtime)
+  const stages: string[] = []
+  const guard = createLaunchGuard(runtime, stage => stages.push(stage))
   await assert.rejects(runAction('Launch'), /启动守卫/)
   busy = true
   assert.match((await guard.inspect()).findings[0].title, /运行/)
+  assert.deepEqual(stages.splice(0), ['identity'])
   busy = false
   const pending = path.join(freeze, 'reports', 'mod-packages', 'pending.json')
   await write(pending, '{}')
@@ -148,7 +150,9 @@ const run = async () => {
   const fixed = await guard.inspect(save)
   assert(fixed.canLaunch && !fixed.repair, JSON.stringify(fixed.findings))
   assert.deepEqual(fixed.context?.modIds, ['Library', 'Addon'])
+  stages.length = 0
   await guard.launch(fixed.token, true)
+  assert.deepEqual(stages, ['identity', 'integrity', 'compatibility', 'review', 'starting'])
   await assert.rejects(guard.launch(fixed.token, true), /失效/)
   assert.deepEqual(starts[0].args, ['-cachedir=' + cache])
   assert.deepEqual(starts[0].session, {

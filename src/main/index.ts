@@ -26,7 +26,7 @@ import { createWorldSnapshots } from './world-snapshots'
 import { createModRepair } from './mod-repair'
 import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, isVaultTaskActive, preservation } from './preservation-service'
 
-import { launchGuard } from './launch-guard-service'
+import { createLaunchGuard } from './launch-guard-service'
 import { isSessionRunning, listGameSessions } from './game-session'
 import { analyzeCompatibility } from './compatibility-service'
 import { analyzeIntegrity } from './integrity-service'
@@ -308,6 +308,10 @@ app.whenReady().then(() => {
   }
   ipcMain.handle('vault:get-snapshot', getSnapshot)
   ipcMain.handle('vault:detect-steam', detectSteamInstallation)
+  const launchGuard = createLaunchGuard(undefined, stage => {
+    // A progress notification carries no paths and must never affect a guarded operation.
+    try { mainWindow?.webContents.send('guard:stage', stage) } catch { /* window closed */ }
+  })
   ipcMain.handle('guard:inspect', (_, context?: string, resume?) => exclusiveTask(() => launchGuard.inspect(context, resume)))
   ipcMain.handle('guard:repair', (_, token: string) => exclusiveTask(() => launchGuard.repair(token)))
   ipcMain.handle('guard:launch', (_, token: string, accepted: boolean) => exclusiveTask(() => launchGuard.launch(token, accepted === true)))

@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { app } from 'electron'
 
-import type { LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
+import type { GuardStage, LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
 import type { CompatibilityContext, CompatibilityReport, LauncherSnapshot, ModLoadoutPlan, SteamInstallation } from '../shared/types'
 import { analyzeLaunchCompatibility } from './compatibility-service'
 import { agentLaunch } from './experimental-agents'
@@ -97,7 +97,9 @@ async function resumeIntent(ref: WorldRef, snapshot: LauncherSnapshot, context: 
   return intent
 }
 
-const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef) => {
+type Progress = (stage: GuardStage) => void
+const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef, progress?: Progress) => {
+  progress?.('identity')
   const snapshot = await getSnapshot()
   const source = snapshot.activeSource
   const config = source === 'Frozen' ? snapshot.config : null
@@ -142,8 +144,11 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
     return block('无法读取游戏程序', executable, '请核对目标路径及文件权限。')
   }
 
+  progress?.('integrity')
   const integrity = await runtime.integrity({ submitSteamValidation: false })
+  progress?.('compatibility')
   const { report, contexts } = await runtime.compatibility(contextPath)
+  progress?.('review')
   if (integrity.source !== source || report.source !== source) throw new Error('分析期间当前版本已切换，请重新检查。')
   const context = report.analysisContext
   const digest = await contextDigest(cachePath, context)
@@ -232,14 +237,18 @@ const verifyReady = async (runtime: Runtime, target: Target, context: Compatibil
   await assertGameIdle(runtime.processes)
 }
 
-export const createLaunchGuard = (runtime: Runtime = production) => createGuard<Target | null>(
-  (path, resume) => inspect(runtime, path, resume),
+export const createLaunchGuard = (runtime: Runtime = production, progress?: Progress) => createGuard<Target | null>(
+  (path, resume) => inspect(runtime, path, resume, progress),
   async ({ target, report }, recheck) => {
     if (!target) throw new Error('当前版本未通过启动检查。')
     let hook: Awaited<ReturnType<typeof armWorldContinue>> | undefined
     try {
+      progress?.('starting')
       const result = await runtime.start(target.launch, async waitedForSteam => {
-        if (waitedForSteam) await recheck()
+        if (waitedForSteam) {
+          await recheck()
+          progress?.('starting')
+        }
         await verifyReady(runtime, target, report.context)
         if (target.resume) {
           const intent = await resumeIntent(target.resume.ref, await getSnapshot(), report.context)

@@ -41,6 +41,8 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   })
   const recent = store(3, {
     summary: '同一会话两次载入', worldSeen: true, continueRequested: true,
+    storageWarnings: { total: 58, unmatched: 2, omitted: 0,
+      mods: [{ modId: modIds[0], count: 49, selected: true }, { modId: '[QA] Sample+Addon', count: 7, selected: false }] },
     vram: { totalMiB: 4096, usedMiB: 3260, peakMiB: 3914, samples: 40, sampledAt: new Date(stamp).toISOString() },
     loads: [
       { seconds: 162.5, mods: 246, order: 'matched', entered: true, saveSeen: true, target: 'matched' },
@@ -74,10 +76,17 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   assert.match(await js("document.querySelector('[data-session-loads] small').textContent"), /保存日志仅说明开始写入.*重载确认/)
   assert.match(await js("document.querySelector('.la-history article summary').textContent"), /存档清单.*246 个 MOD/)
   await capture('sessions-two-loads')
+  await click('[data-storage-warnings] summary')
+  await until("!!document.querySelector('[data-storage-warnings][open]')")
+  assert.match(await js("document.querySelector('[data-storage-warnings]').textContent"), /58 行.*2 个 ID.*2 行无法唯一匹配/)
+  assert.deepEqual(await js("Array.from(document.querySelectorAll('.la-storage-list li'), row => Array.from(row.children, cell => cell.textContent))"),
+    [[modIds[0], '清单内', '49 行'], ['[QA] Sample+Addon', '仅库存', '7 行']])
+  await capture('sessions-storage-warnings')
   await click(panel + ' .la-history article:first-child summary')
   assert.equal(await js("document.querySelector('.la-history article details[open] code').textContent"), modIds.join(' → '))
   await click(panel + ' aside button:nth-of-type(2)')
   await until("!!document.querySelector('[data-vram=unknown]')")
+  assert.ok(await js("!document.querySelector('[data-storage-warnings]')"))
   await verifyRows([['载入 1', '耗时未确认', '入场未确认', '保存未确认', '其他世界', 'MOD 3 项 · 顺序未核对']])
   assert.match(await js("document.querySelector('.la-history article').textContent"), /进入世界 · 未确认/)
   await capture('sessions-unconfirmed')

@@ -180,7 +180,93 @@ test('translation warnings stay distinct from JVM errors and map, model and stor
   await tracker.finish('exit', 0)
   const [row] = await history()
   assert.deepEqual(row.evidence.map(e => [e.kind, e.count]), [['warning', 14], ['warning', 1], ['error', 1], ['error', 1]])
+  assert.deepEqual(row.storageWarnings, { total: 1, unmatched: 1, omitted: 0, mods: [] })
   assert.match(row.suggestion, /地图/)
+})
+
+const storageLine = (id: string) => 'WARN : Mod          f:0 at ChooseGameInfo.readModInfoAux       > broken modid "' +
+  id + '" in C:\\Users\\private\\mods\\[Tool]\\42\\mod.info: remove " "; only A-Z, a-z, 0-9 and the separators _ . - are allowed. Until then this mod cannot use mod storage'
+
+test('storage warnings group exact inventory IDs across rescans, independently of the active list and path tags', async t => {
+  const { options, cache, log, session, history } = await fixture(t)
+  const ids = ["[B42] Writer's Pack (items)+", '测试 模组', ...Array.from({ length: 16 }, (_, i) => 'Other ' + i)]
+  session.installedIds = [...ids, ids[0], 'Tool']
+  session.modIds = ['Tool', ids[0]]
+  await fs.writeFile(log, storageLine(ids[0]) + '\r\n')
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 430)
+  const events = [...ids, ...ids, ...ids, ids[0], ids[0], ids[1], ids[1]].map(storageLine).join('\r\n')
+  const split = events.indexOf('测试') + 1
+  await fs.appendFile(log, events.slice(0, split))
+  await tracker.running()
+  assert.equal((await history())[0].storageWarnings?.total, 1)
+  await fs.appendFile(log, events.slice(split))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.deepEqual(row.storageWarnings, {
+    total: 58, unmatched: 0, omitted: 0,
+    mods: ids.map((modId, index) => ({ modId, selected: index === 0, count: index < 2 ? 5 : 3 }))
+  })
+  assert.deepEqual(row.evidence.map(e => [e.kind, e.modId, e.count]), [['warning', null, 58]])
+  assert.doesNotMatch(JSON.stringify(row), /private|mod\.info|storageWarning":/)
+  assert.match(row.suggestion, /启动前清单/)
+  assert.equal(row.status, 'normal')
+})
+
+test('untrusted, mis-cased, ambiguous or uninstalled storage labels remain counts only', async t => {
+  const { options, cache, log, session, history } = await fixture(t)
+  const unsafe = ['99999999999999999', 'name@example.org', 'C:\\Users\\someone', '127.0.0.1', 'x'.repeat(161)]
+  session.installedIds = ['Other Name', 'Mixed Case', 'mixed case', 'legacy', ...unsafe]
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 431)
+  const labels = ['Tool', 'unknown ID', 'Other name', 'Mixed Case', 'mixed case', 'legacy', ...unsafe]
+  await fs.writeFile(log, labels.map(storageLine).join('\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.deepEqual(row.storageWarnings, { total: labels.length, unmatched: labels.length, omitted: 0, mods: [] })
+  assert.equal(row.evidence[0].modId, null)
+  assert.doesNotMatch(JSON.stringify(row), /private|unknown ID|Other name|Mixed Case|999999|someone|example|127\.0\.0|xxxxx/i)
+  assert.match(row.suggestion, /无法据此确认/)
+})
+
+test('bounded storage details prefer selected IDs and never displace crash evidence', async t => {
+  const { options, cache, log, session, history } = await fixture(t)
+  const others = Array.from({ length: 41 }, (_, index) => 'Inventory ' + index)
+  session.installedIds = [...others, 'Selected Name']
+  session.modIds = ['Selected Name']
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 432)
+  const labels = [others[0], ...others, 'Selected Name', others[0], 'Selected Name']
+  await fs.writeFile(log, [...labels.map(storageLine), 'java.lang.OutOfMemoryError: Java heap space'].join('\n'))
+  await tracker.finish('exit', 1)
+  const [row] = await history()
+  assert.equal(row.storageWarnings?.total, labels.length)
+  assert.equal(row.storageWarnings?.omitted, 4)
+  assert.equal(row.storageWarnings?.mods.length, 40)
+  assert.deepEqual(row.storageWarnings?.mods.find(m => m.selected), { modId: 'Selected Name', selected: true, count: 2 })
+  assert.ok(row.evidence.some(e => e.kind === 'memory'))
+  assert.match(row.suggestion, /内存/)
+})
+
+test('history labels only inventory matches without a selected world and rejects malformed storage details', async t => {
+  const { options, cache, log, session, history, directory } = await fixture(t)
+  session.context = 'installed'
+  session.modIds = session.installedIds = ['Inventory Name']
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 433)
+  await fs.writeFile(log, storageLine('Inventory Name'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  const info = row.storageWarnings!
+  assert.deepEqual(info.mods, [{ modId: 'Inventory Name', selected: false, count: 1 }])
+  const file = path.join(directory, row.id + '.json')
+  const stored = JSON.parse(await fs.readFile(file, 'utf8'))
+  for (const bad of [null, { total: 2 }, { unmatched: -1 }, { total: 2, omitted: 1 },
+    { mods: [{ ...info.mods[0], modId: 'C:/private' }] }, { mods: [{ ...info.mods[0], selected: true }] },
+    { total: 2, mods: [...info.mods, ...info.mods] }]) {
+    stored.session.storageWarnings = bad && { ...info, ...bad }
+    await fs.writeFile(file, JSON.stringify(stored))
+    assert.equal((await history()).length, 0)
+  }
+  delete stored.session.storageWarnings
+  await fs.writeFile(file, JSON.stringify(stored))
+  assert.equal((await history())[0].id, row.id)
 })
 
 test('large warning groups cannot conceal later memory and Java failures', async t => {
