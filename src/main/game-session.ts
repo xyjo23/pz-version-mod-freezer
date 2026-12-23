@@ -6,6 +6,8 @@ import type { GameSession, GameSessionContext, SessionStatus } from '../shared/g
 import { addLimit, SessionLog, type ConsoleSnapshot } from './game-session-log'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { incompleteResume, validLoads } from './world-load-log'
+import { recordVram, validReading, validSessionVram } from '../shared/vram'
+import { probeVram } from './vram-probe'
 
 type SessionStart = {
   source: GameSession['source']
@@ -48,7 +50,7 @@ const valid = (item: Stored, id: string): boolean => {
     [s.version, s.buildId, s.summary, s.suggestion].every(v => typeof v === 'string') &&
     ['starting', 'running', 'normal', 'early-exit', 'launch-failed', 'crash', 'unknown', 'interrupted'].includes(s.status) &&
     [s.modIds, s.limitations].every(items => Array.isArray(items) && items.every(v => typeof v === 'string')) &&
-    validLoads(s) && Array.isArray(s.evidence) && s.evidence.every(e => typeof e.message === 'string' && typeof e.count === 'number' &&
+    validSessionVram(s.vram) && validLoads(s) && Array.isArray(s.evidence) && s.evidence.every(e => typeof e.message === 'string' && typeof e.count === 'number' &&
       ['memory', 'graphics', 'native', 'lua', 'java', 'fatal', 'error', 'warning'].includes(e.kind) && (e.modId === null || typeof e.modId === 'string')) &&
     (s.comparison === null || (typeof s.comparison.version === 'string' && typeof s.comparison.buildId === 'string' &&
       Number.isFinite(Date.parse(s.comparison.startedAt)) && [s.comparison.added, s.comparison.removed].every(ids =>
@@ -205,13 +207,17 @@ export class GameSessionTracker {
   private steamAlive?: () => Promise<boolean>
   private failedPolls = 0
   private persisted = ''
+  private nextSample = 0
+  private sampling = false
   writeFailed = false
 
-  constructor(options: SessionStart, before: ConsoleSnapshot, pid: number | null, intervalMs = 2500) {
+  constructor(options: SessionStart, before: ConsoleSnapshot, pid: number | null, intervalMs = 2500,
+    private readonly probe: typeof probeVram = probeVram) {
     this.row = initial(options)
     this.directory = options.session.directory
     const session = this.row.session
     session.pid = pid
+    if (options.session.monitorVram) session.vram = null
     this.log = new SessionLog(before, session, options.session.installedIds, options.session.contextPath)
     this.since = before.capturedAt ?? Date.parse(session.startedAt)
     this.crashRoots = [options.cachePath]
@@ -247,6 +253,25 @@ export class GameSessionTracker {
     this.persisted = JSON.stringify(session)
   }
 
+  // Run separately from the log/exit queue. Never wait for a driver tool to
+  // launch or close the game, or attach a late reading to a finished session.
+  private sampleVram(): void {
+    const session = this.row.session
+    if (this.done || session.pid === null || session.vram === undefined || this.sampling || Date.now() < this.nextSample) return
+    this.sampling = true
+    this.nextSample = Date.now() + 15000
+    void this.probe().then(reading => {
+      if (this.done) return
+      if (!reading || !validReading(reading)) { this.nextSample = Date.now() + 60000; return }
+      const sampledAt = now()
+      return this.perform(async () => {
+        if (this.done) return
+        session.vram = recordVram(session.vram, reading, sampledAt)
+        await this.save()
+      })
+    }).catch(() => { this.nextSample = Date.now() + 60000 }).finally(() => { this.sampling = false })
+  }
+
   private async poll(): Promise<void> {
     if (this.done || this.polling || this.row.session.pid === null) return
     this.polling = true
@@ -260,6 +285,7 @@ export class GameSessionTracker {
           return
         }
       }
+      this.sampleVram()
       if (!this.done) await this.perform(async () => {
         if (await this.log.sample()) {
           describe(this.row.session, this.log)
@@ -276,6 +302,7 @@ export class GameSessionTracker {
   running(steamAlive?: () => Promise<boolean>): Promise<void> {
     if (this.done) return this.queue
     this.steamAlive = steamAlive
+    this.sampleVram()
     return this.perform(async () => {
       this.row.session.status = 'running'
       await this.log.sample()

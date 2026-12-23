@@ -10,6 +10,7 @@ import type { GameSession, GameSessionContext } from '../shared/game-session'
 import { GameSessionTracker, isSessionRunning, listGameSessions, recordLaunchFailure } from './game-session'
 import { consoleDelta } from './game-session-log'
 import { monitorExternalLaunch, monitorSpawnedLaunch, snapshotConsole } from './launch-monitor'
+import { recordVram, validSessionVram, vramPressure, type VramReading } from '../shared/vram'
 
 const fixture = async (t: TestContext) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-session-'))
@@ -426,6 +427,63 @@ test('JVM failure must match PID in the new report header; raw crash contents st
   assert.equal(matched.evidence[0].kind, 'memory')
   assert.doesNotMatch(await fs.readFile(path.join(directory, matched.id + '.json'), 'utf8'), /private token/)
   assert.equal(entries.find(s => s.pid === 302)?.status, 'unknown')
+})
+
+test('显存提示区分低容量和已占满，采样峰值只在相同容量下合并', () => {
+  const at = new Date().toISOString()
+  const crowded = { totalMiB: 4096, usedMiB: 3914 }
+  const low = { totalMiB: 4096, usedMiB: 600 }
+  const room = { totalMiB: 8192, usedMiB: 7000 }
+  assert.equal(vramPressure(crowded), 'tight')
+  assert.equal(vramPressure(low), 'small')
+  assert.equal(vramPressure(room), 'normal')
+  assert.equal(vramPressure({ totalMiB: 10240, usedMiB: 9216 }), 'tight')
+  assert.equal(vramPressure({ totalMiB: 2048, usedMiB: 1536 }), 'tight')
+  const peak = recordVram(recordVram(null, crowded, at), low, at)
+  assert.equal(peak.peakMiB, 3914)
+  assert.equal(peak.samples, 2)
+  assert.equal(recordVram(peak, room, at).samples, 1)
+  assert.equal(validSessionVram(peak), true)
+  for (const invalid of [{ peakMiB: 0 }, { samples: -1 }, { peakMiB: 5000 }, { sampledAt: 'bad' }]) {
+    assert.equal(validSessionVram({ ...peak, ...invalid }), false)
+  }
+})
+
+test('显存采样与退出解耦，不保存设备身份，不改变会话结果', async t => {
+  const { cache, options, history, until } = await fixture(t)
+  options.session.monitorVram = true
+  const before = await snapshotConsole(cache)
+  const probe = async () => ({ totalMiB: 4096, usedMiB: 3914, deviceId: 'omit' })
+  const tracker = new GameSessionTracker(options, before, 706, 20, probe)
+  await tracker.running()
+  await until(s => !!s.vram)
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.equal(row.status, 'normal')
+  assert.equal(row.vram?.peakMiB, 3914)
+  assert.equal(row.vram?.samples, 1)
+  assert.doesNotMatch(JSON.stringify(row), /deviceId|omit/)
+  let release!: (reading: VramReading) => void
+  const pending = new Promise<VramReading>(resolve => { release = resolve })
+  const second = new GameSessionTracker(options, before, 707, 20, () => pending)
+  await second.running()
+  await second.finish('exit', 0)
+  release(await probe())
+  const next = (await history()).find(s => s.pid === 707)
+  assert.equal(next?.vram, null)
+  assert.equal(next?.status, 'normal')
+})
+
+test('显存工具故障不会误报崩溃或隐藏日志', async t => {
+  const { cache, options, history } = await fixture(t)
+  options.session.monitorVram = true
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 708, 20, async () => { throw new Error('offline') })
+  await tracker.running()
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.equal(row.vram, null)
+  assert.equal(row.status, 'normal')
+  assert.equal(tracker.writeFailed, false)
 })
 
 test('prior unfinished sessions project as interrupted on restart, corrupt entries are ignored', async t => {

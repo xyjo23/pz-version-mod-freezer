@@ -803,6 +803,7 @@ export type VaultApi = {
   worldSnapshots: import('./world-snapshots').WorldSnapshotApi
   modRepair: import('./mod-repair').ModRepairApi
   runtime: import('./runtime-settings').RuntimeApi
+  graphics: import('./graphics-settings').GraphicsApi
   agents: import('./experimental-agents').AgentApi
   zombieBuddy: import('./zombiebuddy').ZombieApi
   overlay: { configure(enabled: boolean, secondary?: boolean): Promise<void>; preview(): Promise<void> }

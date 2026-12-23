@@ -45,6 +45,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import { LauncherTools, useUpdates } from './LauncherTools'
 import { RuntimeComponents, RuntimeMemory } from './RuntimeWorkspace'
+import { GraphicsSettings } from './GraphicsSettings'
 import { RuntimeGuide, RuntimeMaintenance, type GuideAction } from './RuntimeGuide'
 import { TaskCenter, JobMeter, useTaskFeed } from './TaskCenter'
 import { AppearanceSettings, useAppearance } from './Appearance'
@@ -1499,6 +1500,7 @@ export const App = (): React.JSX.Element => {
           ) : activeView === 'guard' ? (
             <GuardWorkspace key={workspaceTarget} initialPath={worldPath} resume={resume} select={selectWorld} quick={quickRequested} search={id => navigateTo('downloads', id)} label={currentDisplayName} back={() => navigateTo('console')} sessions={() => navigateTo('sessions')}
               mods={() => navigateTo('mods')} analysis={() => routeWorld('analysis', worldPath)}
+              graphics={isSteamCurrent ? undefined : () => { setMaintenanceSection('memory'); navigateTo('maintenance') }}
               repairMods={isSteamCurrent ? undefined : path => routeWorld('mod-repair', path)}
               changed={() => { void refreshPreservation() }}
               launched={result => { setLastResult(result); void refresh() }} />
@@ -1527,13 +1529,16 @@ export const App = (): React.JSX.Element => {
                 <button data-utility="thin" className={maintenanceSection === 'thin' ? 'active' : ''} onClick={() => setMaintenanceSection('thin')}><Boxes />薄版维护</button>
                 <button data-utility="repair" className={maintenanceSection === 'repair' ? 'active' : ''} onClick={() => setMaintenanceSection('repair')}><Wrench />游戏补缺</button>
                 <button data-utility="mod-repair" className={maintenanceSection === 'mod-repair' ? 'active' : ''} onClick={() => setMaintenanceSection('mod-repair')}><Wrench />MOD 修复</button>
-                <button data-utility="memory" className={maintenanceSection === 'memory' ? 'active' : ''} onClick={() => setMaintenanceSection('memory')}><MemoryStick />Java 内存</button>
+                <button data-utility="memory" className={maintenanceSection === 'memory' ? 'active' : ''} onClick={() => setMaintenanceSection('memory')}><MemoryStick />内存与显存</button>
                 <button data-utility="targeted" className={maintenanceSection === 'targeted' ? 'active' : ''} onClick={() => setMaintenanceSection('targeted')}><Activity />定向维护</button>
               </div>
               {maintenanceSection === 'targeted' ? (
                 <RuntimeMaintenance snapshot={snapshot} active={activeVersion} label={currentDisplayName} open={guideAction} />
               ) : maintenanceSection === 'memory' ? (
-                <RuntimeMemory target={workspaceTarget} label={currentDisplayName} />
+                <>
+                  {workspaceTarget && !isSteamCurrent && <GraphicsSettings key={workspaceTarget} target={workspaceTarget} />}
+                  <RuntimeMemory target={workspaceTarget} label={currentDisplayName} />
+                </>
               ) : maintenanceSection === 'thin' ? (
                 <ThinMaintenanceWorkspace key={snapshot?.managerRoot} changed={refreshPreservation} />
               ) : maintenanceSection === 'mod-repair' ? (

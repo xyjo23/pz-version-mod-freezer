@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import type { ActionResult } from '../../shared/types'
 import type { LaunchGuardFinding, LaunchGuardReport } from '../../shared/launch-guard'
 import type { GameSession, SessionEvidence, SessionStatus } from '../../shared/game-session'
+import { vramPressure, type VramReading, type SessionVram } from '../../shared/vram'
 import './launch-workspace.css'
 
 const formatTime = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
@@ -19,9 +20,37 @@ const logLabels: Record<SessionEvidence['kind'], string> = {
 }
 
 type Nav = { back: () => void; sessions: () => void; mods: () => void; analysis: () => void }
-type GuardProps = Nav & { initialPath?: string; resume?: import('../../shared/world-library').WorldRef; select(path?: string): void; quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void; repairMods?: (path: string) => void }
+type GuardProps = Nav & { initialPath?: string; resume?: import('../../shared/world-library').WorldRef; select(path?: string): void; quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void; repairMods?: (path: string) => void; graphics?: () => void }
 
-export function GuardWorkspace({ initialPath, resume, select, quick, search, label, back, sessions, mods, analysis, launched, changed, repairMods }: GuardProps) {
+function VramPanel({ data, graphics, session = false }: {
+  data: VramReading | SessionVram | null | undefined; graphics?: () => void; session?: boolean
+}) {
+  if (data === undefined) return null
+  const link = graphics && <button type="button" className="la-link" onClick={graphics}>检查画面设置<ChevronRight /></button>
+  if (!data) return <div className="la-split la-vram" data-vram="unknown">
+    <small>尚无整卡显存读数。仅支持可读取的单张 NVIDIA 显卡，缺少读数不影响游戏启动。</small>{link}
+  </div>
+  const stats = 'samples' in data ? data : null
+  const { usedMiB, totalMiB } = data
+  const peak = stats?.peakMiB ?? usedMiB
+  const level = vramPressure({ totalMiB, usedMiB: peak })
+  const pct = (n: number) => (100 * n / totalMiB).toFixed(1) + '%'
+  return <section className="la-vram" data-vram={level} aria-label="整卡显存">
+    <div className="la-split">
+      <strong>{session ? '最近一次整卡显存采样' : '启动前整卡显存'} · {pct(usedMiB)}</strong>
+      <span>{usedMiB.toLocaleString()} / {totalMiB.toLocaleString()} MiB　剩余 {(totalMiB - usedMiB).toLocaleString()} MiB</span>
+    </div>
+    <div className="la-vram-track" aria-hidden="true"><i style={{ width: pct(usedMiB) }} /></div>
+    {stats && <small>采样峰值 {peak.toLocaleString()} MiB（{pct(peak)}） · 最低余量 {(totalMiB - peak).toLocaleString()} MiB · {stats.samples} 次采样 · 最近 {formatTime(stats.sampledAt)}</small>}
+    <div className="la-split"><small>
+      {level === 'tight' ? (session ? '采样期间显存余量偏低。' : '当前显存余量偏低。') + '建议关闭占用显存的后台程序，检查纹理压缩设置。'
+        : level === 'small' ? '显存容量较小，建议启用纹理压缩。提高 Java 堆上限不会增加显存。' : ''}
+      数据包含系统和其他程序的占用。{session && '峰值仅反映采样时刻，不能据此判定闪退原因。'}
+    </small>{link}</div>
+  </section>
+}
+
+export function GuardWorkspace({ initialPath, resume, select, quick, search, label, back, sessions, mods, analysis, launched, changed, repairMods, graphics }: GuardProps) {
   const [report, setReport] = useState<LaunchGuardReport>()
   const [busy, setBusy] = useState('正在检查游戏身份、文件和 MOD 清单…')
   const [error, setError] = useState('')
@@ -122,6 +151,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
           <div><small>文件校验</small><b>{report.source === 'Steam' ? '由 Steam 管理' : report.checkedFiles.toLocaleString() + ' 个文件'}</b></div>
           <div><small>启用 / 安装</small><b>{report.context?.modIds.length ?? '—'} / {report.installedMods} MOD</b></div>
         </div>
+        <VramPanel data={report.vram} graphics={graphics} />
         {report.requiresAcknowledgement && report.canLaunch && <label className="la-accept"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} />我已核对下方风险，确认按当前配置启动</label>}
         <div className="la-row"><button data-guard-launch className="la-main" disabled={!report.canLaunch || (report.requiresAcknowledgement && !accepted)} onClick={() => void launch()}><Play />{report.resume ? '复检并继续世界' : '复检并启动'}</button>
           <button className="la-link" onClick={mods}>打开 MOD 中心<ChevronRight /></button><button className="la-link" onClick={analysis}>维护工具<ChevronRight /></button>
@@ -186,6 +216,7 @@ export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
             <h2>{session.summary}</h2><p>{session.suggestion}</p>
             <div className="la-context"><div><small>启动</small><b>{formatTime(session.startedAt)}</b></div><div><small>退出 / 观察截止</small><b>{formatTime(session.endedAt ?? session.updatedAt)}</b></div><div><small>PID / 退出码</small><b>{session.pid ?? '—'} / {session.exitCode ?? '未知'}</b></div></div>
             <div className="la-row">{[['主菜单', session.menuSeen], ['进入世界', session.worldSeen]].map(([label, seen]) => <span className={seen ? 'ok' : ''} key={String(label)}>{seen && <CheckCircle2 />} {label} · {seen ? '有日志证据' : '未确认'}</span>)}</div>
+            <VramPanel data={session.vram} session />
             {!!session.loads?.length && <div data-session-loads>
               {session.loads.map((load, i) => <div className="la-row" data-session-load key={i}>
                 <b>载入 {i + 1}</b>

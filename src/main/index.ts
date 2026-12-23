@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, shell } from 'electron'
 import { createRuntimeSettings } from './runtime-settings'
+import { createGraphicsSettings } from './graphics-settings'
 import { nexusApplication, version } from '../../package.json'
 import { createLauncherUpdate } from './launcher-update'
 import { createGameOverlay } from './game-overlay'
@@ -159,6 +160,9 @@ app.whenReady().then(() => {
   ipcMain.handle('worlds:bind', (_, ref, enabled) => exclusiveTask(() => worlds.bind(ref, enabled)))
   ipcMain.handle('worlds:prepare', (_, ref, action) => exclusiveTask(() => worlds.prepare(ref, action)))
   const runtime = createRuntimeSettings({ base, snapshot: getSnapshot })
+  const graphics = createGraphicsSettings({ base, snapshot: getSnapshot })
+  ipcMain.handle('graphics:inspect', (_, target) => exclusiveTask(() => graphics.inspect(target)))
+  ipcMain.handle('graphics:apply', (_, target, revision, action) => exclusiveTask(() => graphics.apply(target, revision, action)))
   ipcMain.handle('runtime:inspect', (_, target) => exclusiveTask(() => runtime.inspect(target)))
   ipcMain.handle('runtime:apply', (_, target, revision, change) => exclusiveTask(() => runtime.apply(target, revision, change)))
   const { api: downloads, packageFor, lookupWorkshopId, lookupWorkshopModIds } = createModDownloads({

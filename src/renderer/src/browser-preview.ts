@@ -1,4 +1,5 @@
 import { createRuntimePreview } from '../../shared/runtime-settings'
+import { createGraphicsPreview } from '../../shared/graphics-settings'
 import type { FreezeVersionSummary, LauncherSnapshot, ModCenterSnapshot, ModProfile, VaultApi } from '../../shared/types'
 
 const previewSnapshot: LauncherSnapshot = {
@@ -84,6 +85,7 @@ export const installBrowserPreviewApi = (): void => {
       prepare: async () => { throw new Error('请使用桌面版选择世界。') }
     },
     runtime: createRuntimePreview(),
+    graphics: createGraphicsPreview(),
     agents: { list: async () => ({ entries: [] }), preview: previewOnly, install: previewOnly, change: previewOnly },
     overlay: { configure: async () => {}, preview: previewOnly },
     updates: { check: previewOnly, download: previewOnly, install: previewOnly },

@@ -21,6 +21,10 @@ const api: VaultApi = {
     bind: (ref, enabled) => ipcRenderer.invoke('worlds:bind', ref, enabled),
     prepare: (ref, action) => ipcRenderer.invoke('worlds:prepare', ref, action)
   },
+  graphics: {
+    inspect: target => ipcRenderer.invoke('graphics:inspect', target),
+    apply: (...args) => ipcRenderer.invoke('graphics:apply', ...args)
+  },
   runtime: {
     inspect: target => ipcRenderer.invoke('runtime:inspect', target),
     apply: (...args) => ipcRenderer.invoke('runtime:apply', ...args)

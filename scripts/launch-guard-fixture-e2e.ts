@@ -153,7 +153,7 @@ const run = async () => {
   assert.deepEqual(starts[0].args, ['-cachedir=' + cache])
   assert.deepEqual(starts[0].session, {
     directory: path.join(userData, 'game-sessions'), context: 'save', contextPath: save,
-    modIds: ['Library', 'Addon'], installedIds: ['Addon', 'Library']
+    modIds: ['Library', 'Addon'], installedIds: ['Addon', 'Library'], monitorVram: true
   })
   assert(result.operationId)
   await assert.rejects(undoModProfile('different-operation', runtime.processes), /拒绝撤销/)
@@ -209,6 +209,7 @@ const run = async () => {
   assert.equal(starts.length, 3)
   assert.equal(starts[2].source, 'Steam')
   assert.equal(starts[2].session.context, 'installed')
+  assert.equal(starts[2].session.monitorVram, true)
   console.log('PASS launch guard fixture: scoped checks, consent, stale state, backup/undo, identity, process and mock dispatch')
 }
 

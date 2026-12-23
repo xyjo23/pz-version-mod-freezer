@@ -11,6 +11,7 @@ export type LaunchGuardFinding = {
 }
 
 export type LaunchGuardReport = {
+  vram?: import('./vram').VramReading | null
   resume?: string
   token: string
   canLaunch: boolean

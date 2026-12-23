@@ -7,6 +7,13 @@
   .nav-section-label.utility-label { margin-top: 15px; }
 }
 .launch-space { color: var(--text); min-width: 0; }
+.la-vram { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.la-vram .la-split small, .la-vram > small { flex: 1 1 270px; }
+.la-vram .la-split span { color: var(--muted); }
+.la-vram-track { height: 5px; overflow: hidden; border-radius: 8px; background: var(--border); margin-top: 9px; }
+.la-vram-track i { display: block; height: 100%; background: var(--view-accent); }
+.la-vram[data-vram=tight] .la-vram-track i { background: var(--tone-warning); }
+.la-vram[data-vram=tight] strong { color: var(--tone-warning); }
 .launch-space .page-heading { margin-bottom: 20px; }
 .launch-space .page-heading button { flex-shrink: 0; }
 .la-card, .la-message { border-radius: 16px; background: rgba(16,24,21,.86); border: 1px solid var(--border); padding: 22px; overflow-wrap: anywhere; min-width: 0; margin-bottom: 14px; }

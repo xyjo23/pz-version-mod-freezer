@@ -1,5 +1,6 @@
 /** Main-process only. Never accept the history directory from a renderer. */
 export type GameSessionContext = {
+  monitorVram?: boolean
   directory: string
   /** Ordered IDs from preflight. An unselected (inventory-only) scope has no enabled ID claims. */
   modIds: string[]
@@ -28,6 +29,7 @@ export type WorldLoad = {
 }
 
 export type GameSession = {
+  vram?: import('./vram').SessionVram | null
   id: string
   source: 'Steam' | 'Frozen'
   version: string

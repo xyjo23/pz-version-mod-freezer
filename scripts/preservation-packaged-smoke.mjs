@@ -18,7 +18,8 @@ const base = path.resolve(import.meta.dirname, '..')
 const { version } = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'))
 const archive = path.join(base, 'release', version, 'win-unpacked', 'resources', 'app.asar')
 const sessionLoads = process.argv.includes('--session-loads')
-if (sessionLoads && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
+const graphics = process.argv.includes('--graphics')
+if ((graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
   throw new Error('Session history smoke must run in isolation')
 }
 const qa = path.join(base, '.qa', version)
@@ -81,7 +82,7 @@ app.on('browser-window-created', (_, window) => {
   // Test a fully configured, loaded preview without showing it on the desktop.
   window.show = () => {}
   window.focus = () => {}
-  if (sessionLoads) {
+  if (sessionLoads || graphics) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.session.webRequest.onBeforeRequest((request, callback) => {
       callback({ cancel: !/^(file|data|blob|devtools):/.test(request.url) })
@@ -270,6 +271,31 @@ const run = async () => {
     const checks = await exerciseSessionLoads({ js, click, until, capture, root, user, write })
     assert.ok(!win.isVisible())
     console.log('SESSION_LOADS_PACKAGED_PASS', JSON.stringify({ version, hash, root, ...checks }))
+    return
+  }
+  if (graphics) {
+    const ini = path.join(target, 'cache', 'options.ini')
+    const original = 'width=1280\r\ntextureCompression=false\r\nsimpleWeaponTextures=false\r\nmodelTextureMipmaps=true\r\n'
+    write(ini, original)
+    await click('[data-nav=maintenance]')
+    await click('[data-utility=memory]')
+    await until("!!document.querySelector('[data-runtime=current]')")
+    const graphicsClick = key => click('[data-graphics=' + key + ']')
+    await graphicsClick('inspect')
+    await graphicsClick('optimize')
+    await capture('graphics-preview')
+    await graphicsClick('cancel')
+    assert.equal(fs.readFileSync(ini, 'utf8'), original)
+    await graphicsClick('optimize')
+    await graphicsClick('confirm')
+    await until("!!document.querySelector('[data-graphics=result]')")
+    assert.equal(fs.readFileSync(ini, 'utf8'), original.replaceAll('=false', '=true').replace('Mipmaps=true', 'Mipmaps=false'))
+    await graphicsClick('restore')
+    await graphicsClick('confirm')
+    await until("document.querySelector('[data-graphics=result]')?.textContent.includes('恢复')")
+    assert.equal(fs.readFileSync(ini, 'utf8'), original)
+    assert.equal(win.isVisible(), false)
+    console.log('GRAPHICS_PACKAGED_PASS', root)
     return
   }
   if (process.argv.includes('--themes')) {

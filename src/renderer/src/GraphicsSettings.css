@@ -1,0 +1,17 @@
+.graphics-settings { margin-bottom: 14px; }
+.graphics-settings header { flex-wrap: wrap; }
+.graphics-settings .graphics-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 12px;
+  margin: 18px 0 12px;
+}
+.graphics-items > div {
+  padding: 13px 16px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.graphics-items span { display: block; margin-top: 7px; color: var(--muted); }
+.graphics-items strong { color: var(--view-accent); }
+.graphics-items p { font-size: 12px; }

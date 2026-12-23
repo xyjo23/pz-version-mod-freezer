@@ -13,6 +13,7 @@ import { assertDedupSettled } from './dedup-service'
 import { assertPackagesSettled } from './incremental-files'
 import { analyzeIntegrity } from './integrity-service'
 import { runtimeLaunchArguments } from './runtime-settings'
+import { probeVram } from './vram-probe'
 import { collectGuardFindings, createGuard } from './launch-guard-policy'
 import { assertGameIdle, isGameRunning } from './launch-guard-process'
 import { listProcessIds } from './launch-monitor'
@@ -177,6 +178,7 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
   }
   const findings = collectGuardFindings(integrity, report, issues, args)
   const review: Review = {
+    vram: await probeVram().catch(() => null),
     ...base, sourceLabel: report.sourceLabel, scopeLabel: report.scopeLabel, version, buildId,
     checkedAt: new Date().toISOString(), checkedFiles: integrity.summary.checkedFiles, installedMods: report.summary.installedMods,
     context, contexts, findings, repair, integrityPath: integrity.reportPath, compatibilityPath: report.reportPath
@@ -186,7 +188,7 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
     cachePath, args,
     reportRoot: config ? path.join(config.ReportPath, 'launch') : path.join(snapshot.managerRoot ?? app.getPath('userData'), 'reports', 'launch'),
     session: {
-      directory: path.join(app.getPath('userData'), 'game-sessions'), context: context?.kind ?? 'installed',
+      directory: path.join(app.getPath('userData'), 'game-sessions'), context: context?.kind ?? 'installed', monitorVram: true,
       contextPath: context?.path, modIds: context?.modIds ?? [],
       installedIds: report.mods.flatMap(mod => mod.modId ? [mod.modId] : [])
     }

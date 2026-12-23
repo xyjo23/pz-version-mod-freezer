@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.26.0-preview.1 - 2026-12-23
+
+- Show optional whole-card NVIDIA memory readings in preflight and sample during tracked sessions. Keep the latest reading, sampled peak and count. Missing or fluctuating readings never block launch.
+- Preview, back up, apply and restore three existing texture settings on managed full or deduplicated versions. Reject stale edits, running games and shared options files.
+- Keep session history from previous versions readable. Cover the graphics workflow and monitored launch requests with isolated desktop fixtures.
+
 ## 0.25.0-preview.1 - 2026-12-22
 
 - Shorten large frozen library checks with eight concurrent readers, bounded buffers and deterministic findings. Keep full SHA-256 checks on every run.
