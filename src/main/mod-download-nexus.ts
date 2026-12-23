@@ -35,18 +35,34 @@ const row = (v: unknown): Row => {
 type Grant = { key: string; expires: number }
 type Account = { access: 'premium' | 'standard'; user: string }
 type Lookup = { modId: string; fileId?: string; grant?: Grant & { user: string } }
-const grants = new Map<string, Grant>()
+const grants = new Map<string, Grant & { account: string }>()
 let generation = 0
 export function clearNexusAuthorizations(): void {
   generation++
   grants.clear()
 }
 
-const grantId = (account: Account, asset: Asset, apiKey: string) =>
+const grantId = (asset: Asset, apiKey: string) =>
   createHash('sha256').update(JSON.stringify([
-    account.user, asset.repositoryId, asset.assetId, asset.name, asset.version, asset.bytes, apiKey
+    asset.repositoryId, asset.assetId, asset.name, asset.version, asset.bytes, apiKey
   ])).digest('hex')
+// Bind a grant to the verified account without retaining its user ID.
+const accountTag = (account: Account, apiKey: string) =>
+  createHash('sha256').update(JSON.stringify([account.user, apiKey])).digest('hex')
 const expired = (time: number) => time <= Math.floor(Date.now() / 1000)
+const activeGrant = (id: string) => {
+  const grant = grants.get(id)
+  if (grant && !expired(grant.expires)) return grant
+  grants.delete(id)
+}
+// Fail stale retries before creating a queue entry. The worker still validates
+// the actual account, file metadata and expiry again before requesting a link.
+export function assertNexusReady(asset: Asset, access: NexusAccess, key?: string) {
+  if (!key || access === 'unconfigured') throw new DownloadError('请先连接 Nexus 账号，再继续下载。')
+  if (access !== 'premium' && !activeGrant(grantId(asset, key))) {
+    throw new DownloadError('该文件没有有效的 NXM 授权，请到官网重新确认下载。')
+  }
+}
 const assertCurrent = (token: number) => {
   if (generation !== token) throw new DownloadError('Nexus 授权已经更改，请重新检查。')
 }
@@ -69,7 +85,7 @@ function parse(value: string): Lookup | undefined {
     const key = params.get('key')
     const user = positive(params.get('user_id'))
     const expires = positive(params.get('expires'))
-    if (params.size !== 3 || !key || !/^[a-z0-9_+/.=-]{1,1024}$/i.test(key) || !user || !expires) throw invalid
+    if (params.size !== 3 || !key || !/^[a-z0-9_+/.=-]{1,1024}$/i.test(key) || !user || !expires || Number(expires) > 253402300799) throw invalid
     if (expired(Number(expires))) throw new DownloadError('NXM 授权已过期，请重新到官网确认下载。')
     return { modId: match[1], fileId: match[2], grant: { user, key, expires: Number(expires) } }
   }
@@ -92,6 +108,8 @@ async function send(request: Request, url: string, init: RequestInit) {
   }
 }
 
+class AuthorizationRejected extends DownloadError {}
+
 async function json(request: Request, endpoint: string, signal: AbortSignal, options: { apiKey?: string; body?: string }) {
   const response = await send(request, api + endpoint, {
     signal, method: options.body ? 'POST' : 'GET', body: options.body,
@@ -101,7 +119,7 @@ async function json(request: Request, endpoint: string, signal: AbortSignal, opt
   if (response.status !== 200 || !response.body) {
     await response.body?.cancel().catch(() => undefined)
     if (response.status === 429) throw new DownloadError('Nexus 请求额度已用完，请稍后重试。')
-    if ([401, 403, 410].includes(response.status)) throw new DownloadError('Nexus 未授权或授权已过期，请在官网重新确认。')
+    if ([401, 403, 410].includes(response.status)) throw new AuthorizationRejected('Nexus 未授权或授权已过期，请在官网重新确认。')
     throw new DownloadError('Nexus 接口暂不可用，请稍后重试。')
   }
   const reader = response.body.getReader()
@@ -190,16 +208,21 @@ async function filesFor(request: Request, lookup: Lookup, signal: AbortSignal) {
   return { mod, files }
 }
 
-function rememberGrant(id: string, grant: Grant) {
+function rememberGrant(id: string, grant: Grant, account: string) {
   for (const [key, value] of grants) if (expired(value.expires)) grants.delete(key)
+  grants.delete(id)
   if (grants.size >= 32) grants.delete(grants.keys().next().value!)
-  grants.set(id, { key: grant.key, expires: grant.expires })
+  grants.set(id, { key: grant.key, expires: grant.expires, account })
 }
 
-export async function findNexusDownloads(value: string, request: Request, apiKey?: string): Promise<Result[]> {
+export async function findNexusDownloads(value: string, request: Request, apiKey?: string, expected?: DownloadEntry): Promise<Result[]> {
   if (typeof value !== 'string' || value.length > 2048 || /[\x00-\x1f]/.test(value)) throw new DownloadError('Nexus 查询无效。')
   const input = value.trim()
   const lookup = parse(input)
+  if (expected && (!lookup?.grant || expected.source !== 'Nexus' || !expected.nexusDownload ||
+      expected.repositoryId !== lookup.modId || expected.assetId !== lookup.fileId)) {
+    throw new DownloadError('NXM 与所选项目号或文件号不同，请复制所选文件的授权链接。')
+  }
   const signal = AbortSignal.timeout(20_000)
   const token = generation
   if (!lookup) {
@@ -229,11 +252,18 @@ export async function findNexusDownloads(value: string, request: Request, apiKey
   if (!files.length) return [{ item: item(mod.title, '没有公开文件。', modPage(modId)) }]
   const account = apiKey ? await accountFor(request, apiKey, signal) : null
   assertCurrent(token)
-  if (grant && (grant.user !== account?.user || expired(grant.expires))) throw new DownloadError('NXM 授权已过期或与当前账号不一致。')
+  if (grant && grant.user !== account?.user) throw new DownloadError('NXM 与当前账号不一致，请用同一个 Nexus 账号确认下载。')
+  if (grant && expired(grant.expires)) throw new DownloadError('NXM 授权已过期，请重新到官网确认下载。')
+  const tag = account && apiKey ? accountTag(account, apiKey) : undefined
   return files.sort((a, b) => Number(!!a.reason) - Number(!!b.reason)).map(({ asset, title, reason, candidate }) => {
-    const id = account && apiKey ? grantId(account, asset, apiKey) : ''
-    if (grant && id && !reason) rememberGrant(id, grant)
-    const allowed = !reason && (account?.access === 'premium' || !expired(grants.get(id)?.expires ?? 0))
+    if (grant && reason) throw new DownloadError('无法使用此 NXM。' + reason + '。')
+    if (expected && (expected.title !== mod.title + ' · ' + title || expected.bytes !== asset.bytes || expected.version !== asset.version)) {
+      throw new DownloadError('文件名称、大小或版本已变化，请重新检索并核对文件。')
+    }
+    const id = account && apiKey ? grantId(asset, apiKey) : ''
+    if (grant && id && tag) rememberGrant(id, grant, tag)
+    const current = activeGrant(id)
+    const allowed = !reason && (account?.access === 'premium' || !!current && current.account === tag)
     const hint = reason || (allowed ? '仅计算本地 SHA-256，暂停后从头下载'
       : account ? '请在官网确认管理器下载，再导入 NXM 授权' : '可连接 Nexus 账号，或在官网下载后导入')
     const entry = item(mod.title + ' · ' + title, hint, modPage(modId, asset.assetId) + (account && !reason ? '&nmm=1' : ''))
@@ -241,6 +271,10 @@ export async function findNexusDownloads(value: string, request: Request, apiKey
     entry.repositoryId = modId
     entry.assetId = asset.assetId
     entry.candidate = candidate
+    if (!reason) {
+      entry.nexusDownload = !account ? 'connect' : account.access === 'premium' ? 'premium' : allowed ? 'granted' : 'confirm'
+      if (entry.nexusDownload === 'granted') entry.nexusExpiresAt = current?.expires
+    }
     if (asset.bytes) entry.bytes = asset.bytes
     if (!allowed) return { item: entry }
     entry.canDownload = true
@@ -289,8 +323,11 @@ export async function openNexusAsset(request: Request, asset: Asset, signal: Abo
   }
   const token = generation
   const account = await accountFor(request, apiKey, signal)
-  const grant = grants.get(grantId(account, asset, apiKey))
-  if (account.access !== 'premium' && (!grant || expired(grant.expires))) throw new DownloadError('请在官网重新确认下载并导入 NXM 授权。')
+  const id = grantId(asset, apiKey)
+  const grant = activeGrant(id)
+  if (account.access !== 'premium' && grant?.account !== accountTag(account, apiKey)) {
+    throw new DownloadError('请在官网重新确认下载并导入 NXM 授权。')
+  }
   const { files } = await filesFor(request, { modId: asset.repositoryId, fileId: asset.assetId }, signal)
   const current = files[0]
   if (current.reason || current.asset.name !== asset.name || current.asset.version !== asset.version || current.asset.bytes !== asset.bytes) {
@@ -299,10 +336,13 @@ export async function openNexusAsset(request: Request, asset: Asset, signal: Abo
   assertCurrent(token)
   let endpoint = '/v1/games/' + domain + '/mods/' + asset.repositoryId + '/files/' + asset.assetId + '/download_link.json'
   if (account.access !== 'premium') {
-    if (!grant || expired(grant.expires)) throw new DownloadError('NXM 授权已过期。')
+    if (!grant || activeGrant(id) !== grant) throw new DownloadError('NXM 授权已变化或过期。')
     endpoint += '?' + new URLSearchParams({ key: grant.key, expires: String(grant.expires) })
   }
-  const links = await json(request, endpoint, signal, { apiKey })
+  const links = await json(request, endpoint, signal, { apiKey }).catch(error => {
+    if (error instanceof AuthorizationRejected && grants.get(id) === grant) grants.delete(id)
+    throw error
+  })
   if (Array.isArray(links)) for (const candidate of links) {
     const url = mirror(row(candidate).URI)
     if (url) return binary(request, url, signal, asset.bytes, token)

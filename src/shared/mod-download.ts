@@ -50,6 +50,10 @@ export type DownloadEntry = {
   query?: string
   /** Only a verified release asset listing enables a download. */
   canDownload: boolean
+  /** Only present on eligible Nexus manager files. Grants stay in the main process. */
+  nexusDownload?: 'connect' | 'confirm' | 'granted' | 'premium'
+  /** Unix seconds supplied by Nexus, never stored on tasks. */
+  nexusExpiresAt?: number
   bytes?: number
   version?: string
   repositoryId?: string
@@ -107,7 +111,7 @@ export type DownloadApi = {
   cancelNexusSso(): Promise<void>
   connectNexus(key: string): Promise<NexusAccess>
   disconnectNexus(): Promise<void>
-  nexusLink(): Promise<DownloadEntry[]>
+  nexusLink(expectedEntryId?: string): Promise<DownloadEntry[]>
   search(source: DownloadSource, query: string): Promise<DownloadEntry[]>
   open(entryId: string): Promise<void | false>
   start(entryId: string): Promise<DownloadTask>

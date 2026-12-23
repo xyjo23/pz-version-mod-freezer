@@ -7,6 +7,7 @@ import path from 'node:path'
 import { app, BrowserWindow } from 'electron'
 import react from '@vitejs/plugin-react'
 import { createServer } from 'vite'
+import { exerciseNexus } from './nexus-download-fixture.mjs'
 
 const output = mkdtempSync(path.join(tmpdir(), 'vault-download-queue-'))
 app.setPath('userData', mkdtempSync(path.join(output, 'profile-')))
@@ -113,7 +114,7 @@ async function run() {
     await win.capturePage()
     await wait(60)
     writeFileSync(path.join(output, label + '.png'), (await win.capturePage()).toPNG())
-    assert.equal(await js("Array.from(document.querySelectorAll('.dl-queue-filter, [data-queue-id], .ws-updates, [data-update-state]')).every(e => e.scrollWidth <= e.clientWidth + 1)"), true)
+    assert.equal(await js("Array.from(document.querySelectorAll('.dl-queue-filter, [data-queue-id], .ws-updates, [data-update-state], .dl-nexus, .dl-nexus-steps, .dl-nexus-file')).every(e => e.scrollWidth <= e.clientWidth + 1)"), true)
   }
 
   await win.loadURL(url + '?view=downloads')
@@ -193,6 +194,7 @@ async function run() {
   await until("document.querySelector('.dl-result b')?.textContent.includes('示例工坊项目 1')")
   assert.deepEqual(await js('qa.details'), [['Steam', '10000']])
   assert.deepEqual(await js('qa.unexpected'), [])
+  await exerciseNexus({ js, until, count, press, click, capture })
   assert.deepEqual(blocked, [])
   console.log('DOWNLOAD_QUEUE_UPDATES_RENDERER_PASS', output)
 }

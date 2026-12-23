@@ -48,7 +48,16 @@
 
 .dl-form input { flex: 1; min-width: 0; }
 .dl-form button { flex: 0 0 auto; }
-.dl-nexus { margin-top: 12px; background: #0b120f; border-radius: 10px; padding: 12px 16px; font-size: 13px; }
+.dl-nexus { margin-top: 12px; scroll-margin-top: 16px; background: #0b120f; border-radius: 10px; padding: 12px 16px; font-size: 13px; }
+.dl-nexus-file { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 10px; }
+.dl-nexus-file > div { min-width: 0; overflow-wrap: anywhere; }
+.dl-nexus-file > button { flex-shrink: 0; }
+.dl-nexus-file b { color: var(--view-accent); font-size: 14px; }
+.dl-nexus-steps { margin: 4px 0 12px; padding-left: 20px; color: var(--muted); line-height: 1.75; }
+.dl-nexus-steps li::marker { color: var(--view-accent); }
+.dl-nexus-steps .la-link { display: inline-flex; padding: 4px 0; gap: 3px; }
+.dl-nexus p + .dl-actions { margin-top: 10px; }
+.dl-nexus .dl-actions small { margin: 0; flex: 1 1 250px; }
 .dl-nexus summary { color: var(--view-accent); cursor: pointer; }
 .dl-nexus details, .dl-steam { margin-top: 10px; }
 .dl-steam small, .dl-missing small { color: var(--muted); line-height: 1.6; }

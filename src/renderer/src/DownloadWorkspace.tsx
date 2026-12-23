@@ -43,6 +43,11 @@ const errorText = (e: unknown) => String(e instanceof Error ? e.message : e).rep
 const origin = (task: DownloadTask) => task.source === 'Nexus' ? 'Nexus Mods · ' + task.repositoryId : task.repository ?? '本地导入'
 const inProgress = (t: DownloadTask) => ['queued', 'downloading', 'verifying'].includes(t.status)
 const rootKey = (root: string) => root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+const filePage = (row: DownloadEntry | DownloadTask) =>
+  'https://www.nexusmods.com/projectzomboid/mods/' + row.repositoryId + '?tab=files&file_id=' + row.assetId
+const secondsNow = () => Math.floor(Date.now() / 1000)
+const expiredNxm = (row: DownloadEntry, now: number) => row.nexusDownload === 'granted' && (row.nexusExpiresAt ?? 0) <= now
+const countdown = (seconds: number) => Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒'
 
 function DownloadRow({ task, disabled, installable, inspect, control, recover, rate }: {
   task: DownloadTask; disabled: boolean; installable: boolean; inspect: () => void; control: (command: DownloadCommand) => void
@@ -65,7 +70,7 @@ function DownloadRow({ task, disabled, installable, inspect, control, recover, r
         {finished && <button className="la-filter" disabled={disabled || !installable} data-download="preview" onClick={inspect}><PackageCheck />预览安装</button>}
         {task.source === 'Local' && status === 'failed' && <button className="la-link" disabled={disabled} onClick={recover}><FolderOpen />重新选择 ZIP</button>}
         {task.source === 'Nexus' && (status === 'failed' || status === 'paused') &&
-          <button className="la-link" disabled={disabled} onClick={recover}>核对 Nexus 授权</button>}
+          <button className="la-link" data-download="nexus-recover" disabled={disabled} onClick={recover}>核对 Nexus 授权</button>}
         {task.source !== 'Local' && <>
           {(status === 'queued' || status === 'downloading') && <button className="la-link" disabled={disabled} onClick={() => control('pause')}><Pause />暂停</button>}
           {status === 'paused' && <button className="la-link" disabled={disabled} onClick={() => control('resume')}><Play />继续</button>}
@@ -235,6 +240,23 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   }, [source])
   const [query, setQuery] = useState(missingMod)
   const [results, setResults] = useState<DownloadEntry[]>()
+  const [selectedNexus, setSelectedNexus] = useState<string>()
+  const [nxmError, setNxmError] = useState('')
+  const [now, setNow] = useState(secondsNow)
+  const nexusPanel = useRef<HTMLDivElement>(null)
+  const nexusForm = useRef<HTMLDetailsElement>(null)
+  const nexusFile = results?.find(row => row.id === selectedNexus && row.nexusDownload)
+  const lastExpiry = results?.reduce((last, row) => Math.max(last, row.nexusExpiresAt ?? 0), 0) ?? 0
+  useEffect(() => {
+    if (!lastExpiry) return
+    setNow(secondsNow())
+    const timer = window.setInterval(() => {
+      const time = secondsNow()
+      setNow(time)
+      if (time >= lastExpiry) window.clearInterval(timer)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [lastExpiry])
   const [filters, setFilters] = useState(defaultFilters)
   const [page, setPage] = useState<Omit<WorkshopBrowsePage, 'items'>>()
   const detailQuery = /^\d+$/.test(query.trim()) || /[:/\\]/.test(query)
@@ -243,7 +265,10 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   const refreshRow = useCallback((item: DownloadEntry) => {
     setResults(rows => rows?.map(row => row.id === item.id ? { ...item, workshopPreview: row.workshopPreview } : row))
   }, [])
-  const clearResults = () => { setPage(undefined); setResults(undefined); stopTracking() }
+  const clearResults = () => {
+    setPage(undefined); setResults(undefined); stopTracking()
+    setSelectedNexus(undefined); setNxmError('')
+  }
   const [tasks, setTasks] = useState<DownloadTask[]>([])
   const [queueFilter, setQueueFilter] = useState(clearQueueFilter)
   const [transfer, setTransfer] = useState<TransferSample>()
@@ -369,15 +394,35 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     const stale = items.filter(item => item.workshopState === 'needs-update').length
     setNotice('扫描时共 ' + items.length + ' 项，可预览迁入 ' + ready + ' 项，提示更新 ' + stale + ' 项，其余 ' + (items.length - ready - stale) + ' 项待核对。')
   })
+  const loadNexusFile = async (row: DownloadEntry | DownloadTask) => {
+    const page = filePage(row)
+    setQuery(page)
+    const rows = await window.vault.downloads.search('Nexus', page)
+    setResults(rows)
+    const file = rows.find(item => item.nexusDownload && item.repositoryId === row.repositoryId && item.assetId === row.assetId)
+    if (!file) return
+    if (file.version !== row.version || file.bytes !== ('total' in row ? row.total : row.bytes)) {
+      throw new Error('原文件的版本或大小发生变化，请先核对新的检索结果。')
+    }
+    setSelectedNexus(file.id)
+    reveal(nexusPanel.current)
+  }
+  const connected = async (next: NexusAccess) => {
+    setAccess(next)
+    reset()
+    clearResults()
+    setNotice('已连接 Nexus，授权仅在本次启动器运行期间有效。')
+    if (nexusFile) await loadNexusFile(nexusFile)
+    else if (results?.length) {
+      setResults(await window.vault.downloads.search('Nexus', query))
+    }
+  }
   const login = () => run('等待你在 Nexus 官网授权…', async () => {
     accountRevision.current++
     startedSso.current = true
     setSso('waiting')
     try {
-      setAccess(await window.vault.downloads.connectNexusSso())
-      reset()
-      clearResults()
-      setNotice('Nexus 授权已核验，仅在本次启动器运行期间有效。请重新检索文件。')
+      await connected(await window.vault.downloads.connectNexusSso())
     } finally { setSso('ready'); startedSso.current = false }
   })
   const cancelLogin = async () => {
@@ -390,10 +435,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     const key = input.value.trim()
     input.value = ''
     accountRevision.current++
-    setAccess(await window.vault.downloads.connectNexus(key))
-    reset()
-    clearResults()
-    setNotice('已连接，请重新检索要下载的项目。授权仅在本次启动器运行期间有效。')
+    await connected(await window.vault.downloads.connectNexus(key))
   })
   const disconnect = () => run('正在断开 Nexus…', async () => {
     accountRevision.current++
@@ -404,21 +446,41 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     await readTasks()
     setNotice('本次授权已清除，等待和下载中的 Nexus 任务已暂停。')
   })
+  const selectNexus = (row: DownloadEntry) => {
+    setSelectedNexus(row.id)
+    setNxmError('')
+    setError('')
+    setNotice('')
+    if (row.nexusDownload === 'connect' && nexusForm.current) nexusForm.current.open = true
+    reveal(nexusPanel.current)
+    if (row.nexusDownload === 'confirm' || expiredNxm(row, now)) void open(row)
+  }
   const readLink = () => run('正在核对 NXM 文件授权…', async () => {
     reset()
-    setQuery('')
-    clearResults()
-    setResults(await window.vault.downloads.nexusLink())
+    setNxmError('')
+    try {
+      const rows = await window.vault.downloads.nexusLink(nexusFile?.id)
+      const [file] = rows
+      if (rows.length !== 1 || !file?.canDownload) throw new Error('此文件不支持管理器下载，请到官网重新选择。')
+      setQuery(filePage(file))
+      setResults(rows)
+      setSelectedNexus(file.id)
+      setNow(secondsNow())
+    } catch (e) { setNxmError(errorText(e)) }
+    reveal(nexusPanel.current)
   })
   const showTasks = async () => {
     setInstalledFirst(false)
     await readTasks()
     reveal(actions.current)
   }
-  const start = (id?: string) => run(id ? '正在创建下载任务…' : '正在选择并校验本地 ZIP…', async () => {
+  const start = (id?: string, resumeId?: string) => run(id ? '正在创建下载任务…' : '正在选择并校验本地 ZIP…', async () => {
     reset()
     try {
-      const task = id ? await window.vault.downloads.start(id) : await window.vault.downloads.importZip()
+      let task = id ? await window.vault.downloads.start(id) : await window.vault.downloads.importZip()
+      if (resumeId && task?.id === resumeId && task.status === 'paused') {
+        task = await window.vault.downloads.control(task.id, 'resume')
+      }
       if (task) {
         filterTasks(clearQueueFilter)
         setNotice(task.name + ' · ' + (task.status === 'paused' ? '此附件已有暂停的任务，可在列表中继续。'
@@ -464,13 +526,13 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   const recover = (task: DownloadTask) => {
     if (task.source === 'Local') return void start()
     if (task.source !== 'Nexus') return
-    reset()
-    clearResults()
-    setSource('Nexus')
-    setQuery(task.repositoryId ?? '')
-    setError('')
-    setNotice('请核对账号和文件号 ' + task.assetId + '。普通账号请在官网重新确认下载，读取 NXM 授权后再继续。')
-    reveal(top.current)
+    void run('正在重新核对 Nexus 原文件…', async () => {
+      reset()
+      clearResults()
+      setSource('Nexus')
+      reveal(top.current)
+      await loadNexusFile(task)
+    })
   }
   const inspect = (task: DownloadTask) => run('正在检查 ZIP 结构、内容与目标版本…', async () => {
     reset()
@@ -533,41 +595,68 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
         <small data-download="steam-session">订阅和退订需在 Steam 确认，可能影响其他版本。返回后自动复查本机文件。</small>
       </div>}
       {source === 'Steam' && <WorkshopUpdates disabled={!!busy} inspect={id => void search(id)} />}
-      {source === 'Nexus' && <div className="dl-nexus" data-download="nexus">
+      {source === 'Nexus' && <div className="dl-nexus" data-download="nexus" ref={nexusPanel}>
+        {nexusFile && <div className="dl-nexus-file" data-download="nexus-file">
+          <div><b>{nexusFile.title}</b>
+            <small>项目 {nexusFile.repositoryId} · 文件 {nexusFile.assetId} · 版本 {nexusFile.version} · {size(nexusFile.bytes!)}</small>
+          </div>
+          <button type="button" className="la-link" data-download="nexus-clear" disabled={!!busy}
+            onClick={() => { setSelectedNexus(undefined); setNxmError('') }}>取消选择</button>
+        </div>}
         {access === 'unconfigured' ? <>
           <div className="dl-actions" data-download="sso" data-state={sso}>
-            {sso === 'unavailable' ? <span>此构建未配置 Nexus 官方应用标识，可继续公开检索或手动导入。</span>
+            {sso === 'unavailable' ? <span>本版尚未配置官方应用登录。可用个人 API Key 连接，或在官网下载 ZIP 后导入。</span>
               : sso === 'waiting' ? <><span>请在 Nexus 官方页面完成授权，三分钟内有效。</span>
                 <button className="la-link" data-download="cancel-sso" onClick={() => void cancelLogin()}>取消登录</button></>
                 : <button className="la-filter" data-download="start-sso" disabled={!!busy} onClick={() => void login()}>
                   通过 Nexus 官网登录 <ArrowUpRight /></button>}
           </div>
-          <details>
+          <details ref={nexusForm}>
           <summary>使用临时个人授权 · 可选</summary>
           <p>仅接受你自己的个人 API Key。验证时仅发送给 Nexus，不写入磁盘，关闭启动器后失效。</p>
           <div className="dl-form">
             <input type="password" ref={keyInput} autoComplete="off" maxLength={1024} aria-label="Nexus 个人 API Key" placeholder="个人 API Key" disabled={!!busy} />
-            <button className="la-filter" disabled={!!busy} onClick={() => void connect()}>验证并连接</button>
+            <button className="la-filter" data-download="nexus-connect" disabled={!!busy} onClick={() => void connect()}>验证并连接</button>
           </div>
           </details>
         </> : <>
           <div className="dl-actions">
             <b>{access === 'premium' ? 'Nexus Premium' : 'Nexus 普通账号'} · 已连接</b>
-            <button className="la-filter" disabled={!!busy} onClick={() => void readLink()}>读取剪贴板 NXM</button>
-            <button className="la-link" disabled={!!busy} onClick={() => void disconnect()}>断开并清除授权</button>
+            <button className="la-link" data-download="nexus-disconnect" disabled={!!busy} onClick={() => void disconnect()}>断开并清除授权</button>
           </div>
-          <p>普通账号请在官网点 Mod Manager Download → Slow Download，再右键 Start download manually 复制链接地址。回到这里点“读取剪贴板 NXM”，请勿把授权链接粘贴到搜索框。</p>
-          <small>仅点击按钮时读取一次。链接过期请在官网重新获取。</small>
+          {nexusFile && access === 'standard' && (nexusFile.nexusDownload === 'confirm' || expiredNxm(nexusFile, now)) ?
+            <ol className="dl-nexus-steps" data-download="nexus-guide">
+              <li><button className="la-link" data-download="nexus-open" disabled={!!busy} onClick={() => void open(nexusFile)}>
+                打开此文件的官网页面 <ArrowUpRight /></button> 用同一账号选择 Mod Manager Download，按网页提示选择 Slow Download。</li>
+              <li>在下载页右键 Start download manually，复制链接地址。若没有 NXM 链接，可手动下载 ZIP 后导入。</li>
+              <li>回到启动器读取链接，核对文件后再点下载。</li>
+            </ol>
+            : <p>{nexusFile?.canDownload ? '文件已核对，请在下方确认下载。排队期间授权过期或下载中断时，可能需要重新确认。'
+              : access === 'premium' ? '在文件列表选择支持管理器下载的 ZIP。'
+              : '普通账号每个文件都需在官网确认。先检索项目，再点文件旁的「去官网确认」。'}</p>}
+          {(!nexusFile?.canDownload || expiredNxm(nexusFile, now)) && <div className="dl-actions">
+            <button className="la-filter" data-download="nexus-read" disabled={!!busy} onClick={() => void readLink()}>读取剪贴板 NXM</button>
+            <small>{nexusFile ? '只接受上方所选文件。' : '也可直接导入已复制的 NXM。'}仅点击时读取一次，请勿分享链接。</small>
+          </div>}
+          {nxmError && <p role="alert" className="bad" data-download="nexus-error">{nxmError}</p>}
         </>}
       </div>}
       {page && <WorkshopPagination page={page} disabled={!!busy} browse={browse} open={() => void open(page.official)} />}
       {results && !page?.warning && <div className={page ? 'dl-scroll dl-workshop-list' : 'dl-scroll'} aria-label="检索结果">
         {!results.length && <p>{source === 'Steam' && !page ? '本机未找到匹配的工坊项目。' : '未找到匹配的公开项目，请调整筛选条件或关键词。'}</p>}
-        {results.map(row => <div className="dl-item dl-result" key={row.id} data-workshop-state={row.workshopState}>
+        {results.map(row => {
+          const expired = expiredNxm(row, now)
+          const paused = row.source === 'Nexus' && row.canDownload && tasks.find(task => task.source === 'Nexus' &&
+            task.status === 'paused' && task.repositoryId === row.repositoryId && task.assetId === row.assetId &&
+            task.version === row.version && task.total === row.bytes)
+          return <div className="dl-item dl-result" key={row.id} data-workshop-state={row.workshopState}>
           {row.workshopPreview && <WorkshopCover entry={row} />}
           <div><b>{row.title}</b><small>{row.detail}{row.bytes != null && ' · ' + size(row.bytes)}</small>
             {row.workshopId && <WorkshopDescription entry={row} disabled={!!busy} />}
             {row.source === 'Nexus' && row.version && <small>版本 {row.version}{row.assetId && ' · 文件号 ' + row.assetId}</small>}
+            {row.nexusExpiresAt && <small data-download="nexus-time" className={expired ? 'caution' : 'dl-speed'}>
+              {expired ? '授权已过期，请重新确认。' : 'NXM 剩余 ' + countdown(row.nexusExpiresAt - now)}
+            </small>}
             {row.source === 'Steam' && row.workshopManifest && <small>已安装清单 {row.workshopManifest}
               {row.workshopLatest !== row.workshopManifest && ' · 本机记录的新版清单 ' + row.workshopLatest}</small>}
             {!!row.modIds?.length && <small>Mod ID　{row.modIds.slice(0, 12).join('、')}{row.modIds.length > 12 && ' 等 ' + row.modIds.length + ' 项'}</small>}
@@ -579,17 +668,23 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
             {row.id === tracking && <WorkshopTracker id={row.id} stop={stopTracking} update={refreshRow} />}
           </div>
           <div className="dl-actions">
-            <button className="la-link" title={row.page} disabled={!!busy} onClick={() => void open(row)}>
-              {source === 'GitHub' ? '来源页' : row.workshopId ? '在 Steam 管理订阅' : source === 'Steam' ? '在 Steam 打开' : '打开官网'}<ArrowUpRight /></button>
+            {(row.nexusDownload === 'confirm' || expired) ?
+              <button className="la-filter" data-download="nexus-confirm" disabled={!!busy} onClick={() => selectNexus(row)}>
+                {expired ? '重新授权' : '去官网确认'} <ArrowUpRight /></button>
+              : <button className="la-link" title={row.page} disabled={!!busy} onClick={() => void open(row)}>
+                {source === 'GitHub' ? '来源页' : row.workshopId ? '在 Steam 管理订阅' : source === 'Steam' ? '在 Steam 打开' : '打开官网'}<ArrowUpRight /></button>}
+            {row.nexusDownload === 'connect' && <button className="la-filter" data-download="nexus-select" disabled={!!busy}
+              onClick={() => selectNexus(row)}>连接后下载</button>}
             {row.workshopId && row.id !== tracking && <button className="la-filter" data-download="track" disabled={!!busy}
               onClick={() => setTracking(row.id)}>跟踪下载</button>}
             {row.query && <button className="la-filter" disabled={!!busy} onClick={() => void search(row.query!)}>{source === 'Nexus' ? '查看文件' : '查看发行版'}</button>}
             {row.workshopId && <button className="la-filter" data-download="recheck" disabled={!!busy} onClick={() => void verify(row)}>核对详情</button>}
             {row.workshopId && row.workshopState === 'installed' && <button className="la-filter" data-download="migrate-workshop"
               disabled={!!busy || !canInstall} onClick={() => onIncrement(row.workshopId)}>预览迁入</button>}
-            {row.canDownload && <button className="la-filter" data-download="start" disabled={!!busy} onClick={() => void start(row.id)}><Download />下载 ZIP</button>}
+            {row.canDownload && !expired && <button className="la-filter" data-download="start" disabled={!!busy}
+              onClick={() => void start(row.id, paused ? paused.id : undefined)}><Download />{paused ? '从头继续下载' : '下载 ZIP'}</button>}
           </div>
-        </div>)}
+        </div>})}
       </div>}
     </article>
     <div className="dl-target" ref={actions}>

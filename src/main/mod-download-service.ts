@@ -5,7 +5,7 @@ import { installedWorkshop, refreshSteamEntry } from './mod-download-steam'
 import { checkWorkshopUpdates } from './workshop-updates'
 import { browseWorkshop, workshopCover, workshopRequired, type WorkshopResult } from './workshop-browse'
 import { authorizeNexus, hasNexusApplication, type SocketFactory } from './mod-download-sso'
-import { clearNexusAuthorizations, findNexusDownloads, nexusAccess, openNexusAsset } from './mod-download-nexus'
+import { assertNexusReady, clearNexusAuthorizations, findNexusDownloads, nexusAccess, openNexusAsset } from './mod-download-nexus'
 import type { DownloadApi, DownloadCommand, DownloadTask, NexusAccess } from '../shared/mod-download'
 import { checkedDirectory, inspectPath, readRegularFile } from './incremental-files'
 import { atomicWriteJsonIfChanged } from './safe-write'
@@ -335,8 +335,8 @@ export function createModDownloads(options: Options) {
         await save(job)
       }
     } else if (command === 'resume' && task.status === 'paused' || command === 'retry' && task.status === 'failed') {
-      if (task.source === 'Nexus' && !nexusKey) throw new DownloadError('请先连接 Nexus 账号，再继续下载。')
       const asset = assetFor(job)
+      if (task.source === 'Nexus') assertNexusReady(asset, access, nexusKey)
       const others = matching(asset).filter(other => other !== job)
       if (others.some(other => ['queued', 'downloading', 'verifying'].includes(other.task.status) ||
           (command === 'retry' && other.task.status === 'paused'))) {
@@ -425,13 +425,24 @@ export function createModDownloads(options: Options) {
       }
       if (current?.job.task.source === 'Nexus' && current.job.task.status === 'downloading') await change(current.job.task.id, 'pause')
     }),
-    nexusLink: () => serial(async () => {
+    nexusLink: expectedEntryId => serial(async () => {
       if (!nexusKey) throw new DownloadError('请先连接 Nexus 账号。')
+      const expected = expectedEntryId === undefined ? undefined : lookup(expectedEntryId).item
+      if (expected && (expected.source !== 'Nexus' || !expected.nexusDownload)) {
+        throw new DownloadError('请选择可授权的 Nexus 文件。')
+      }
+      let link: string | undefined
+      try { link = options.readNxm?.().trim() }
+      catch { throw new DownloadError('无法读取剪贴板，请重新复制官网 NXM 链接后重试。') }
+      if (!link || link.length > 2048 || !/^nxm:\/\/projectzomboid\/mods\/\d+\/files\/\d+\/?\?/i.test(link)) {
+        throw new DownloadError('剪贴板中没有 Project Zomboid 的 NXM 授权链接。请复制下载链接地址，普通网页地址不能用于授权。')
+      }
       try {
-        const link = options.readNxm?.().trim()
-        if (!link || link.length > 2048 || !/^nxm:\/\/projectzomboid\/mods\/\d+\/files\/\d+\?/i.test(link)) throw new Error()
-        return remember(await findNexusDownloads(link, request, nexusKey))
-      } catch { throw new DownloadError('请从官网复制有效的 Project Zomboid 专用 NXM 下载链接，并确认账号与授权时间。') }
+        return remember(await findNexusDownloads(link, request, nexusKey, expected))
+      } catch (error) {
+        if (error instanceof DownloadError) throw error
+        throw new DownloadError('无法核对 NXM 授权，请重新获取链接。')
+      }
     }),
     async search(source, query) {
       const search = async () => {
@@ -452,6 +463,7 @@ export function createModDownloads(options: Options) {
     start: entryId => serial(async () => {
       const { asset } = lookup(entryId)
       if (!asset) throw new DownloadError('该项目需通过官方页面操作。')
+      if (asset.source === 'Nexus') assertNexusReady(asset, access, nexusKey)
       await ready()
       const related = matching(asset)
       const duplicate = related.find(({ task }) => ['queued','downloading','verifying','paused'].includes(task.status))
