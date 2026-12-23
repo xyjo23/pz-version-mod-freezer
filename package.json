@@ -1,7 +1,7 @@
 {
   "name": "pz-vault-launcher",
   "productName": "Project Zomboid Vault",
-  "version": "0.28.0-preview.1",
+  "version": "0.29.0-preview.1",
   "nexusApplication": null,
   "description": "A modern desktop launcher for isolated Project Zomboid environments.",
   "main": "./out/main/index.js",
@@ -42,7 +42,8 @@
     "test:sessions:fixture": "electron scripts/preservation-packaged-smoke.mjs --session-loads",
     "test:graphics:fixture": "electron scripts/preservation-packaged-smoke.mjs --graphics",
     "test:themes:fixture": "electron scripts/preservation-packaged-smoke.mjs --themes",
-    "test:snapshots": "tsx --test src/main/world-snapshots.test.ts",
+    "test:snapshots": "tsx --test src/main/world-snapshots.test.ts src/main/personal-backup.test.ts",
+    "test:personal:fixture": "electron scripts/preservation-packaged-smoke.mjs --personal-backup",
     "test:snapshots:fixture": "electron scripts/preservation-packaged-smoke.mjs --snapshots",
     "test:mod-repair": "tsx --test src/main/mod-repair.test.ts",
     "test:mod-repair:fixture": "electron scripts/preservation-packaged-smoke.mjs --mod-repair",

@@ -18,7 +18,7 @@ import { assertResumeSlotClear } from './world-continue'
 import { copiedWorld, resolveWorld, worldModIds } from './world-library'
 import { completeArchive, copySnapshot, snapshotLayout, treeDigest } from './world-snapshot-files'
 
-type Options = {
+export type SnapshotOptions = {
   base: string
   managerRoot(): Promise<string>
   versions(): Promise<FreezeVersionSummary[]>
@@ -73,7 +73,8 @@ async function freeBytes(manager: string) {
   return volume.bavail * volume.bsize
 }
 
-export function createWorldSnapshots({ base, managerRoot, versions, check }: Options): Omit<WorldSnapshotApi, 'apply'> & {
+export function createWorldSnapshots({ base, managerRoot, versions, check }: SnapshotOptions): Omit<WorldSnapshotApi, 'apply'> & {
+  exportSource(ref: WorldRef): Promise<{ meta: Meta; layout: Awaited<ReturnType<typeof snapshotLayout>>; baselines: (Buffer | null)[]; warnings: string[]; revision: string; manager: string }>
   apply(token: string, progress?: (update: JobProgress) => void): ReturnType<WorldSnapshotApi['apply']>
   sources(input: IncrementalTarget): Promise<{ label: string; root: string }[]>
 } {
@@ -131,7 +132,7 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Opt
     }
   }
 
-  async function inspect(action: SnapshotRequest, id: string, copied = false) {
+  async function inspect(action: SnapshotRequest, id: string, copied = false, portable = false) {
     await check()
     const manager = await managerRoot()
     await checkedDirectory(manager)
@@ -183,7 +184,8 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Opt
       const agents = stamp([path.resolve(root).toLowerCase(), c.Version, c.BuildID, c.GameJarSHA256, c.Created])
       const heap = await snapshotHeap(base, c)
       sourcePath = row.savePath
-      layout = await snapshotLayout({ game, cache, agents: path.join(base, 'experimental-agents', agents), mode: row.mode, name: row.name })
+      layout = await snapshotLayout({ game, cache, agents: path.join(base, 'experimental-agents', agents), mode: row.mode, name: row.name,
+        ...(portable ? { isolated: path.join(root, 'components') } : {}) })
       const modIds = worldModIds(row.contextPath ? await readRegularFile(row.contextPath) : null)
       const launch = (c.LaunchArguments ?? []).filter(a => /^-(?:debug|safemode|nosound|novoip|nosteamlogging|noasync)$/i.test(a))
       if (c.LaunchArguments?.some(a => !launch.includes(a) && !/^-cachedir=/i.test(a))) warnings.push('自定义启动参数仅保留安全的单机选项。')
@@ -204,7 +206,7 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Opt
         bytes: layout.bytes + baselines.reduce((n, file) => n + (file?.length ?? 0), 0),
         files: layout.items.length + baselines.filter(Boolean).length, changes: []
       }
-      record.changes = differences(record, heap, (await history()).metas.find(m =>
+      if (!portable) record.changes = differences(record, heap, (await history()).metas.find(m =>
         m.record.key === row.key && m.record.sourceSaveId === row.saveId))
       meta = {
         schema: 1, record, heap, mods: '', digest: '',
@@ -234,6 +236,12 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Opt
 
   return {
     list,
+    // Only main-process callers can access the source files. Portable exports
+    // never require room for an intermediate snapshot in the source library.
+    async exportSource(ref) {
+      const source = await inspect({ action: 'capture', ref, label: '' }, 'portable-preview', true, true)
+      return { ...source, warnings: source.plan.warnings.filter(note => note !== independent) }
+    },
     async sources({ config, managerRoot: manager }) {
       const result: { label: string; root: string }[] = []
       if (!config.Version || !config.BuildID || config.BuildID === 'unknown') return result

@@ -1,0 +1,73 @@
+.pb-dialog {
+  margin: auto;
+  width: min(636px, calc(100vw - 36px));
+  max-height: calc(100dvh - 42px);
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-float);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.pb-dialog[open] { display: flex; flex-direction: column; }
+.pb-dialog::backdrop { background: rgba(2, 8, 5, .68); }
+.pb-dialog :is(header, footer > div, strong, button), .pb-caution { display: flex; align-items: center; gap: 10px; }
+.pb-dialog :is(header, footer) { flex: none; padding: 14px 20px; }
+.pb-dialog header { border-bottom: 1px solid var(--border); }
+.pb-dialog header > svg { color: var(--view-accent); }
+.pb-dialog header code, .pb-metrics > div { color: var(--muted); font-size: 12px; }
+.pb-dialog svg { flex: none; width: 18px; height: 18px; }
+.pb-dialog h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.pb-dialog button {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 16px;
+  background: var(--field);
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 600;
+}
+.pb-dialog button:disabled { opacity: .55; cursor: not-allowed; }
+.pb-dialog button:enabled:hover { border-color: var(--view-accent); background: var(--surface-2); }
+.pb-dialog header button { margin-left: auto; padding: 7px; }
+.pb-dialog :is(button, summary, input):focus-visible { outline: 2px solid var(--view-accent); outline-offset: 2px; }
+.pb-body { min-height: 0; overflow: auto; padding: 20px; overscroll-behavior: contain; }
+.pb-body strong { font-size: 15px; }
+.pb-body p { margin: 6px 0 0; color: var(--muted); }
+.pb-body [role=alert] { color: var(--tone-error); margin-top: 14px; user-select: text; }
+.pb-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 18px 0; }
+.pb-choices button { flex-direction: column; align-items: start; gap: 5px; min-width: 0; text-align: left; padding: 16px; }
+.pb-choices svg { margin-bottom: 6px; width: 23px; height: 23px; color: var(--view-accent); }
+.pb-choices b { font-size: 14px; }
+.pb-choices span, .pb-progress span { color: var(--muted); font-weight: 400; font-size: 12px; }
+.pb-caution, .pb-notes { color: var(--tone-warning); font-size: 12px; }
+.pb-caution { align-items: start; }
+.pb-metrics { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.pb-metrics > div { flex: 1 0 106px; padding: 8px 10px; background: var(--field); border-radius: 8px; }
+.pb-metrics b { display: block; font-size: 14px; color: var(--text); }
+.pb-body dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; font-size: 12px; }
+.pb-body dt { color: var(--muted); }
+.pb-body dd { margin: 0; }
+.pb-body :is(dd, code, ol, ul) { user-select: text; }
+.pb-body :is(ol, ul) { margin: 8px 0 0; padding-left: 20px; }
+.pb-body ol { padding-left: 38px; }
+.pb-body details { margin: 8px 0; }
+.pb-body details :is(ol, ul) { max-height: 154px; overflow: auto; }
+.pb-body summary { color: var(--view-accent); width: fit-content; cursor: pointer; }
+.pb-dialog footer { border-top: 1px solid var(--border); }
+.pb-dialog footer label { display: flex; gap: 8px; align-items: start; cursor: pointer; }
+.pb-dialog footer input { flex: none; width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--view-accent); }
+.pb-dialog footer > div { margin-top: 12px; justify-content: end; }
+.pb-dialog [data-personal-apply]:enabled { border-color: transparent; background: var(--lime); color: var(--on-lime); }
+.pb-dialog [data-personal-apply]:enabled:hover { background: var(--lime-bright); }
+.pb-progress progress { width: 100%; display: block; margin: 10px 0 6px; accent-color: var(--view-accent); }
+.pb-body [data-personal-success] strong { color: var(--tone-ok); }
+.pb-body [data-personal-success] code { display: block; margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--field); }
+@media (max-width: 550px) {
+  .pb-choices { grid-template-columns: minmax(0, 1fr); }
+  .pb-dialog :is(header, footer), .pb-body { padding: 12px; }
+}

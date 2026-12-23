@@ -801,6 +801,7 @@ export type CompatibilityReport = {
 export type VaultApi = {
   worlds: import('./world-library').WorldApi
   worldSnapshots: import('./world-snapshots').WorldSnapshotApi
+  personalBackup: import('./personal-backup').PersonalBackupApi
   modRepair: import('./mod-repair').ModRepairApi
   runtime: import('./runtime-settings').RuntimeApi
   graphics: import('./graphics-settings').GraphicsApi

@@ -3,6 +3,7 @@ import { ChevronDown, Copy, FileClock, History, LoaderCircle } from 'lucide-reac
 import type { WorldRow } from '../../shared/world-library'
 import type { SnapshotList, SnapshotPlan, SnapshotRequest } from '../../shared/world-snapshots'
 import './WorldHistory.css'
+import { PersonalBackup } from './PersonalBackup'
 
 type Action = SnapshotRequest['action']
 type Props = {
@@ -174,6 +175,7 @@ export function WorldHistory({ world, backupAction, disabled, lock, onCopy }: Pr
       </button>
       {!open && world && <button type="button" data-world-action="trial" disabled={locked}
         title="预览复制当前世界及其环境，确认后生成独立版本" onClick={() => void preview('trial')}><Copy />复制试运行</button>}
+      <PersonalBackup world={world} disabled={locked} lock={lock} onCopy={onCopy} />
     </div>
     {open && <div className="wh-panel" data-snapshot-panel aria-busy={!!job}>
       <div className="wh-sidebar">

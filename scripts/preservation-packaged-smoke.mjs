@@ -19,7 +19,8 @@ const { version } = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 
 const archive = path.join(base, 'release', version, 'win-unpacked', 'resources', 'app.asar')
 const sessionLoads = process.argv.includes('--session-loads')
 const graphics = process.argv.includes('--graphics')
-if ((graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
+const personalBackup = process.argv.includes('--personal-backup')
+if ((personalBackup || graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
   throw new Error('Session history smoke must run in isolation')
 }
 const qa = path.join(base, '.qa', version)
@@ -82,7 +83,7 @@ app.on('browser-window-created', (_, window) => {
   // Test a fully configured, loaded preview without showing it on the desktop.
   window.show = () => {}
   window.focus = () => {}
-  if (sessionLoads || graphics) {
+  if (sessionLoads || graphics || personalBackup) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.session.webRequest.onBeforeRequest((request, callback) => {
       callback({ cancel: !/^(file|data|blob|devtools):/.test(request.url) })
@@ -271,6 +272,14 @@ const run = async () => {
     const checks = await exerciseSessionLoads({ js, click, until, capture, root, user, write })
     assert.ok(!win.isVisible())
     console.log('SESSION_LOADS_PACKAGED_PASS', JSON.stringify({ version, hash, root, ...checks }))
+    return
+  }
+  if (personalBackup) {
+    const { exercisePersonalBackup } = await import('./personal-backup-fixture.mjs')
+    assert.ok(!win.isVisible())
+    const checks = await exercisePersonalBackup({ js, click, until, capture, root, target, write })
+    assert.ok(!win.isVisible())
+    console.log('PERSONAL_BACKUP_PACKAGED_PASS', JSON.stringify({ version, root, ...checks }))
     return
   }
   if (graphics) {

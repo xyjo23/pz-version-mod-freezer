@@ -77,7 +77,14 @@ export async function installSnapshotHeap(base: string, config: FreezeConfig, he
   await checkedDirectory(path.dirname(dir), true)
   await fs.mkdir(path.dirname(dir), { recursive: true })
   await fs.mkdir(dir)
-  await fs.writeFile(current, encode(key, heap), { flag: 'wx' })
+  const content = encode(key, heap)
+  try { await fs.writeFile(current, content, { flag: 'wx' }) }
+  catch (error) { await fs.rmdir(dir).catch(() => {}); throw error }
+  return async () => {
+    if ((await readRegularFile(current)).toString('utf8') !== content) throw new Error('内存设置已被修改，保留现场。')
+    await fs.unlink(current)
+    await fs.rmdir(dir)
+  }
 }
 
 async function gameDefaults(config: FreezeConfig): Promise<RuntimeStatus['defaults']> {

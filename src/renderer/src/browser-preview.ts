@@ -70,6 +70,7 @@ export const installBrowserPreviewApi = (): void => {
       }),
       preview: previewOnly, apply: previewOnly
     },
+    personalBackup: { preview: previewOnly, apply: previewOnly },
     worldSnapshots: {
       list: async () => ({ records: [], warnings: [] }),
       preview: previewOnly, apply: previewOnly

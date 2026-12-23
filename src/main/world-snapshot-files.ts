@@ -9,13 +9,13 @@ type Item = { source: string; relative: string; bytes: number; revision: string 
 type Entry = Item & { hash: string }
 export type Layout = { dirs: string[]; items: Item[]; revision: string; bytes: number }
 const native = /^(ZombieBuddy\.jar|zbNative\.dll)$/i
-const settings = /^(options\.ini|version\.txt|Lua|Sandbox Presets|ModOptions|mods\.txt|joypads|keybindings\.ini|clothing|Outfits|Character.*Presets\.txt|saved_outfits\.txt|saved_builds\.txt|saved_professions\.txt)$/i
+export const snapshotSettings = /^(options\.ini|version\.txt|Lua|Sandbox Presets|ModOptions|mods\.txt|joypads|keybindings\.ini|clothing|Outfits|Character.*Presets\.txt|saved_outfits\.txt|saved_builds\.txt|saved_professions\.txt)$/i
 const windows = (relative: string) => relative.split(path.sep).join('\\')
 const order = (a: string, b: string) => a < b ? -1 : a === b ? 0 : 1
 
 // B42 stores both global preferences and data for several worlds under
 // mod_storage. Do not recursively copy arbitrary plugin data or trust records.
-const sharedModSettings = [
+export const sharedModSettings = [
   'chuckleberryfinnalertsystem/chuckleberryFinn_moddingAlerts.txt',
   'cleanhotbar/CleanHotbarConfig.txt', 'cleanui/CleanUIConfig.txt',
   'crossed/Crossed-first-restart.txt', 'crossed/CrossedMenuTrack.txt',
@@ -28,7 +28,7 @@ const sharedModSettings = [
 // Only descend through a registered game, the selected single-player world
 // and local settings. Archives are scanned in full, including unexpected files.
 export async function snapshotLayout(input: { archive: string } | {
-  game: string; cache: string; agents: string; mode: string; name: string
+  game: string; cache: string; agents: string; mode: string; name: string; isolated?: string
 }): Promise<Layout> {
   const directories = new Set<string>()
   const queue: { source: string; relative: string; linked: boolean }[] = []
@@ -52,7 +52,7 @@ export async function snapshotLayout(input: { archive: string } | {
     await checkedDirectory(input.archive)
     await add(input.archive, '')
   } else {
-    const { game, cache, agents, mode, name } = input
+    const { game, cache, agents, mode, name, isolated } = input
     assertSegment(mode)
     assertSegment(name)
     const world = path.join(cache, 'Saves', mode, name)
@@ -63,7 +63,7 @@ export async function snapshotLayout(input: { archive: string } | {
     addDir(path.join('cache', 'mods'))
     for (const file of await fs.readdir(cache)) {
       const mods = file.toLowerCase() === 'mods'
-      if (!mods && !settings.test(file)) continue
+      if (!mods && !snapshotSettings.test(file)) continue
       assertSegment(file)
       if (mods) await checkedDirectory(path.join(cache, file))
       await add(path.join(cache, file), path.join('cache', mods ? 'mods' : file), mods)
@@ -79,6 +79,17 @@ export async function snapshotLayout(input: { archive: string } | {
       }
     }
     if (await checkedDirectory(agents, true)) await add(agents, path.join('components', 'agents'))
+    if (isolated && await checkedDirectory(isolated, true)) {
+      for (const kind of ['native', 'agents']) {
+        const dir = path.join(isolated, kind)
+        if (!await checkedDirectory(dir, true)) continue
+        for (const file of await fs.readdir(dir)) {
+          if (kind === 'native' ? !native.test(file) : !/\.jar$/i.test(file)) continue
+          assertSegment(file)
+          await add(path.join(dir, file), path.join('components', kind, file), false, true)
+        }
+      }
+    }
   }
   for (const dir of queue) {
     const names = await fs.readdir(dir.source)
@@ -91,6 +102,19 @@ export async function snapshotLayout(input: { archive: string } | {
         ? path.join('components', 'native', name) : relative
       await add(path.join(dir.source, name), dest, dir.linked)
     })
+  }
+  // A restored version may also have a newly installed loader. Always use
+  // the currently installed pair together, never mix files from two releases.
+  if ('isolated' in input && input.isolated) {
+    const saved = (item: Item) => path.dirname(path.dirname(item.source)) === input.isolated
+    const active = items.filter(item => !saved(item) && item.relative.startsWith('components' + path.sep))
+    const replaced = new Set(active.map(i => i.relative.toLowerCase()))
+    const nativeActive = active.some(i => i.relative.startsWith(path.join('components', 'native') + path.sep))
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i]
+      if (saved(item) && (replaced.has(item.relative.toLowerCase()) ||
+          (nativeActive && item.relative.startsWith(path.join('components', 'native') + path.sep)))) items.splice(i, 1)
+    }
   }
   const dirs = [...directories].sort()
   items.sort((a, b) => order(a.relative, b.relative))
@@ -139,7 +163,7 @@ export async function copySnapshot(layout: Layout, payload: string, progress?: (
   })
 }
 
-export function manifest(entries: Entry[], kind: 'game' | 'mods') {
+export function manifest(entries: Pick<Entry, 'relative' | 'bytes' | 'hash'>[], kind: 'game' | 'mods') {
   const prefix = (kind === 'game' ? 'game' : path.join('cache', 'mods')) + path.sep
   const lines = ['"RelativePath","Length","SHA256"']
   for (const { relative, bytes, hash } of entries) {

@@ -23,6 +23,7 @@ import { workshopImpact } from './workshop-impact'
 import { createPackageManager } from './mod-package-service'
 import { createWorldLibrary } from './world-library'
 import { createWorldSnapshots } from './world-snapshots'
+import { createPersonalBackup } from './personal-backup'
 import { createModRepair } from './mod-repair'
 import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, isVaultTaskActive, preservation } from './preservation-service'
 
@@ -177,6 +178,23 @@ app.whenReady().then(() => {
   })
   const tasks = createTaskCenter(base, downloads)
   const snapshots = createWorldSnapshots({ base, managerRoot, versions: listVersionsReadOnly, check: checkGameStopped })
+  const personalBackup = createPersonalBackup({
+    base, managerRoot, snapshots, versions: listVersionsReadOnly, check: checkGameStopped,
+    pick: async action => {
+      const filters = [{ name: 'PZ Vault 个人备份包', extensions: ['pzbackup'] }]
+      if (action === 'export') {
+        const chosen = await dialog.showSaveDialog({ filters, defaultPath: 'PZ-' + new Date().toISOString().slice(0, 10) + '.pzbackup' })
+        return chosen.canceled ? null : chosen.filePath ?? null
+      }
+      const chosen = await dialog.showOpenDialog({ properties: ['openFile'], filters })
+      return chosen.canceled ? null : chosen.filePaths[0] ?? null
+    }
+  })
+  ipcMain.handle('personal:preview', (_, request) => exclusiveTask(() =>
+    tasks.run('preservation', '核对个人备份包', () => personalBackup.preview(request))))
+  ipcMain.handle('personal:apply', (_, token, confirmed) => exclusiveTask(() =>
+    tasks.run('preservation', personalBackup.action(token) === 'export' ? '导出个人备份包' : '导入个人备份包',
+      control => personalBackup.apply(token, confirmed === true, control.progress))))
   ipcMain.handle('snapshots:list', (_, ref) => snapshots.list(ref))
   ipcMain.handle('snapshots:preview', (_, action) => exclusiveTask(() =>
     tasks.run('preservation', '预览世界环境', () => snapshots.preview(action))))

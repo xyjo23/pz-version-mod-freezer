@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.29.0-preview.1 - 2026-12-23
+
+- Export one single-player world with its game, frozen MODs, supported settings, heap and integrity manifests to a private `.pzbackup` file. Restore into a new version with file-by-file verification and no automatic launch.
+- Keep native loader and managed Java component files separate from the active installation. Leave account credentials and plugin approval records behind.
+- Reuse matching verified MOD digests inside one launch inspection. Recheck file identity and permissions, then start fresh for the final launch check.
+
+## 0.28.0-preview.1 - 2026-12-23
+
+- Bind temporary Nexus approval to the selected file. Show expiration, handle wrong or expired links, and reuse failed or paused tasks after fresh approval.
+- Cover offline account, authorization and ZIP flows with fixtures. The registered application ID remains unset. This change ships with 0.29.
+
+
 ## 0.27.0-preview.1 - 2026-12-23
 
 - Show launch check phases and elapsed time while inspecting, rechecking and dispatching. Keep a full integrity and compatibility check on both passes.

@@ -3,6 +3,10 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { VaultApi } from '../shared/types'
 
 const api: VaultApi = {
+  personalBackup: {
+    preview: request => ipcRenderer.invoke('personal:preview', request),
+    apply: (token, confirmed) => ipcRenderer.invoke('personal:apply', token, confirmed)
+  },
   worldSnapshots: {
     list: ref => ipcRenderer.invoke('snapshots:list', ref),
     preview: request => ipcRenderer.invoke('snapshots:preview', request),
