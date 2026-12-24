@@ -61,7 +61,12 @@ export const installBrowserPreviewApi = (): void => {
     sha256: 'CB23'.repeat(16), error: null, createdAt: now
   }
   const previewOnly = async (): Promise<never> => { throw new Error('界面预览不会写入文件。') }
+  let software = false
   const api: VaultApi = {
+    rendering: {
+      inspect: async () => ({ active: false, next: software }),
+      set: async value => ({ active: false, next: (software = value) })
+    },
     zombieBuddy: {
       inspect: async () => ({
         state: 'absent', enabled: false, version: null, game: previewSnapshot.config!.GamePath, cache: previewSnapshot.config!.CachePath,

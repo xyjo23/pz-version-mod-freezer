@@ -37,13 +37,15 @@ export const collectGuardFindings = (
   return findings.sort((a, b) => rank[a.severity] - rank[b.severity])
 }
 
+type Prepare = (assertCurrent: () => void) => Promise<void>
 type Inspection<T> = {
   report: Omit<LaunchGuardReport, 'token' | 'canLaunch' | 'requiresAcknowledgement'>
   fingerprint: string
   target: T
+  prepare?: Prepare
 }
 
-type Ticket = { generation: number; token: string; fingerprint: string; contextPath?: string; resume?: WorldRef; allowed: boolean; acknowledge: boolean; repairToken: string | null }
+type Ticket = { generation: number; token: string; fingerprint: string; contextPath?: string; resume?: WorldRef; allowed: boolean; acknowledge: boolean; repairToken: string | null; prepare?: Prepare }
 
 // One review per window. Consume it before any asynchronous work, even if the
 // user tries to launch twice or switches views during the second scan.
@@ -76,18 +78,28 @@ export const createGuard = <T>(
         throw new Error('继续游戏需要指定世界及版本。')
       }
       const selection = resume && { key: resume.key, revision: resume.revision }
-      const { report, fingerprint } = await inspect(contextPath, selection)
+      const { report, fingerprint, prepare } = await inspect(contextPath, selection)
       if (request !== generation) throw new Error('检查范围已切换。')
       const token = randomUUID()
       const allowed = !report.findings.some(f => f.severity === 'blocker')
       const acknowledge = report.findings.some(f => f.severity !== 'blocker')
-      active = { generation, token, fingerprint, contextPath, resume: selection, allowed, acknowledge, repairToken: report.repair?.previewToken ?? null }
+      active = { generation, token, fingerprint, contextPath, resume: selection, allowed, acknowledge, repairToken: report.repair?.previewToken ?? null,
+        prepare: allowed && report.source === 'Frozen' ? prepare : undefined }
       return { ...report, token, canLaunch: allowed, requiresAcknowledgement: acknowledge }
     },
     launch: async (token, acknowledged) => {
       const review = consume(token)
       if (!review.allowed) throw new Error('仍有阻断项，请先处理并复检。')
       if (review.acknowledge && acknowledged !== true) throw new Error('请先核对警告和待验证项。')
+      // A cold Steam start can update files. Do the fresh inspection once
+      // after login, never use the reviewed target to dispatch the game.
+      if (review.prepare) {
+        const assertCurrent = () => {
+          if (generation !== review.generation) throw new Error('检查范围已切换，已取消本次启动。')
+        }
+        await review.prepare(assertCurrent)
+        assertCurrent()
+      }
       const recheck = async () => {
         const current = await verify(review)
         if (current.report.findings.some(f => f.severity === 'blocker')) throw new Error('复检发现阻断项，已取消启动。')

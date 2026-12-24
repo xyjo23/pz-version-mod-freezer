@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -49,6 +50,26 @@ test('不同模块或定义名不会被误报为覆盖', async () => {
   ], async (sources) => {
     const result = await analyzeScriptSemantics(sources)
     assert.equal(result.status, 'script-definitions-disjoint')
+  })
+})
+
+test('同轮重叠与全局索引只读取一次脚本，后续变动或旧清单摘要必须重新检查', async t => {
+  const value = 'module Base { item Tool { Type = Normal, } }'
+  await withFiles([{ modId: 'base', value }], async ([file]) => {
+    const sha256 = createHash('sha256').update(value).digest('hex').toUpperCase()
+    const source = { ...file, sha256 }
+    const inspection = new WeakMap()
+    const reads = t.mock.method(fs, 'readFile')
+    await analyzeScriptSemantics([source], inspection)
+    const collection = await analyzeScriptCollection([source], inspection)
+    assert.equal(reads.mock.callCount(), 1)
+    assert.equal(collection.definitions, 1)
+    const before = await fs.stat(file.filePath)
+    await fs.rename(file.filePath, file.filePath + '.old')
+    await fs.writeFile(file.filePath, value.replace('Tool', 'Food'))
+    await fs.utimes(file.filePath, before.atime, before.mtime)
+    await assert.rejects(analyzeScriptCollection([source], inspection), /脚本在分析期间发生变化/)
+    await assert.rejects(analyzeScriptCollection([source], new WeakMap()), /清单的摘要不一致/)
   })
 })
 

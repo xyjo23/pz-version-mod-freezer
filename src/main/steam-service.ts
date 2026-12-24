@@ -33,6 +33,20 @@ const getSteamCandidates = async (): Promise<string[]> => {
   return [...new Set(candidates.filter((candidate): candidate is string => Boolean(candidate && existsSync(candidate))).map((candidate) => path.resolve(candidate)))]
 }
 
+// Frozen launches only need the client. Bind the ticket to the resolved
+// directory so redirecting an installation cannot switch clients silently.
+export const detectSteamClientPath = async (): Promise<string | null> => {
+  for (const root of await getSteamCandidates()) {
+    const file = path.join(root, 'steam.exe')
+    try {
+      if (!(await fs.lstat(file)).isFile()) continue
+      const executable = await fs.realpath(file)
+      if (path.basename(executable).toLowerCase() === 'steam.exe') return path.dirname(executable)
+    } catch { /* Try the next registered client. */ }
+  }
+  return null
+}
+
 // workshopRecords already enumerates the registered libraries. Refreshing an
 // item needs neither a hash of the game nor a scan of the user's saves.
 export const workshopLocations = async () => {

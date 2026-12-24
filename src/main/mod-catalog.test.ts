@@ -106,6 +106,7 @@ test('线程复核只采用本轮有效摘要，未登记文件逐个读取，�
   assert.equal(result.catalogDigest, fresh.catalogDigest)
   assert.deepEqual(result.mods, fresh.mods)
   assert.deepEqual(scan.threaded, { verified: 1, catalog: 1, fallbacks: 0 })
+  assert(result.methodology.some(line => line.includes('无可复用摘要') && line.includes('65 个')))
   assert.deepEqual(scan.summary(), { reused: 1, bytes: 3 })
   assert.equal(scan.pending, 0)
   const next = new ScanDigests(1)
@@ -117,6 +118,47 @@ test('线程复核只采用本轮有效摘要，未登记文件逐个读取，�
   await assert.rejects(build(next), /MOD 文件发生变化/)
   assert.equal(next.threaded.catalog, 0)
   assert.equal(next.threaded.fallbacks, 0)
+})
+
+test('清单按原始字节核对，发现后被替换的未登记 mod.info 不能沿用旧 ID', async t => {
+  const { verify, build, content } = await scanFixture(t)
+  const scan = new ScanDigests()
+  await verify(scan)
+  const manifest = path.join(path.dirname(content), 'mod.info')
+  const before = await fs.stat(manifest)
+  await write(manifest, 'id=Simple\n')
+  await fs.utimes(manifest, before.atime, before.mtime)
+  await assert.rejects(build(scan), /mod.info 已变化/)
+})
+
+test('发现后版本层新增同内容 mod.info 也不能沿用 common 清单来源', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-catalog-layer-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  await write(path.join(root, 'Sample', 'common', 'mod.info'), 'id=Sample')
+  await write(path.join(root, 'Sample', '42', 'file.txt'), 'test')
+  const mods = await discoverLocalMods(root, identity.version)
+  await write(path.join(root, 'Sample', '42', 'mod.info'), 'id=Sample')
+  await assert.rejects(buildModCatalog({
+    game: identity, mods, catalogPath: path.join(root, 'catalog.json'), source: 'Frozen', sourceLabel: 'test', scan: new ScanDigests()
+  }), /来源层已变化/)
+})
+
+test('线程池逐文件读取未登记项，重新检查能发现大小相同且恢复时间戳的内容变化', async t => {
+  const { verify, build, content } = await scanFixture(t)
+  const folder = path.dirname(content)
+  for (let i = 0; i < 64; i++) await write(path.join(folder, i + '.lua'), 'return ' + i)
+  const file = path.join(folder, '0.lua')
+  const before = await fs.stat(file)
+  const first = new ScanDigests(1)
+  await verify(first)
+  const result = await build(first)
+  const second = new ScanDigests(1)
+  await verify(second)
+  await write(file, 'return 1')
+  await fs.utimes(file, before.atime, before.mtime)
+  const update = await build(second)
+  assert.notEqual(update.catalogDigest, result.catalogDigest)
+  assert.deepEqual(update.mods, (await build()).mods)
 })
 
 test('校验后同长文件被替换并恢复时间戳，也不能复用原始摘要', async t => {

@@ -8,7 +8,7 @@ import { validLuaSources, validSourceCounts } from './lua-source-log'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { validStorageWarnings } from './storage-warning-log'
 import { incompleteResume, validLoads } from './world-load-log'
-import { recordVram, validReading, validSessionVram } from '../shared/vram'
+import { recordVram, validReading, validSessionVram, vramSampleInterval } from '../shared/vram'
 import { probeVram } from './vram-probe'
 
 type SessionStart = {
@@ -273,7 +273,7 @@ export class GameSessionTracker {
     const session = this.row.session
     if (this.done || session.pid === null || session.vram === undefined || this.sampling || Date.now() < this.nextSample) return
     this.sampling = true
-    this.nextSample = Date.now() + 15000
+    this.nextSample = Date.now() + vramSampleInterval(session.vram)
     void this.probe().then(reading => {
       if (this.done) return
       if (!reading || !validReading(reading)) { this.nextSample = Date.now() + 60000; return }

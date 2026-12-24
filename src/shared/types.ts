@@ -805,6 +805,10 @@ export type VaultApi = {
   modRepair: import('./mod-repair').ModRepairApi
   runtime: import('./runtime-settings').RuntimeApi
   graphics: import('./graphics-settings').GraphicsApi
+  rendering: {
+    inspect(): Promise<{ active: boolean; next: boolean }>
+    set(software: boolean): Promise<{ active: boolean; next: boolean }>
+  }
   agents: import('./experimental-agents').AgentApi
   zombieBuddy: import('./zombiebuddy').ZombieApi
   overlay: { configure(enabled: boolean, secondary?: boolean): Promise<void>; preview(): Promise<void> }

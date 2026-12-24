@@ -3,9 +3,33 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { createGraphicsPreview, graphicsChanges, graphicsPreset, type GraphicsAction } from '../shared/graphics-settings'
+import { conservativeGraphicsPreset, createGraphicsPreview, graphicsChanges, graphicsPreset, type GraphicsAction } from '../shared/graphics-settings'
 import type { FreezeConfig } from '../shared/types'
 import { createGraphicsSettings } from './graphics-settings'
+import { launcherRendering } from './launcher-rendering'
+
+test('启动器软件渲染需重启生效，可撤销，配置异常不会导致启动失败', async t => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-render-'))
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  let count = 0
+  const create = (ready = false) => launcherRendering(base, () => { count++ }, ready)
+  const initial = create()
+  assert.deepEqual(initial.inspect(), { active: false, next: false })
+  await assert.rejects(initial.set('true' as unknown as boolean))
+  assert.deepEqual(await initial.set(true), { active: false, next: true })
+  assert.deepEqual(create(true).inspect(), { active: false, next: true })
+  const restarted = create()
+  assert.deepEqual(restarted.inspect(), { active: true, next: true })
+  assert.deepEqual(await restarted.set(false), { active: true, next: false })
+  assert.deepEqual(create().inspect(), { active: false, next: false })
+  const file = path.join(base, 'launcher-rendering.json')
+  await fs.writeFile(file, 'broken')
+  const invalid = create()
+  assert.throws(() => invalid.inspect())
+  await assert.rejects(invalid.set(true))
+  assert.equal(await fs.readFile(file, 'utf8'), 'broken')
+  assert.equal(count, 1)
+})
 
 const original = '\uFEFFtextureCompression=false\r\nwidth=1920\nsimpleWeaponTextures = false \r\n备注=保留\nmodelTextureMipmaps=true'
 const optimized = '\uFEFFtextureCompression=true\r\nwidth=1920\nsimpleWeaponTextures = true \r\n备注=保留\nmodelTextureMipmaps=false'
@@ -165,4 +189,61 @@ test('browser demo keeps changes local to each version and validates revision', 
   await assert.rejects(api.apply('A', before.revision, 'restore'))
   assert.deepEqual(await api.inspect('B'), before)
   assert.deepEqual((await api.apply('A', next.revision, 'restore')).current, before.current)
+  assert.deepEqual((await api.apply('B', before.revision, 'conservative')).current, conservativeGraphicsPreset)
+})
+
+const advanced = '\nmaxTextureSize=4\r\nmaxVehicleTextureSize=3\nsimpleClothingTextures=2\nhighResPlacedItems=true\nbPerfReflections=true\nperfSkybox=1\nperfPuddles=0\r\nwater = 0 \nzoom=true\nzoomLevels2x=200;175;150;125;75;50'
+
+test('42.23 conservative graphics preview applies validated game selectors only and restores their exact original formatting', async t => {
+  const f = await fixture(t)
+  await fs.writeFile(f.file, original + advanced)
+  const before = await f.inspect()
+  assert.equal(before.conservativeSupported, true)
+  assert.equal(graphicsChanges(before, 'conservative').length, 11)
+  assert.equal(graphicsChanges(before, 'optimize').length, 3)
+  assert.equal(await f.read(), original + advanced)
+  const applied = await f.apply('conservative')
+  assert.deepEqual(applied.current, conservativeGraphicsPreset)
+  assert.deepEqual(applied.backup?.values, before.current)
+  assert.deepEqual(await f.apply('conservative'), applied)
+  assert.deepEqual(graphicsChanges(applied, 'optimize'), [])
+  assert.match(await f.read(), /\r\nwater = 2 \nzoom=true\nzoomLevels2x=200;175;150;125;75;50$/)
+  await fs.writeFile(f.file, (await f.read()).replace('1920', '1280'))
+  await f.apply('restore')
+  assert.equal(await f.read(), original.replace('1920', '1280') + advanced)
+})
+
+test('basic preset does not touch extended settings, conservative mode skips absent or already limited fields', async t => {
+  const f = await fixture(t)
+  const partial = '\nmaxTextureSize=1\nmaxVehicleTextureSize=1\nsimpleClothingTextures=1\nperfSkybox=2'
+  await fs.writeFile(f.file, original + partial)
+  await f.apply('optimize')
+  assert.equal(await f.read(), optimized + partial)
+  const applied = await f.apply('conservative')
+  assert.deepEqual(applied.backup?.values, { simpleClothingTextures: 1 })
+  assert.equal(await f.read(), optimized + partial.replace('Textures=1', 'Textures=3'))
+  await f.apply('restore')
+  assert.equal(await f.read(), optimized + partial)
+})
+
+test('conservative settings are scoped to 42.23 and reject unsupported values, duplicate keys and changed build identity', async t => {
+  const f = await fixture(t)
+  await fs.writeFile(f.file, original + advanced)
+  const review = await f.inspect()
+  f.config.BuildID = '2'
+  await assert.rejects(f.api.apply(f.target, review.revision, 'conservative'), /变化/)
+  f.config.Version = '42.24.0'
+  const other = await f.inspect()
+  assert.equal(other.conservativeSupported, false)
+  assert.deepEqual(graphicsChanges(other, 'conservative'), [])
+  await assert.rejects(f.apply('conservative'), /42\.23/)
+  await f.apply('optimize')
+  assert.equal(await f.read(), optimized + advanced)
+  f.config.Version = '42.23.0'
+  for (const line of ['water=false', 'water=3', 'water=1.0', 'perfPuddles=-1', 'maxTextureSize=0', 'simpleClothingTextures=4', 'bPerfReflections=1', 'perfSkybox=0\nperfSkybox=1']) {
+    const text = original + '\n' + line
+    await fs.writeFile(f.file, text)
+    await assert.rejects(f.inspect(), /重复或格式/)
+    assert.equal(await f.read(), text)
+  }
 })

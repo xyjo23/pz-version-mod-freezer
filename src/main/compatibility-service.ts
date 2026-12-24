@@ -24,7 +24,7 @@ import { groupModCandidates } from './mod-sources'
 import { analyzeMapDiagnostics } from './map-diagnostics'
 import { selectEffectiveJavaClassOwners } from './java-archive-analysis'
 import { analyzeLuaSemantics } from './lua-analysis'
-import { analyzeScriptCollection, analyzeScriptSemantics, type ScriptDefinitionCollectionResult, type ScriptSource } from './script-analysis'
+import { analyzeScriptCollection, analyzeScriptSemantics, type ScriptDefinitionCollectionResult, type ScriptInspection, type ScriptSource } from './script-analysis'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { detectSteamInstallation } from './steam-service'
 import { discoverLocalMods, discoverWorkshopMods, gameVersionKey, normalizeModId, type ResolvedMod } from './mod-resolver'
@@ -262,6 +262,7 @@ const analyzeFiles = async (
   const byRoot = new Map(catalog.map(entry => [entry.rootPath, entry]))
   const owners = new Map<string, { displayPath: string; modIds: Set<string>; entries: Array<{ modId: string; filePath: string; sha256?: string }> }>()
   const scriptSources: ScriptSource[] = []
+  const scripts: ScriptInspection = new WeakMap()
   const baseOverrides = new Set<string>()
   const binaryModIds = new Set<string>()
   let processed = 0
@@ -276,8 +277,12 @@ const analyzeFiles = async (
       owner.modIds.add(modId)
       const kind = classifyFile(displayPath)
       if (sourcePath) {
-        owner.entries.push({ modId, filePath: sourcePath, sha256 })
-        if (kind === 'scripts') scriptSources.push({ modId, filePath: sourcePath, relativePath: displayPath })
+        const entry: ScriptSource = { modId, filePath: sourcePath, sha256 }
+        owner.entries.push(entry)
+        if (kind === 'scripts') {
+          entry.relativePath = displayPath
+          scriptSources.push(entry)
+        }
       }
       owners.set(normalized, owner)
       if (scan?.gameContains(gamePath, displayPath) ?? existsSync(path.join(gamePath, displayPath))) baseOverrides.add(normalized)
@@ -303,7 +308,7 @@ const analyzeFiles = async (
         ? await analyzeLuaSemantics(owner.entries)
         : null
       const scriptSemantic = classification === 'scripts' && contentIdentical !== true
-        ? await analyzeScriptSemantics(owner.entries)
+        ? await analyzeScriptSemantics(owner.entries, scripts)
         : null
       const severity: CompatibilitySeverity = contentIdentical === true
         ? 'pass'
@@ -339,7 +344,7 @@ const analyzeFiles = async (
     counts.set(overlap.severity, (counts.get(overlap.severity) ?? 0) + 1)
     classificationSeverityCounts.set(overlap.classification, counts)
   }
-  const scriptDefinitions = await analyzeScriptCollection(scriptSources)
+  const scriptDefinitions = await analyzeScriptCollection(scriptSources, scripts)
   return {
     overlaps: allOverlaps.slice(0, 120),
     overlapCount: allOverlaps.length,

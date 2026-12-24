@@ -42,7 +42,8 @@ const player = path.join(world, 'players.db')
 const csv = '"RelativePath","Length","SHA256"\r\n'
 for (const folder of [target, donor]) {
   const config = {
-    ManagerRoot: root, FreezeRoot: folder, Version: '42.21.0', BuildID: '25485521', StorageMode: 'FullCopy',
+    ManagerRoot: root, FreezeRoot: folder, StorageMode: 'FullCopy',
+    Version: graphics ? '42.23.0' : '42.21.0', BuildID: graphics ? '27379912' : '25485521',
     CachePath: path.join(folder, 'cache'), GamePath: path.join(folder, 'game'), ManifestPath: path.join(folder, 'manifests')
   }
   write(path.join(folder, 'metadata', 'freeze.json'), JSON.stringify(config))
@@ -63,6 +64,9 @@ if (!process.argv.includes('--workshop') && !process.argv.includes('--public')) 
   const query = promisify(cp.execFile)
   const client = path.join(root, 'fixture-client')
   fs.mkdirSync(client)
+  // Frozen checks require a regular client file. This inert marker lets the
+  // guard inspect the fixture without resolving a real Steam installation.
+  write(path.join(client, 'steam.exe'), 'fixture only')
   const isolated = async (program, args, options) => {
     if (program === 'reg.exe' && args[0] === 'query' && args[1].endsWith('\\Valve\\Steam')) {
       return { stdout: args.at(-1) + '    REG_SZ    ' + client + '\n', stderr: '' }
@@ -290,6 +294,13 @@ const run = async () => {
     await click('[data-utility=memory]')
     await until("!!document.querySelector('[data-runtime=current]')")
     const graphicsClick = key => click('[data-graphics=' + key + ']')
+    await until("!!document.querySelector('[data-rendering] button')")
+    await click('[data-rendering] button')
+    await until("document.querySelector('[data-rendering]').textContent.includes('完全退出并重启')")
+    assert.equal(JSON.parse(fs.readFileSync(path.join(user, 'launcher-rendering.json'), 'utf8')).software, true)
+    await click('[data-rendering] button')
+    await until("!document.querySelector('[data-rendering]').textContent.includes('完全退出并重启')")
+    assert.equal(JSON.parse(fs.readFileSync(path.join(user, 'launcher-rendering.json'), 'utf8')).software, false)
     await graphicsClick('inspect')
     await graphicsClick('optimize')
     await capture('graphics-preview')
@@ -303,6 +314,22 @@ const run = async () => {
     await graphicsClick('confirm')
     await until("document.querySelector('[data-graphics=result]')?.textContent.includes('恢复')")
     assert.equal(fs.readFileSync(ini, 'utf8'), original)
+    const fixture = original + 'maxTextureSize=1\r\nmaxVehicleTextureSize=3\r\nsimpleClothingTextures=1\r\nperfSkybox=1\r\nwater=0\r\n'
+    write(ini, fixture)
+    await graphicsClick('inspect')
+    await graphicsClick('conservative')
+    await until("!!document.querySelector('[data-graphics-field=maxVehicleTextureSize]')")
+    assert.match(await js("document.querySelector('[data-graphics-field=maxVehicleTextureSize]').textContent"), /1024.*256/)
+    assert.equal(fs.readFileSync(ini, 'utf8'), fixture)
+    await capture('graphics-conservative')
+    await graphicsClick('confirm')
+    await until("!!document.querySelector('[data-graphics=result]')")
+    assert.equal(fs.readFileSync(ini, 'utf8'), original.replaceAll('=false', '=true').replace('Mipmaps=true', 'Mipmaps=false') +
+      'maxTextureSize=1\r\nmaxVehicleTextureSize=1\r\nsimpleClothingTextures=3\r\nperfSkybox=2\r\nwater=2\r\n')
+    await graphicsClick('restore')
+    await graphicsClick('confirm')
+    await until("document.querySelector('[data-graphics=result]')?.textContent.includes('恢复')")
+    assert.equal(fs.readFileSync(ini, 'utf8'), fixture)
     assert.equal(win.isVisible(), false)
     console.log('GRAPHICS_PACKAGED_PASS', root)
     return

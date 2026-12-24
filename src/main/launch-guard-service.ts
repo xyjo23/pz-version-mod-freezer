@@ -21,7 +21,8 @@ import { assertGameIdle, isGameRunning } from './launch-guard-process'
 import { listProcessIds } from './launch-monitor'
 import { buildModLoadoutPreview, commitVerifiedModLoadout } from './mod-profile-service'
 import { assertPathWithin } from './safe-write'
-import { detectSteamInstallation } from './steam-service'
+import { ensureSteamClientRunning, startSteam } from './steam-client'
+import { detectSteamClientPath, detectSteamInstallation } from './steam-service'
 import { dispatchCheckedLaunch, getSnapshot, listVersionsReadOnly, type CheckedLaunch } from './vault-service'
 import type { WorldRef } from '../shared/world-library'
 import { armWorldContinue, assertResumeSlotClear, type WorldIntent } from './world-continue'
@@ -29,12 +30,25 @@ import { resolveContinuation } from './world-library'
 
 const production = {
   steam: detectSteamInstallation,
+  client: detectSteamClientPath,
+  prepareSteam: async (root: string, beforeStart: () => Promise<void>) => {
+    await ensureSteamClientRunning(root, {
+      start: async executable => {
+        await beforeStart()
+        await startSteam(executable)
+      }
+    })
+  },
   processes: listProcessIds,
   start: dispatchCheckedLaunch,
   integrity: analyzeIntegrity,
   compatibility: analyzeLaunchCompatibility
 }
-type Runtime = typeof production
+// Older injected runtimes must never fall through to the real Steam client.
+type Runtime = Omit<typeof production, 'client' | 'prepareSteam'> & Partial<Pick<typeof production, 'client' | 'prepareSteam'>>
+type LaunchSteam = Pick<SteamInstallation, 'steamPath'> & Partial<SteamInstallation>
+const launchSteam = async (runtime: Runtime, source: LauncherSnapshot['activeSource']): Promise<LaunchSteam> =>
+  source === 'Frozen' && runtime.client ? { steamPath: await runtime.client() } : runtime.steam()
 type Review = Omit<LaunchGuardReport, 'token' | 'canLaunch' | 'requiresAcknowledgement'>
 type Target = {
   launch: CheckedLaunch; identity: string; contextDigest: string | null; jarSha256: string | null
@@ -56,7 +70,7 @@ const contextDigest = async (cache: string, context: CompatibilityContext | null
   return fileDigest(context.path)
 }
 
-const sourceIdentity = async (snapshot: LauncherSnapshot, steam: SteamInstallation, executable: string) => {
+const sourceIdentity = async (snapshot: LauncherSnapshot, steam: LaunchSteam, executable: string) => {
   const frozen = snapshot.activeSource === 'Frozen'
   return fingerprint({
     source: snapshot.activeSource, root: snapshot.managerRoot,
@@ -133,7 +147,7 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
     }
     catch (error) { return block('MOD 安装状态无法确认', String(error), '先核对上次安装的文件和基线，再重新检查。') }
   }
-  const steam = await runtime.steam()
+  const steam = await launchSteam(runtime, source)
   if (!steam.steamPath) return block('缺少 Steam 客户端', '冻结版也需要使用 Steam 身份启动。', '请确认客户端安装位置。')
   if (source === 'Steam' && !steam.detected) return block('Steam 原版不可用', steam.issue ?? '未检测到完整安装。', '请检查 Steam 游戏库。')
   const executable = config ? path.join(config.GamePath, 'ProjectZomboid64.exe') : steam.executablePath
@@ -147,7 +161,7 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
   }
 
   progress?.('integrity')
-  // Fresh for every pass, including the second check and a delayed Steam start.
+  // Fresh for every pass, including the check after a delayed Steam start.
   const scan = new ScanDigests()
   const integrity = await runtime.integrity({ submitSteamValidation: false }, scan)
   progress?.('compatibility')
@@ -225,7 +239,8 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
 
 const verifyReady = async (runtime: Runtime, target: Target, context: CompatibilityContext | null) => {
   const snapshot = await getSnapshot()
-  const steam = await runtime.steam()
+  if (snapshot.activeSource !== target.launch.source) throw new Error('启动来源已变化，请重新检查。')
+  const steam = await launchSteam(runtime, snapshot.activeSource)
   if (target.identity !== await sourceIdentity(snapshot, steam, target.launch.executable) ||
       target.jarSha256?.toLowerCase() !== await fileDigest(path.join(path.dirname(target.launch.executable), 'projectzomboid.jar')) ||
       target.contextDigest !== await contextDigest(target.launch.cachePath, context)) {
@@ -249,7 +264,21 @@ const verifyReady = async (runtime: Runtime, target: Target, context: Compatibil
 }
 
 export const createLaunchGuard = (runtime: Runtime = production, progress?: Progress) => createGuard<Target | null>(
-  (path, resume) => inspect(runtime, path, resume, progress),
+  async (path, resume) => {
+    const result = await inspect(runtime, path, resume, progress)
+    const { target } = result
+    const { prepareSteam } = runtime
+    if (target?.launch.source !== 'Frozen' || !prepareSteam) return result
+    const context = result.report.context
+    return { ...result, prepare: async (assertCurrent: () => void) => {
+      progress?.('waitingSteam')
+      await prepareSteam(target.launch.steamPath, async () => {
+        // Only a cold client needs a process launched from the reviewed path.
+        await verifyReady(runtime, target, context)
+        assertCurrent()
+      })
+    } }
+  },
   async ({ target, report }, recheck) => {
     if (!target) throw new Error('当前版本未通过启动检查。')
     let hook: Awaited<ReturnType<typeof armWorldContinue>> | undefined
@@ -257,6 +286,8 @@ export const createLaunchGuard = (runtime: Runtime = production, progress?: Prog
       progress?.('starting')
       const result = await runtime.start(target.launch, async waitedForSteam => {
         if (waitedForSteam) {
+          // Steam can drop out while the full check runs. A second wait
+          // invalidates that check and still requires a fresh pass.
           await recheck()
           progress?.('starting')
         }

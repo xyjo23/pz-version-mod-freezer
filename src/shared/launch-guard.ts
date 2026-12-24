@@ -33,7 +33,7 @@ export type LaunchGuardReport = {
   compatibilityPath: string | null
 }
 
-export type GuardStage = 'identity' | 'integrity' | 'compatibility' | 'review' | 'starting'
+export type GuardStage = 'identity' | 'integrity' | 'compatibility' | 'review' | 'waitingSteam' | 'starting'
 export type LaunchGuardApi = {
   onStage?(notify: (stage: GuardStage) => void): () => void
   inspect(contextPath?: string, resume?: WorldRef): Promise<LaunchGuardReport>

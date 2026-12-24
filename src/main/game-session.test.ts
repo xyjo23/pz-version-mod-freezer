@@ -10,7 +10,7 @@ import type { GameSession, GameSessionContext } from '../shared/game-session'
 import { GameSessionTracker, isSessionRunning, listGameSessions, recordLaunchFailure } from './game-session'
 import { consoleDelta } from './game-session-log'
 import { monitorExternalLaunch, monitorSpawnedLaunch, snapshotConsole } from './launch-monitor'
-import { recordVram, validSessionVram, vramPressure, type VramReading } from '../shared/vram'
+import { liveVramWarning, recordVram, validSessionVram, vramPressure, vramSampleInterval, type VramReading } from '../shared/vram'
 
 const fixture = async (t: TestContext) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-session-'))
@@ -662,6 +662,16 @@ test('显存提示区分低容量和已占满，采样峰值只在相同容量�
   assert.equal(vramPressure({ totalMiB: 2048, usedMiB: 1536 }), 'tight')
   const peak = recordVram(recordVram(null, crowded, at), low, at)
   assert.equal(peak.peakMiB, 3914)
+  assert.equal(peak.tightSamples, 1)
+  assert.equal(recordVram(peak, room, at).tightSamples, 0)
+  assert.equal(validSessionVram({ ...peak, tightSamples: 3 }), false)
+  assert.equal(validSessionVram({ ...peak, tightSamples: undefined }), true)
+  assert.equal(vramSampleInterval(peak), 5000)
+  assert.equal(vramSampleInterval(recordVram(null, room, at)), 15000)
+  const high = recordVram(null, crowded, at)
+  assert.equal(liveVramWarning(high, Date.parse(at)), true)
+  assert.equal(liveVramWarning(high, Date.parse(at) + 20000), false)
+  assert.equal(liveVramWarning(peak, Date.parse(at)), false)
   assert.equal(peak.samples, 2)
   assert.equal(recordVram(peak, room, at).samples, 1)
   assert.equal(validSessionVram(peak), true)

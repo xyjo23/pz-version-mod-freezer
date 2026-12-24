@@ -98,9 +98,10 @@ function VramPanel({ data, graphics, session = false }: {
     </div>
     <div className="la-vram-track" aria-hidden="true"><i style={{ width: pct(usedMiB) }} /></div>
     {stats && <small>采样峰值 {peak.toLocaleString()} MiB（{pct(peak)}） · 最低余量 {(totalMiB - peak).toLocaleString()} MiB · {stats.samples} 次采样 · 最近 {formatTime(stats.sampledAt)}</small>}
+    {!!stats?.tightSamples && <small>其中 {stats.tightSamples} 次整卡使用率达到 90% 或余量不超过 512 MiB。</small>}
     <div className="la-split"><small>
-      {level === 'tight' ? (session ? '采样期间显存余量偏低。' : '当前显存余量偏低。') + '建议关闭占用显存的后台程序，检查纹理压缩设置。'
-        : level === 'small' ? '显存容量较小，建议启用纹理压缩。提高 Java 堆上限不会增加显存。' : ''}
+      {level === 'tight' ? (session ? '采样期间显存余量偏低。' : '当前显存余量偏低。') + '建议退出占用显存的后台程序，或在「内存与显存」中启用启动器省显存模式。'
+        : level === 'small' ? '可在「内存与显存」启用启动器省显存模式，42.23 冻结版还可预览 4 GiB 画面方案。增加 Java 堆内存无法增加显存。' : ''}
       数据包含系统和其他程序的占用。{session && '峰值仅反映采样时刻，不能据此判定闪退原因。'}
     </small>{link}</div>
   </section>
@@ -111,6 +112,7 @@ const stages: Record<GuardStage, string> = {
   integrity: '校验游戏和 MOD 文件',
   compatibility: '分析 MOD 清单、依赖和文件覆盖',
   review: '核对启动参数和检查结果',
+  waitingSteam: '等待 Steam 登录，随后复检游戏文件',
   starting: '等待 Steam 和游戏进程'
 }
 

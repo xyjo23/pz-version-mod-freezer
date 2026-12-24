@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, type BigIntStats } from 'node:fs'
+import { sameVersion } from './scan-digests'
 
 export type ScriptSemanticStatus = 'script-definition-conflict' | 'script-definitions-identical' | 'script-definitions-disjoint' | 'script-unparsed'
 
@@ -8,7 +9,7 @@ export type ScriptSemanticResult = {
   evidence: string[]
 }
 
-export type ScriptSource = { modId: string; filePath: string; relativePath?: string }
+export type ScriptSource = { modId: string; filePath: string; relativePath?: string; sha256?: string }
 export type ScriptDefinitionOwner = { modId: string; relativePath: string; sourcePath: string; digest: string; summary: string }
 export type ScriptDefinitionCollectionResult = {
   files: number
@@ -240,18 +241,39 @@ export const parseScriptText = (source: string, modId = 'fixture'): ParsedScript
   return { modId, complete: errors.length === 0, errors: unique(errors), definitions }
 }
 
-const readAndParse = async (source: ScriptSource): Promise<ParsedScript> => {
+// Share an overlap parse with the global definition index in one inspection.
+// Match the exact source object, including its catalog digest, never a MOD ID.
+export type ScriptInspection = WeakMap<ScriptSource, { stat: BigIntStats; path: string; sha256: string; result: ParsedScript }>
+
+const readAndParse = async (source: ScriptSource, inspection?: ScriptInspection): Promise<ParsedScript> => {
+  const cached = inspection?.get(source)
+  if (cached) {
+    const stat = await fs.lstat(source.filePath, { bigint: true })
+    if (!stat.isFile() || source.filePath !== cached.path || source.modId !== cached.result.modId ||
+        source.sha256 !== cached.sha256 || !sameVersion(stat, cached.stat)) {
+      throw new Error('脚本在分析期间发生变化，请重新检查。')
+    }
+    return cached.result
+  }
+  let stat: BigIntStats, bytes: Buffer
   try {
-    const stat = await fs.stat(source.filePath)
+    stat = await fs.lstat(source.filePath, { bigint: true })
+    if (!stat.isFile()) throw new Error('脚本不是普通文件。')
     if (stat.size > MAX_SCRIPT_BYTES) return { modId: source.modId, complete: false, errors: [`文件超过 ${MAX_SCRIPT_BYTES / 1024 / 1024} MiB 静态分析上限。`], definitions: [] }
-    return parseScriptText(await fs.readFile(source.filePath, 'utf8'), source.modId)
+    bytes = await fs.readFile(source.filePath)
   } catch (error) {
     return { modId: source.modId, complete: false, errors: [error instanceof Error ? error.message : String(error)], definitions: [] }
   }
+  if (source.sha256 && createHash('sha256').update(bytes).digest('hex').toUpperCase() !== source.sha256) {
+    throw new Error('脚本与本轮 MOD 清单的摘要不一致，请重新检查。')
+  }
+  const result = parseScriptText(bytes.toString('utf8'), source.modId)
+  if (source.sha256 && stat.ino && stat.ctimeNs) inspection?.set(source, { stat, path: source.filePath, sha256: source.sha256, result })
+  return result
 }
 
-export const analyzeScriptSemantics = async (sources: ScriptSource[]): Promise<ScriptSemanticResult> => {
-  const parsed = await Promise.all(sources.map(readAndParse))
+export const analyzeScriptSemantics = async (sources: ScriptSource[], inspection?: ScriptInspection): Promise<ScriptSemanticResult> => {
+  const parsed = await Promise.all(sources.map(source => readAndParse(source, inspection)))
   if (parsed.some((entry) => !entry.complete)) {
     return {
       status: 'script-unparsed',
@@ -287,11 +309,11 @@ export const analyzeScriptSemantics = async (sources: ScriptSource[]): Promise<S
   }
 }
 
-export const analyzeScriptCollection = async (sources: ScriptSource[]): Promise<ScriptDefinitionCollectionResult> => {
+export const analyzeScriptCollection = async (sources: ScriptSource[], inspection?: ScriptInspection): Promise<ScriptDefinitionCollectionResult> => {
   const parsed: Array<{ source: ScriptSource; result: ParsedScript }> = []
   for (let index = 0; index < sources.length; index += 64) {
     const batch = sources.slice(index, index + 64)
-    parsed.push(...await Promise.all(batch.map(async (source) => ({ source, result: await readAndParse(source) }))))
+    parsed.push(...await Promise.all(batch.map(async (source) => ({ source, result: await readAndParse(source, inspection?.has(source) ? inspection : undefined) }))))
   }
   const ownerMap = new Map<string, ScriptDefinitionOwner[]>()
   const unparsed: ScriptDefinitionCollectionResult['unparsed'] = []

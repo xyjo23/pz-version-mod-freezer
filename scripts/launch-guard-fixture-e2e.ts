@@ -85,9 +85,20 @@ const run = async () => {
   let busy = false
   let waitedForSteam = false
   let onStart: (() => Promise<void>) | undefined
+  let onLogin: (() => Promise<void>) | undefined
+  let client = steam.steamPath
+  let preparations = 0
+  let installationChecks = 0
   const starts: CheckedLaunch[] = []
   const runtime = {
-    steam: async () => steam,
+    steam: async () => { installationChecks++; return steam },
+    client: async () => client,
+    prepareSteam: async (root: string, beforeStart: () => Promise<void>) => {
+      assert.equal(root, steam.steamPath)
+      await beforeStart()
+      preparations++
+      await onLogin?.()
+    },
     processes: async (name: string) => busy && name === 'ProjectZomboid64.exe' ? [123] : [],
     start: async (target: CheckedLaunch, beforeStart: (waitedForSteam?: boolean) => Promise<void>) => {
       await onStart?.()
@@ -150,9 +161,11 @@ const run = async () => {
   const fixed = await guard.inspect(save)
   assert(fixed.canLaunch && !fixed.repair, JSON.stringify(fixed.findings))
   assert.deepEqual(fixed.context?.modIds, ['Library', 'Addon'])
+  assert.equal(preparations, 0)
   stages.length = 0
   await guard.launch(fixed.token, true)
-  assert.deepEqual(stages, ['identity', 'integrity', 'compatibility', 'review', 'starting'])
+  assert.equal(preparations, 1)
+  assert.deepEqual(stages, ['waitingSteam', 'identity', 'integrity', 'compatibility', 'review', 'starting'])
   await assert.rejects(guard.launch(fixed.token, true), /失效/)
   assert.equal(fixed.localModsOnly, true)
   assert.deepEqual(starts[0].args, ['-cachedir=' + cache, '-modfolders', 'mods'])
@@ -186,14 +199,29 @@ const run = async () => {
   const staleIdentity = await guard.inspect(server)
   await write(metadata, JSON.stringify({ ...config, GameJarSHA256: '0'.repeat(64) }))
   await assert.rejects(guard.launch(staleIdentity.token, true), /变化/)
+  assert.equal(preparations, 2)
   assert((await guard.inspect(server)).findings.some(f => f.severity === 'blocker' && f.category === 'identity'))
   await write(metadata, JSON.stringify(config))
   const dependency = path.join(mods, 'Library', 'common', 'mod.info')
   const originalDependency = await fs.readFile(dependency, 'utf8')
+  const staleClient = await guard.inspect(server)
+  client = path.join(freeze, 'replacement')
+  await assert.rejects(guard.launch(staleClient.token, true), /变化/)
+  client = steam.steamPath
+  assert.equal(preparations, 2)
+  const coldLogin = await guard.inspect(server)
+  stages.length = 0
+  onLogin = async () => { await fs.appendFile(dependency, 'incompatible=Addon\n') }
+  await assert.rejects(guard.launch(coldLogin.token, true), /变化/)
+  assert.deepEqual(stages, ['waitingSteam', 'identity', 'integrity', 'compatibility', 'review'])
+  onLogin = undefined
+  await write(dependency, originalDependency)
   const duringLogin = await guard.inspect(server)
   waitedForSteam = true
+  stages.length = 0
   onStart = async () => { await fs.appendFile(dependency, 'incompatible=Addon\n') }
   await assert.rejects(guard.launch(duringLogin.token, true), /变化/)
+  assert.equal(stages.filter(stage => stage === 'integrity').length, 2)
   assert.equal(starts.length, 2)
   await write(dependency, originalDependency)
   waitedForSteam = false
@@ -219,6 +247,8 @@ const run = async () => {
     compatibility: async () => ({ report: { ...report, source: 'Steam', analysisContext: null }, contexts: [] })
   })
   const first = await original.inspect()
+  assert.equal(installationChecks, 1)
+  const beforeOriginal = preparations
   assert(first.canLaunch && first.requiresAcknowledgement && !first.repair)
   await assert.rejects(original.launch(first.token, false), /核对/)
   await original.launch((await original.inspect()).token, true)
@@ -227,6 +257,7 @@ const run = async () => {
   assert.deepEqual(starts[2].args, [])
   assert.equal(starts[2].session.context, 'installed')
   assert.equal(starts[2].session.monitorVram, true)
+  assert.equal(preparations, beforeOriginal)
   console.log('PASS launch guard fixture: scoped checks, consent, stale state, backup/undo, identity, process and mock dispatch')
 }
 

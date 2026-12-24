@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, shell } from 'electron'
 import { createRuntimeSettings } from './runtime-settings'
 import { createGraphicsSettings } from './graphics-settings'
+import { launcherRendering } from './launcher-rendering'
 import { nexusApplication, version } from '../../package.json'
 import { createLauncherUpdate } from './launcher-update'
 import { createGameOverlay } from './game-overlay'
@@ -38,6 +39,7 @@ import { createSharePackage, inspectSharePackage, installSharePackage } from './
 import { detectSteamInstallation, validateSteamGame, workshopLocations } from './steam-service'
 import { activateSteam, activateVersion, chooseManagerRoot, getSnapshot, importVersion, listCurrentMods, listVersions, listVersionsReadOnly, openLogs } from './vault-service'
 
+const rendering = launcherRendering(app.getPath('userData'), () => app.disableHardwareAcceleration(), app.isReady())
 let mainWindow: BrowserWindow | null = null
 const iconPath = join(__dirname, '../../assets/app-icon.png')
 
@@ -163,6 +165,8 @@ app.whenReady().then(() => {
   const runtime = createRuntimeSettings({ base, snapshot: getSnapshot })
   const graphics = createGraphicsSettings({ base, snapshot: getSnapshot })
   ipcMain.handle('graphics:inspect', (_, target) => exclusiveTask(() => graphics.inspect(target)))
+  ipcMain.handle('rendering:inspect', () => rendering.inspect())
+  ipcMain.handle('rendering:set', (_, software) => exclusiveTask(() => rendering.set(software)))
   ipcMain.handle('graphics:apply', (_, target, revision, action) => exclusiveTask(() => graphics.apply(target, revision, action)))
   ipcMain.handle('runtime:inspect', (_, target) => exclusiveTask(() => runtime.inspect(target)))
   ipcMain.handle('runtime:apply', (_, target, revision, change) => exclusiveTask(() => runtime.apply(target, revision, change)))

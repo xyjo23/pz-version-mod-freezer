@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { graphicsChanges, graphicsKeys, graphicsPreset, type GraphicsApi, type GraphicsKey, type GraphicsStatus, type GraphicsValues } from '../shared/graphics-settings'
+import { graphicsChanges, graphicsDesired, graphicsKeys, graphicsPreset, validGraphicsValue, type GraphicsApi, type GraphicsKey, type GraphicsStatus, type GraphicsValues } from '../shared/graphics-settings'
 import type { LauncherSnapshot } from '../shared/types'
 import { checkedDirectory, inspectPath, readRegularFile, sha } from './incremental-files'
 import { replace, resolveTarget } from './incremental-service'
@@ -33,9 +33,8 @@ async function record(file: string, limit: number) {
   return { bytes, hash: sha(bytes), id: [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs].join(':') }
 }
 
-// B42 stores these three switches as booleans. Keep every other byte, including
-// the original BOM, mixed line endings and any unknown settings.
-function parseIni(bytes: Buffer) {
+// Keep every other byte, including the BOM, line endings and unknown settings.
+function parseIni(bytes: Buffer, conservativeSupported: boolean) {
   const text = bytes.toString('utf8')
   if (!Buffer.from(text).equals(bytes) || text.includes('\0')) throw new Error('无法安全读取 options.ini 的编码。')
   const current: GraphicsValues = {}
@@ -44,11 +43,12 @@ function parseIni(bytes: Buffer) {
   for (let i = 0; i < rows.length; i += 2) {
     const name = rows[i].split('=', 1)[0].trim()
     const key = graphicsKeys.find(k => k.toLowerCase() === name.toLowerCase())
-    if (!key) continue
-    const match = /^\s*([A-Za-z]+)[ \t]*=[ \t]*(true|false)[ \t]*$/.exec(rows[i])
-    if (match?.[1] !== key || indexes.has(key)) throw new Error('options.ini 中的 ' + key + ' 重复或格式异常。')
+    if (!key || (!conservativeSupported && !Object.hasOwn(graphicsPreset, key))) continue
+    const match = /^\s*([A-Za-z]+)[ \t]*=[ \t]*(true|false|[0-4])[ \t]*$/.exec(rows[i])
+    const value = match?.[2] === 'true' || match?.[2] === 'false' ? match[2] === 'true' : Number(match?.[2])
+    if (match?.[1] !== key || indexes.has(key) || !validGraphicsValue(key, value)) throw new Error('options.ini 中的 ' + key + ' 重复或格式异常。')
     indexes.set(key, i)
-    current[key] = match[2] === 'true'
+    current[key] = value
   }
   if (!indexes.size) throw new Error('options.ini 中没有可调整的画面项。请先在游戏内保存设置。')
   return {
@@ -57,8 +57,8 @@ function parseIni(bytes: Buffer) {
       const out = [...rows]
       for (const key of keys) {
         const i = indexes.get(key)
-        if (i === undefined || typeof desired[key] !== 'boolean') throw new Error(stale)
-        out[i] = out[i].replace(/(true|false)(?=[ \t]*$)/, String(desired[key]))
+        if (i === undefined || !validGraphicsValue(key, desired[key])) throw new Error(stale)
+        out[i] = out[i].replace(/(true|false|[0-4])(?=[ \t]*$)/, String(desired[key]))
       }
       return out.join('')
     }
@@ -72,7 +72,7 @@ function decodeBackup(bytes: Buffer, key: string): GraphicsStatus['backup'] {
     if (data.schema === 1 && data.key === key && digest === sha(JSON.stringify(data)) &&
         typeof savedAt === 'string' && Number.isFinite(Date.parse(savedAt)) &&
         values && Object.keys(values).length && Object.keys(values).every(k =>
-          graphicsKeys.includes(k as GraphicsKey) && typeof values[k] === 'boolean')) return { savedAt, values }
+          graphicsKeys.includes(k as GraphicsKey) && validGraphicsValue(k as GraphicsKey, values[k]))) return { savedAt, values }
   } catch { /* Do not replace a damaged backup. */ }
   throw new Error('画面设置备份损坏或不属于此版本，已停止操作。')
 }
@@ -89,12 +89,14 @@ export function createGraphicsSettings(options: Options): GraphicsApi {
     const file = path.join(cache, 'options.ini')
     const ini = await record(file, 1024 * 1024)
     if (!ini) throw new Error('找不到本版 options.ini，请先启动游戏并正常退出。')
-    const parsed = parseIni(ini.bytes)
+    const conservativeSupported = /^42\.23(?:\.\d+)?$/.test(config.Version ?? '')
+    const parsed = parseIni(ini.bytes, conservativeSupported)
     const dir = path.join(options.base, 'graphics-settings')
     const backup = path.join(dir, key + '.json')
     const previous = await checkedDirectory(dir, true) ? await record(backup, 16384) : null
-    const source = sha(JSON.stringify([key, ini.id, ini.hash]))
+    const source = sha(JSON.stringify([key, config.Version, config.BuildID, ini.id, ini.hash]))
     const status: GraphicsStatus = {
+      conservativeSupported,
       current: parsed.current,
       backup: previous && decodeBackup(previous.bytes, key),
       revision: sha(JSON.stringify([source, previous?.id, previous?.hash]))
@@ -105,7 +107,7 @@ export function createGraphicsSettings(options: Options): GraphicsApi {
   return {
     inspect: async target => (await inspect(target)).status,
     async apply(target, revision, action) {
-      if (action !== 'optimize' && action !== 'restore') throw new Error('不支持的画面设置操作。')
+      if (action !== 'optimize' && action !== 'conservative' && action !== 'restore') throw new Error('不支持的画面设置操作。')
       if (!target || typeof target !== 'string') throw new Error(unsupported)
       const lock = path.resolve(target).toLowerCase()
       if (writing.has(lock)) throw new Error('正在修改本版画面设置，请稍后重试。')
@@ -115,7 +117,8 @@ export function createGraphicsSettings(options: Options): GraphicsApi {
         const draft = await inspect(target)
         const { status, previous } = draft
         if (status.revision !== revision) throw new Error(stale)
-        const next = action === 'optimize' ? graphicsPreset : status.backup?.values
+        if (action === 'conservative' && !status.conservativeSupported) throw new Error('4 GiB 方案仅适用于 42.23 冻结版。')
+        const next = graphicsDesired(status, action)
         if (!next) throw new Error('此版本没有画面设置备份。')
         if (action === 'restore' && graphicsKeys.some(k => next[k] !== undefined && status.current[k] === undefined)) {
           throw new Error('本版已缺少备份中的画面项，无法完整恢复。')
@@ -126,7 +129,7 @@ export function createGraphicsSettings(options: Options): GraphicsApi {
         // Store only the affected switches; other options may contain private
         // preferences and will be read afresh at restore time.
         let saved: { id: string; hash: string } | null = null
-        if (action === 'optimize') {
+        if (action !== 'restore') {
           const values = Object.fromEntries(keys.map(k => [k, status.current[k]]))
           const data = { schema: 1, key: draft.key, savedAt: new Date().toISOString(), values }
           const encoded = JSON.stringify({ ...data, digest: sha(JSON.stringify(data)) })

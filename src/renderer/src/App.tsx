@@ -46,6 +46,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { LauncherTools, useUpdates } from './LauncherTools'
 import { RuntimeComponents, RuntimeMemory } from './RuntimeWorkspace'
 import { GraphicsSettings } from './GraphicsSettings'
+import { LauncherRendering } from './LauncherRendering'
 import { RuntimeGuide, RuntimeMaintenance, type GuideAction } from './RuntimeGuide'
 import { TaskCenter, JobMeter, useTaskFeed } from './TaskCenter'
 import { AppearanceSettings, useAppearance } from './Appearance'
@@ -1539,6 +1540,7 @@ export const App = (): React.JSX.Element => {
               ) : maintenanceSection === 'memory' ? (
                 <>
                   {workspaceTarget && !isSteamCurrent && <GraphicsSettings key={workspaceTarget} target={workspaceTarget} />}
+                  <LauncherRendering />
                   <RuntimeMemory target={workspaceTarget} label={currentDisplayName} />
                 </>
               ) : maintenanceSection === 'thin' ? (

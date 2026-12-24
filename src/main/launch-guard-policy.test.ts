@@ -26,7 +26,7 @@ test('warns only for the selected Crossed save with an actual no-sound switch', 
   assert.deepEqual(check(['Crossed'], ['-Dother=-nosound']), [])
 })
 
-const setup = () => {
+const setup = (prepare?: (assertCurrent: () => void) => Promise<void>) => {
   const report: Omit<LaunchGuardReport, 'token' | 'canLaunch' | 'requiresAcknowledgement'> = {
     checkedAt: '', source: 'Frozen', sourceLabel: '', scopeLabel: '', version: '', buildId: '',
     context, contexts: [context], checkedFiles: 1, installedMods: 2, findings: [],
@@ -35,7 +35,7 @@ const setup = () => {
   const state = { dispatched: 0, repaired: 0, fingerprint: 'fixture', scans: [] as Array<string | undefined> }
   const api = createGuard(async contextPath => {
     state.scans.push(contextPath)
-    return { target: contextPath, fingerprint: state.fingerprint, report }
+    return { target: contextPath, fingerprint: state.fingerprint, report, prepare }
   }, async current => {
     state.dispatched++
     return { action: 'Launch', ok: true, message: '', output: current.target ?? '', finishedAt: '' }
@@ -87,6 +87,48 @@ test('令牌仅可消费一次，重复请求不能在复检期间并发启动',
   assert.equal((await launch).output, context.path)
   assert.deepEqual(state.scans, [context.path, context.path])
   assert.equal(state.dispatched, 1)
+})
+
+test('启动准备只在冻结版确认后执行，登录期间变化必须由新检查拦截', async () => {
+  let calls = 0
+  const { api, report, state } = setup(async () => { calls++; state.fingerprint = 'updated-during-login' })
+  report.findings = [finding]
+  await assert.rejects(api.launch((await api.inspect()).token, false), /核对/)
+  report.findings = [{ ...finding, severity: 'blocker' }]
+  await assert.rejects(api.launch((await api.inspect()).token, true), /阻断/)
+  report.findings = []
+  assert.equal(calls, 0)
+  const before = state.scans.length
+  const accepted = await api.inspect()
+  await assert.rejects(api.launch(accepted.token, true), /变化/)
+  await assert.rejects(api.launch(accepted.token, true), /失效/)
+  assert.equal(state.scans.length - before, 2)
+  assert.equal(calls, 1)
+  assert.equal(state.dispatched, 0)
+  report.source = 'Steam'
+  await api.launch((await api.inspect()).token, true)
+  assert.equal(calls, 1)
+  assert.equal(state.dispatched, 1)
+})
+
+test('等待登录时改选版本或取消登录，已消费的令牌不能启动游戏', async () => {
+  for (const beforeStart of [true, false]) {
+    let start = false
+    const { api, state } = setup(async assertCurrent => {
+      await api.inspect('another')
+      if (beforeStart) { assertCurrent(); start = true }
+    })
+    const review = await api.inspect()
+    await assert.rejects(api.launch(review.token, true), /切换/)
+    assert.equal(start, false)
+    assert.equal(state.dispatched, 0)
+    assert.equal(state.scans.length, 2)
+  }
+  const { api, state } = setup(async () => { throw new Error('取消登录') })
+  const review = await api.inspect()
+  await assert.rejects(api.launch(review.token, true), /取消登录/)
+  await assert.rejects(api.launch(review.token, true), /失效/)
+  assert.equal(state.dispatched, 0)
 })
 
 test('复检拒绝目标变动和新阻断，切换选择废止上一轮预览', async () => {

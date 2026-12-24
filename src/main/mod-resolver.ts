@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 
@@ -13,15 +14,17 @@ export type ResolvedMod = {
   layers: string[]
   metadata: ModInfo
   metadataPath: string | null
+  metadataDigest: string | null
   metadataError: string | null
   resolutionIssue: string | null
   tileDefinitions: Array<{ name: string; number: number }>
   variantKeys: Array<{ name: string; key: number }>
 }
 
-const readModInfo = async (filePath: string): Promise<{ data: ModInfo; error: string | null } | null> => {
+const readModInfo = async (filePath: string): Promise<{ data: ModInfo; digest: string | null; error: string | null } | null> => {
   try {
-    const raw = (await fs.readFile(filePath, 'utf8')).replace(/^\uFEFF/, '')
+    const bytes = await fs.readFile(filePath)
+    const raw = bytes.toString('utf8').replace(/^\uFEFF/, '')
     const result: ModInfo = Object.create(null)
     for (const line of raw.split(/\r?\n/)) {
       const match = line.match(/^\s*([^#=]+?)\s*=\s*(.*?)\s*$/)
@@ -31,10 +34,10 @@ const readModInfo = async (filePath: string): Promise<{ data: ModInfo; error: st
       if (!result[key]) result[key] = []
       result[key].push(value)
     }
-    return { data: result, error: null }
+    return { data: result, digest: createHash('sha256').update(bytes).digest('hex').toUpperCase(), error: null }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    return { data: {}, error: error instanceof Error ? error.message : '读取失败' }
+    return { data: {}, digest: null, error: error instanceof Error ? error.message : '读取失败' }
   }
 }
 
@@ -86,6 +89,7 @@ const resolveModRoot = async (
   // manifest in the preferred layer must not silently select a different ID.
   let metadata: ModInfo = {}
   let metadataPath: string | null = null
+  let metadataDigest: string | null = null
   let metadataError: string | null = null
   const search = usesVersionLayout ? [...layers].reverse().concat(rootPath) : [rootPath]
   for (const layer of search) {
@@ -100,6 +104,7 @@ const resolveModRoot = async (
     if (!info) continue
     metadata = info.data
     metadataPath = file
+    metadataDigest = info.digest
     metadataError = info.error && `${file}：${info.error}`
     break
   }
@@ -153,6 +158,7 @@ const resolveModRoot = async (
     layers,
     metadata,
     metadataPath,
+    metadataDigest,
     metadataError,
     resolutionIssue,
     tileDefinitions,

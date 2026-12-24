@@ -3,6 +3,10 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { VaultApi } from '../shared/types'
 
 const api: VaultApi = {
+  rendering: {
+    inspect: () => ipcRenderer.invoke('rendering:inspect'),
+    set: software => ipcRenderer.invoke('rendering:set', software)
+  },
   personalBackup: {
     preview: request => ipcRenderer.invoke('personal:preview', request),
     apply: (token, confirmed) => ipcRenderer.invoke('personal:apply', token, confirmed)
