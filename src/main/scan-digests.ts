@@ -1,4 +1,5 @@
 import type { BigIntStats } from 'node:fs'
+import path from 'node:path'
 
 type FileVersion = Pick<BigIntStats, 'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs' | 'birthtimeNs' | 'nlink' | 'mode'>
 
@@ -10,6 +11,7 @@ export const sameVersion = (a: FileVersion, b: FileVersion): boolean =>
 // Exact absolute paths only, including case. Never key by Mod ID, inode or timestamp alone.
 export class ScanDigests {
   private readonly rows = new Map<string, FileVersion & { sha256: string }>()
+  private game?: { root: string; paths: ReadonlySet<string> }
   private reused = 0
   private bytes = 0
   private invalid = false
@@ -22,6 +24,20 @@ export class ScanDigests {
   }
 
   has(file: string): boolean { return this.rows.has(file) }
+
+  // The final on-disk inventory includes untracked files. This index is only
+  // used to report path overlap, never to certify file integrity or identity.
+  rememberGame(root: string, paths: Iterable<string>): void {
+    const names = new Set<string>()
+    for (const name of paths) names.add(process.platform === 'win32' ? name.toLowerCase() : name)
+    this.game = { root, paths: names }
+  }
+
+  gameContains(root: string, relative: string): boolean | undefined {
+    if (!this.game || this.game.root !== root) return
+    const name = path.normalize(relative)
+    return this.game.paths.has(process.platform === 'win32' ? name.toLowerCase() : name)
+  }
 
   invalidate(): void { this.invalid = true }
 

@@ -14,6 +14,7 @@ import { discoverLocalMods } from './mod-resolver'
 import { buildModCenterSnapshot } from './mod-center-model'
 import { verifyRoot } from './integrity-verify'
 import { ScanDigests } from './scan-digests'
+import { compatibilityFiles } from './compatibility-files'
 
 const write = async (filePath: string, contents: string | Buffer): Promise<void> => {
   await fs.mkdir(path.dirname(filePath), { recursive: true })
@@ -105,6 +106,35 @@ test('校验后同长文件被替换并恢复时间戳，也不能复用原始�
   await fs.utimes(content, before.atime, before.mtime)
   await assert.rejects(build(scan), /MOD 文件发生变化/)
   assert.equal(scan.summary().reused, 0)
+})
+
+test('兼容性使用本轮生效文件和摘要，保留覆盖层、未登记文件和同 ID 多来源', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-overlap-scan-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const modsRoot = path.join(root, 'mods')
+  for (const source of ['A', 'B']) {
+    await write(path.join(modsRoot, source, '42', 'mod.info'), 'id=Duplicate')
+    await write(path.join(modsRoot, source, 'common', 'media', 'lua', 'item.lua'), 'common')
+    await write(path.join(modsRoot, source, '42', 'media', 'lua', 'Item.lua'), source)
+  }
+  const mods = await discoverLocalMods(modsRoot, identity.version)
+  const catalog = await buildModCatalog({ source: 'Frozen', sourceLabel: 'test', catalogPath: path.join(root, 'unused.json'), game: identity, mods })
+  const first = catalog.mods[0]
+  const mod = mods.find(m => m.record.rootPath === first.rootPath)!
+  const fresh = await compatibilityFiles(mod)
+  assert.equal(fresh.length, 1)
+  assert.equal(fresh[0].sourcePath, path.join(first.rootPath, '42', 'media', 'lua', 'Item.lua'))
+  assert.deepEqual(await compatibilityFiles(mod, catalog.mods[1]), fresh)
+  const partial = { ...first, content: { ...first.content, unreadable: [{ path: 'missing', error: 'fixture' }] } }
+  assert.deepEqual(await compatibilityFiles(mod, partial), fresh)
+  const readdir = t.mock.method(fs, 'readdir', () => { throw new Error('目录已完成扫描') })
+  const files = await compatibilityFiles(mod, first)
+  assert.equal(readdir.mock.callCount(), 0)
+  readdir.mock.restore()
+  assert.equal(files.length, 1)
+  assert.equal(files[0].sourcePath, fresh[0].sourcePath)
+  assert.equal(files[0].relativePath, 'media/lua/Item.lua')
+  assert.equal(files[0].sha256, createHash('sha256').update(path.basename(first.rootPath)).digest('hex').toUpperCase())
 })
 
 test('首次完整性检查通过后撤销读取权限，目录不采用缓存结果', async t => {

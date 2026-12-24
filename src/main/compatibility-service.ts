@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
+import { setImmediate as yieldLoop } from 'node:timers/promises'
 
 import { app } from 'electron'
 
@@ -13,7 +14,8 @@ import type {
   AnalysisConfidence,
   FileOverlap,
   FileOverlapClassification,
-  GameIdentity
+  GameIdentity,
+  ModCatalogEntry
 } from '../shared/types'
 import { readGameIdentity } from './game-identity'
 import { buildModCatalog, persistModCatalog } from './mod-catalog'
@@ -25,7 +27,8 @@ import { analyzeLuaSemantics } from './lua-analysis'
 import { analyzeScriptCollection, analyzeScriptSemantics, type ScriptDefinitionCollectionResult, type ScriptSource } from './script-analysis'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { detectSteamInstallation } from './steam-service'
-import { collectLayerFiles, discoverLocalMods, discoverWorkshopMods, gameVersionKey, normalizeModId, type ResolvedMod } from './mod-resolver'
+import { discoverLocalMods, discoverWorkshopMods, gameVersionKey, normalizeModId, type ResolvedMod } from './mod-resolver'
+import { compatibilityFiles } from './compatibility-files'
 import { analyzeTranslationSemantics } from './translation-analysis'
 import { getSnapshot } from './vault-service'
 import { analyzeVersionImpact } from './version-impact-analysis'
@@ -247,32 +250,38 @@ const hashFile = (filePath: string): Promise<string> => new Promise((resolve, re
   const stream = createReadStream(filePath)
   stream.on('data', (chunk) => hash.update(chunk))
   stream.on('error', reject)
-  stream.on('end', () => resolve(hash.digest('hex')))
+  stream.on('end', () => resolve(hash.digest('hex').toUpperCase()))
 })
 
 const analyzeFiles = async (
   mods: ResolvedMod[],
-  gamePath: string
+  gamePath: string,
+  catalog: ModCatalogEntry[],
+  scan?: ScanDigests
 ): Promise<{ overlaps: FileOverlap[]; overlapCount: number; identicalOverlapCount: number; semanticSafeTranslationCount: number; semanticSafeScriptCount: number; scriptDefinitions: ScriptDefinitionCollectionResult; classificationSeverityCounts: Map<FileOverlapClassification, Map<CompatibilitySeverity, number>>; baseOverrideCount: number; binaryModIds: string[] }> => {
-  const owners = new Map<string, { displayPath: string; modIds: Set<string>; files: string[]; entries: Array<{ modId: string; filePath: string }> }>()
+  const byRoot = new Map(catalog.map(entry => [entry.rootPath, entry]))
+  const owners = new Map<string, { displayPath: string; modIds: Set<string>; entries: Array<{ modId: string; filePath: string; sha256?: string }> }>()
   const scriptSources: ScriptSource[] = []
   const baseOverrides = new Set<string>()
   const binaryModIds = new Set<string>()
+  let processed = 0
   for (const mod of mods) {
     const modId = mod.record.modId ?? mod.record.name
-    const files = await collectLayerFiles(mod.layers)
-    for (const [normalized, displayPath] of files) {
-      const owner = owners.get(normalized) ?? { displayPath, modIds: new Set<string>(), files: [], entries: [] }
+    const files = await compatibilityFiles(mod, byRoot.get(mod.record.rootPath))
+    for (const { relativePath, sourcePath, sha256 } of files) {
+      if (++processed % 1024 === 0) await yieldLoop()
+      const displayPath = path.normalize(relativePath)
+      const normalized = displayPath.toLowerCase()
+      const owner = owners.get(normalized) ?? { displayPath, modIds: new Set<string>(), entries: [] }
       owner.modIds.add(modId)
-      const effectiveFile = [...mod.layers].reverse().map((layer) => path.join(layer, displayPath)).find((candidate) => existsSync(candidate))
-      if (effectiveFile) {
-        owner.files.push(effectiveFile)
-        owner.entries.push({ modId, filePath: effectiveFile })
-        if (classifyFile(displayPath) === 'scripts') scriptSources.push({ modId, filePath: effectiveFile, relativePath: displayPath })
+      const kind = classifyFile(displayPath)
+      if (sourcePath) {
+        owner.entries.push({ modId, filePath: sourcePath, sha256 })
+        if (kind === 'scripts') scriptSources.push({ modId, filePath: sourcePath, relativePath: displayPath })
       }
       owners.set(normalized, owner)
-      if (existsSync(path.join(gamePath, displayPath))) baseOverrides.add(normalized)
-      if (classifyFile(displayPath) === 'binary') binaryModIds.add(modId)
+      if (scan?.gameContains(gamePath, displayPath) ?? existsSync(path.join(gamePath, displayPath))) baseOverrides.add(normalized)
+      if (kind === 'binary') binaryModIds.add(modId)
     }
   }
   const overlapOwners = [...owners.values()].filter((owner) => owner.modIds.size > 1)
@@ -282,13 +291,13 @@ const analyzeFiles = async (
       const classification = classifyFile(owner.displayPath)
       let contentIdentical: boolean | null = null
       try {
-        const hashes = await Promise.all(owner.files.map(hashFile))
+        const hashes = await Promise.all(owner.entries.map(entry => entry.sha256 ?? hashFile(entry.filePath)))
         contentIdentical = hashes.length === owner.modIds.size && new Set(hashes).size === 1
       } catch {
         contentIdentical = null
       }
       const translationSemantic = classification === 'translation' && contentIdentical !== true
-        ? await analyzeTranslationSemantics(owner.files)
+        ? await analyzeTranslationSemantics(owner.entries.map(entry => entry.filePath))
         : null
       const luaSemantic = classification === 'lua' && contentIdentical !== true
         ? await analyzeLuaSemantics(owner.entries)
@@ -520,7 +529,7 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
     issues.push(issue(`tiledef-${number}`, 'blocker', 'conflict', `重复 tiledef 编号：${number}`, `${[...owners].join('、')} 使用相同 tiledef 文件编号。`, [`tiledef=${number}`], [...owners], { confidence: 'confirmed', impact: '游戏无法为两个不同 MOD 同时使用同一个 tiledef 编号，可能导致图块映射错误。', action: '升级相关 MOD，或在当前组合中只保留其中一个；不要自行改号，除非同时重建对应图块资源。', rule: 'TILEDEF-NUMBER-UNIQUE' }))
   }
 
-  const files = await analyzeFiles(chosenMods, source.gamePath)
+  const files = await analyzeFiles(chosenMods, source.gamePath, modCatalog.mods, scan)
   const scriptIndexPath = path.join(catalogBase, 'script-definition-index', `latest-${source.source.toLowerCase()}.json`)
   const scriptIndexCore = {
     schemaVersion: 1 as const,

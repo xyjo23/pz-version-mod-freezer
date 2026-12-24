@@ -56,18 +56,28 @@ async function inventory(root: string) {
   const files = new Map<string, string>()
   if (!await safeDirectory(root)) return files
   const pending = ['']
-  for (const folder of pending) {
+  const list = async (folder: string) => {
     const current = path.join(root, folder)
     if (folder && !(await fs.lstat(current)).isDirectory()) throw new UnsafeIntegrityPath('核对期间目录变化 ' + current)
-    const entries = await fs.readdir(current, { withFileTypes: true })
-    for (const entry of entries) {
-      const relative = path.join(folder, entry.name)
-      if (entry.isDirectory()) pending.push(relative)
-      else if (entry.isFile()) {
-        const id = key(relative)
-        if (files.has(id)) throw new UnsafeIntegrityPath('目录中存在重复路径 ' + relative)
-        files.set(id, relative)
-      } else throw new UnsafeIntegrityPath('拒绝链接或非常规文件 ' + relative)
+    return fs.readdir(current, { withFileTypes: true })
+  }
+  // Keep directory I/O bounded. Process each batch in discovery order so
+  // conflicts and errors are deterministic even with out-of-order reads.
+  for (let next = 0; next < pending.length;) {
+    const folders = pending.slice(next, next + 4)
+    next += folders.length
+    const batch = await Promise.allSettled(folders.map(list))
+    for (const [i, result] of batch.entries()) {
+      if (result.status === 'rejected') throw result.reason
+      for (const entry of result.value) {
+        const relative = path.join(folders[i], entry.name)
+        if (entry.isDirectory()) pending.push(relative)
+        else if (entry.isFile()) {
+          const id = key(relative)
+          if (files.has(id)) throw new UnsafeIntegrityPath('目录中存在重复路径 ' + relative)
+          files.set(id, relative)
+        } else throw new UnsafeIntegrityPath('拒绝链接或非常规文件 ' + relative)
+      }
     }
   }
   return files
@@ -100,7 +110,7 @@ async function verifyFile(file: string, row: ManifestEntry, buffer: Buffer, scan
   }
 }
 
-export async function verifyRoot(root: string, manifestPath: string, scan?: ScanDigests): Promise<RootVerification> {
+export async function verifyRoot(root: string, manifestPath: string, scan?: ScanDigests, kind: 'mods' | 'game' = 'mods'): Promise<RootVerification> {
   const { rows, stat } = await parseManifest(manifestPath)
   const files = await inventory(root)
   const findings: (Finding | undefined)[] = new Array(rows.length)
@@ -113,7 +123,7 @@ export async function verifyRoot(root: string, manifestPath: string, scan?: Scan
       const index = next++
       const row = rows[index]
       const relative = files.get(key(row.relativePath))
-      findings[index] = relative ? await verifyFile(path.join(root, relative), row, buffer, scan) : 'missing'
+      findings[index] = relative ? await verifyFile(path.join(root, relative), row, buffer, kind === 'mods' ? scan : undefined) : 'missing'
     }
   }
   await Promise.all(Array.from({ length: Math.min(8, rows.length) }, worker))
@@ -123,6 +133,7 @@ export async function verifyRoot(root: string, manifestPath: string, scan?: Scan
   if (!baseline?.isFile() || !stable(stat, baseline) || baseline.nlink !== 1n) {
     throw new UnsafeIntegrityPath('校验期间基线清单已变化，请重新检查。')
   }
+  if (kind === 'game') scan?.rememberGame(root, remaining.values())
   const result: RootVerification = { checked: rows.length, missing: [], changed: [], unreadable: [], added: [] }
   rows.forEach((row, index) => {
     const exists = remaining.delete(key(row.relativePath))

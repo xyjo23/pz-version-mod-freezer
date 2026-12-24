@@ -164,7 +164,7 @@ const analyzeFullVersion = async (config: FreezeConfig, scan?: ScanDigests): Pro
   const results: Array<{ label: string; category: 'game' | 'mods'; result: RootVerification }> = []
   for (const target of targets) {
     try {
-      const result = await verifyRoot(target.root, target.manifest, target.category === 'mods' ? scan : undefined)
+      const result = await verifyRoot(target.root, target.manifest, scan, target.category)
       results.push({ label: target.label, category: target.category, result })
       if (target.category === 'game' && result.checked === 0) {
         findings.push(finding('baseline-empty-game', 'unknown', 'unverified', 'baseline', '游戏基线清单为空', '游戏 SHA-256 清单没有任何文件记录。', '即使目录当前也为空，这份清单仍不足以证明存在一个完整可启动的游戏版本。', '从可信 Steam 安装或完整冻结版本重新创建该版本。', 'FULL-GAME-BASELINE-NONEMPTY', [target.manifest, target.root]))

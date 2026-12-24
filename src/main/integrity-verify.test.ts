@@ -6,6 +6,7 @@ import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MissingManifest, parseManifest, UnsafeIntegrityPath, verifyRoot } from './integrity-verify'
+import { ScanDigests } from './scan-digests'
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const header = '\uFEFF"RelativePath","Length","SHA256"\r\n'
@@ -130,6 +131,49 @@ test('读取中移入的新文件仍列入新增项，目录变化不会沿用�
     return open(name, flags)
   })
   assert.deepEqual((await verify()).added, ['new.bin'])
+})
+
+test('本轮游戏覆盖索引只使用最终实际目录，未登记和缺失项不按清单推断', async t => {
+  const { root, manifest, write } = await setup(t)
+  const file = await write('media/tracked.lua')
+  await fs.writeFile(manifest, header + row('media/tracked.lua') + row('missing.lua'))
+  const open = fs.open
+  t.mock.method(fs, 'open', async (name: string, flags: number) => {
+    if (name === file) await write('media/New.lua')
+    return open(name, flags)
+  })
+  const scan = new ScanDigests()
+  const result = await verifyRoot(root, manifest, scan, 'game')
+  assert.deepEqual(result.added, [path.join('media', 'New.lua')])
+  assert.deepEqual(result.missing, ['missing.lua'])
+  assert.equal(scan.has(file), false)
+  assert.equal(scan.gameContains(root, 'media/tracked.lua'), true)
+  assert.equal(scan.gameContains(root, 'media/New.lua'), true)
+  assert.equal(scan.gameContains(root, path.join('media', 'new.lua')), process.platform === 'win32')
+  assert.equal(scan.gameContains(root, 'missing.lua'), false)
+  assert.equal(scan.gameContains(root + '-other', 'media/New.lua'), undefined)
+  assert.equal(new ScanDigests().gameContains(root, 'media/New.lua'), undefined)
+})
+
+test('两次目录遍历均限制并发并检查最后一批目录', async t => {
+  const { root, manifest, write, verify } = await setup(t)
+  const names = Array.from({ length: 11 }, (_, i) => 'dir' + i + '/sub/mod.lua')
+  await fs.writeFile(manifest, header + names.map(name => row(name)).join(''))
+  for (const name of names) await write(name)
+  const readdir = fs.readdir
+  let inFlight = 0, peak = 0, visits = 0
+  t.mock.method(fs, 'readdir', async (name: string, options: { withFileTypes: true }) => {
+    if (!name.startsWith(root)) return readdir(name, options)
+    peak = Math.max(peak, ++inFlight)
+    visits++
+    try {
+      await delay(1)
+      return await readdir(name, options)
+    } finally { inFlight-- }
+  })
+  assert.deepEqual(await verify(), { checked: names.length, missing: [], changed: [], unreadable: [], added: [] })
+  assert.equal(peak, 4)
+  assert.equal(visits, (1 + names.length * 2) * 2)
 })
 
 test('开始计算后清单被更换，拒绝以旧基线报告通过', async t => {
