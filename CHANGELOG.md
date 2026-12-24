@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.31.0-preview.1 - 2026-12-24
+
+- Verify large full-copy manifests in four worker threads during desktop launch checks. Reopen verified MOD files for catalog analysis and require an exact identity match within the same inspection.
+- Keep the regular verification path for small manifests and for workers that fail to start. Stop an active inspection on a malformed batch, worker failure or 120 seconds without read progress.
+- Report worker counts in the integrity and MOD catalog reports. Verify the worker entry in release archives.
+
 ## 0.30.0-preview.1 - 2026-12-24
 
 - Limit frozen single-player MOD discovery to the selected cache with the game's `-modfolders mods` option. Keep Steam authentication and leave Steam original and explicit network arguments unchanged. Checking a server list alone does not switch the client to multiplayer.
