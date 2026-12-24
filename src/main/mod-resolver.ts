@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { CompatibilityModRecord, ModSummary } from '../shared/types'
 import { modVersionIssue, parseVersion } from '../shared/mod-sources'
 import { checkedDirectory, inspectPath } from './incremental-files'
+import { assertScanActive, scanProgress } from './scan-activity'
 export { gameVersionKey, modVersionIssue } from '../shared/mod-sources'
 
 type ModInfo = Record<string, string[]>
@@ -208,6 +209,8 @@ export const discoverLocalMods = async (modsPath: string | null, targetVersion: 
   const entries = strict ? await fs.readdir(modsPath, { withFileTypes: true }) : await directoryEntries(modsPath)
   const result: ResolvedMod[] = []
   for (const entry of entries) {
+    assertScanActive()
+    scanProgress()
     if (strict && entry.isSymbolicLink()) throw new Error('MOD 目录存在链接，请使用完整启动检查。')
     if (strict && !entry.isDirectory()) continue
     const entryPath = path.join(modsPath, entry.name)

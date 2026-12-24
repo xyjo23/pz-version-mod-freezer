@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto'
-import { existsSync, promises as fs } from 'node:fs'
+import { constants, existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 
 import type { GameIdentity } from '../shared/types'
+import { sameVersion, type ScanDigests } from './scan-digests'
+import { assertScanActive, scanProgress } from './scan-activity'
 
 type ConstantPoolEntry =
   | { tag: 1; value: string }
@@ -202,36 +204,95 @@ const readGameVersion = (parsed: ParsedClass): { major: number; minor: number; p
   return null
 }
 
-const extractZipEntries = (archive: Buffer, wantedNames: Set<string>): Map<string, Buffer> => {
+type ReadRange = (offset: number, length: number) => Promise<Buffer> | Buffer
+type IdentityInspection = { scan: ScanDigests; onReuse?: (read: number, size: number) => void }
+
+// The full read and the current-inspection fast path share the same parser.
+// Only the ZIP directory and two classes are needed to recover version evidence.
+const extractZipEntries = async (size: number, read: ReadRange): Promise<Map<string, Buffer>> => {
+  const wantedNames = new Set(['zombie/core/Core.class', 'zombie/GitVersion.class'])
   const result = new Map<string, Buffer>()
-  const minimum = Math.max(0, archive.length - 65_557)
+  const start = Math.max(0, size - 65_557)
+  const tail = await read(start, size - start)
   let eocd = -1
-  for (let offset = archive.length - 22; offset >= minimum; offset -= 1) {
-    if (archive.readUInt32LE(offset) === 0x06054b50) { eocd = offset; break }
+  for (let offset = tail.length - 22; offset >= 0; offset -= 1) {
+    if (tail.readUInt32LE(offset) === 0x06054b50) { eocd = offset; break }
   }
   if (eocd < 0) throw new Error('JAR 中没有 ZIP 目录')
-  const entries = archive.readUInt16LE(eocd + 10)
-  let cursor = archive.readUInt32LE(eocd + 16)
-  for (let index = 0; index < entries && cursor + 46 <= archive.length; index += 1) {
-    if (archive.readUInt32LE(cursor) !== 0x02014b50) throw new Error('JAR 中央目录损坏')
-    const method = archive.readUInt16LE(cursor + 10)
-    const compressedSize = archive.readUInt32LE(cursor + 20)
-    const fileNameLength = archive.readUInt16LE(cursor + 28)
-    const extraLength = archive.readUInt16LE(cursor + 30)
-    const commentLength = archive.readUInt16LE(cursor + 32)
-    const localOffset = archive.readUInt32LE(cursor + 42)
-    const name = archive.subarray(cursor + 46, cursor + 46 + fileNameLength).toString('utf8')
-    if (wantedNames.has(name)) {
-      if (archive.readUInt32LE(localOffset) !== 0x04034b50) throw new Error(`JAR 条目损坏：${name}`)
-      const localNameLength = archive.readUInt16LE(localOffset + 26)
-      const localExtraLength = archive.readUInt16LE(localOffset + 28)
-      const start = localOffset + 30 + localNameLength + localExtraLength
-      const compressed = archive.subarray(start, start + compressedSize)
-      result.set(name, method === 0 ? Buffer.from(compressed) : method === 8 ? inflateRawSync(compressed) : (() => { throw new Error(`不支持的 JAR 压缩方式：${method}`) })())
+  const entries = tail.readUInt16LE(eocd + 10)
+  const directory = tail.readUInt32LE(eocd + 16)
+  const end = start + eocd
+  const slice = (offset: number, length: number) => offset >= start && offset + length <= size
+    ? tail.subarray(offset - start, offset - start + length) : read(offset, length)
+  // One page holds even the longest central header and file name.
+  let page: Buffer = Buffer.alloc(0)
+  let pageOffset = directory
+  let next = directory
+  for (let index = 0; index < entries; index++) {
+    if (next + 46 > end) throw new Error('JAR 中央目录损坏')
+    if (Math.min(end, next + 46 + 0xffff) > pageOffset + page.length) {
+      pageOffset = next
+      page = await slice(next, Math.min(512 * 1024, end - next))
     }
-    cursor += 46 + fileNameLength + extraLength + commentLength
+    const cursor = next - pageOffset
+    if (page.readUInt32LE(cursor) !== 0x02014b50) throw new Error('JAR 中央目录损坏')
+    const method = page.readUInt16LE(cursor + 10)
+    const compressedSize = page.readUInt32LE(cursor + 20)
+    const fileNameLength = page.readUInt16LE(cursor + 28)
+    const extraLength = page.readUInt16LE(cursor + 30)
+    const commentLength = page.readUInt16LE(cursor + 32)
+    const localOffset = page.readUInt32LE(cursor + 42)
+    next += 46 + fileNameLength + extraLength + commentLength
+    if (next > end) throw new Error('JAR 中央目录损坏')
+    const name = page.toString('utf8', cursor + 46, cursor + 46 + fileNameLength)
+    if (wantedNames.has(name)) {
+      const header = await slice(localOffset, 30)
+      if (header.readUInt32LE(0) !== 0x04034b50) throw new Error(`JAR 条目损坏：${name}`)
+      const data = localOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28)
+      if (data + compressedSize > directory || compressedSize > 32 * 1024 * 1024) throw new Error(`JAR 条目损坏或过大：${name}`)
+      const compressed = await slice(data, compressedSize)
+      if (method !== 0 && method !== 8) throw new Error(`不支持的 JAR 压缩方式：${method}`)
+      result.set(name, method === 0 ? compressed : inflateRawSync(compressed, { maxOutputLength: 32 * 1024 * 1024 }))
+    }
   }
   return result
+}
+
+async function verifiedEntries(file: string, { scan, onReuse }: IdentityInspection) {
+  assertScanActive()
+  try {
+    const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    try {
+      const before = await handle.stat({ bigint: true })
+      const size = Number(before.size)
+      if (!before.isFile() || !Number.isSafeInteger(size) || path.relative(file, await fs.realpath(file))) throw new Error('文件类型或路径异常。')
+      const digest = scan.take(file, before)
+      if (!digest) throw new Error('文件身份与校验时不同。')
+      let read = 0
+      const entries = await extractZipEntries(size, async (offset, length) => {
+        if (offset + length > size) throw new Error('游戏 JAR 条目超出文件范围。')
+        const bytes = Buffer.allocUnsafe(length)
+        for (let i = 0; i < length;) {
+          assertScanActive()
+          const { bytesRead } = await handle.read(bytes, i, length - i, offset + i)
+          if (!bytesRead) throw new Error('游戏 JAR 读取不完整。')
+          i += bytesRead
+          read += bytesRead
+          scanProgress()
+        }
+        return bytes
+      })
+      const after = await fs.lstat(file, { bigint: true })
+      assertScanActive()
+      if (!after.isFile() || !sameVersion(before, after)) throw new Error('读取期间游戏 JAR 发生变化。')
+      onReuse?.(read, size)
+      return { entries, digest }
+    } finally { await handle.close() }
+  } catch (error) {
+    assertScanActive()
+    scan.invalidate()
+    throw new Error('完整性校验后游戏核心无法复核，请重新检查。' + String(error), { cause: error })
+  }
 }
 
 const readCacheIdentity = async (cachePath: string | null): Promise<{ version: string | null; revision: string | null; raw: string }> => {
@@ -248,19 +309,28 @@ const readCacheIdentity = async (cachePath: string | null): Promise<{ version: s
   }
 }
 
-export const readGameIdentity = async (gamePath: string, buildId: string, cachePath: string | null): Promise<GameIdentity> => {
+export const readGameIdentity = async (gamePath: string, buildId: string, cachePath: string | null, inspection?: IdentityInspection): Promise<GameIdentity> => {
   const jarPath = path.join(gamePath, 'projectzomboid.jar')
   const cache = await readCacheIdentity(cachePath)
+  assertScanActive()
   const evidence: string[] = []
   let binaryVersion: string | null = null
   let binaryRevision: string | null = null
   let jarSha256: string | null = null
 
-  if (existsSync(jarPath)) {
+  // A missing/replaced verified file must abort instead of falling back to version.txt.
+  const verified = inspection?.scan.has(jarPath) ? await verifiedEntries(jarPath, inspection) : undefined
+  if (verified || existsSync(jarPath)) {
     try {
-      const archive = await fs.readFile(jarPath)
-      jarSha256 = createHash('sha256').update(archive).digest('hex').toUpperCase()
-      const entries = extractZipEntries(archive, new Set(['zombie/core/Core.class', 'zombie/GitVersion.class']))
+      let entries: Map<string, Buffer>
+      if (verified) {
+        jarSha256 = verified.digest
+        entries = verified.entries
+      } else {
+        const archive = await fs.readFile(jarPath)
+        jarSha256 = createHash('sha256').update(archive).digest('hex').toUpperCase()
+        entries = await extractZipEntries(archive.length, (offset, length) => archive.subarray(offset, offset + length))
+      }
       const coreData = entries.get('zombie/core/Core.class')
       const revisionData = entries.get('zombie/GitVersion.class')
       if (!coreData) throw new Error('缺少 zombie/core/Core.class')

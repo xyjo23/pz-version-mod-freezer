@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { promises as fs, type BigIntStats } from 'node:fs'
 import { sameVersion } from './scan-digests'
+import { assertScanActive, scanProgress } from './scan-activity'
 
 export type ScriptSemanticStatus = 'script-definition-conflict' | 'script-definitions-identical' | 'script-definitions-disjoint' | 'script-unparsed'
 
@@ -312,8 +313,11 @@ export const analyzeScriptSemantics = async (sources: ScriptSource[], inspection
 export const analyzeScriptCollection = async (sources: ScriptSource[], inspection?: ScriptInspection): Promise<ScriptDefinitionCollectionResult> => {
   const parsed: Array<{ source: ScriptSource; result: ParsedScript }> = []
   for (let index = 0; index < sources.length; index += 64) {
+    assertScanActive()
     const batch = sources.slice(index, index + 64)
     parsed.push(...await Promise.all(batch.map(async (source) => ({ source, result: await readAndParse(source, inspection?.has(source) ? inspection : undefined) }))))
+    assertScanActive()
+    scanProgress('scripts')
   }
   const ownerMap = new Map<string, ScriptDefinitionOwner[]>()
   const unparsed: ScriptDefinitionCollectionResult['unparsed'] = []

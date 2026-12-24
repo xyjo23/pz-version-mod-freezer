@@ -138,6 +138,8 @@ const run = async () => {
   await assert.rejects(guard.inspect(path.join(freeze, 'unlisted.ini')), /已变化/)
   const preview = await guard.inspect(save)
   assert.equal(preview.version, config.Version)
+  assert(preview.compatibilityPath)
+  assert.match(await fs.readFile(preview.compatibilityPath, 'utf8'), /游戏核心复用本轮已核验的 SHA-256/)
   assert.equal(preview.installedMods, 2)
   assert(preview.findings.some(item => item.category === 'dependency' && item.severity === 'blocker'))
   assert.deepEqual(preview.repair?.orderedModIds, ['Library', 'Addon'], JSON.stringify(preview.findings))
@@ -232,6 +234,15 @@ const run = async () => {
   assert(!(await guard.inspect(server)).canLaunch)
   assert.equal(starts.length, 2)
   await write(exe, 'plain text, cannot run')
+
+  // A reused identity digest is never sufficient for final dispatch.
+  const lastJar = await guard.inspect(server)
+  const jarBytes = await fs.readFile(jar)
+  onStart = async () => { await fs.appendFile(jar, 'changed') }
+  await assert.rejects(guard.launch(lastJar.token, true), /变化/)
+  onStart = undefined
+  assert.equal(starts.length, 2)
+  await fs.writeFile(jar, jarBytes)
 
   // Capture frozen reports before switching the isolated settings. Both Steam
   // analyzers are replaced so nothing can reach a real installation.

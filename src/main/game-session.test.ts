@@ -10,7 +10,7 @@ import type { GameSession, GameSessionContext } from '../shared/game-session'
 import { GameSessionTracker, isSessionRunning, listGameSessions, recordLaunchFailure } from './game-session'
 import { consoleDelta } from './game-session-log'
 import { monitorExternalLaunch, monitorSpawnedLaunch, snapshotConsole } from './launch-monitor'
-import { liveVramWarning, recordVram, validSessionVram, vramPressure, vramSampleInterval, type VramReading } from '../shared/vram'
+import { liveVramWarning, recordVram, validSessionVram, vramHistoryText, vramPressure, vramSampleInterval, type VramReading } from '../shared/vram'
 
 const fixture = async (t: TestContext) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-session-'))
@@ -678,6 +678,112 @@ test('显存提示区分低容量和已占满，采样峰值只在相同容量�
   for (const invalid of [{ peakMiB: 0 }, { samples: -1 }, { peakMiB: 5000 }, { sampledAt: 'bad' }]) {
     assert.equal(validSessionVram({ ...peak, ...invalid }), false)
   }
+})
+
+test('整卡显存紧张只累计相邻读数，时钟回退和探测中断不算持续或恢复', () => {
+  const at = (seconds: number) => new Date(seconds * 1000).toISOString()
+  const high = { totalMiB: 4096, usedMiB: 3800 }
+  const low = { totalMiB: 4096, usedMiB: 2200 }
+  const first = recordVram(null, high, at(0))
+  assert.match(vramHistoryText(first), /没有连续/)
+  const second = recordVram(first, high, at(5))
+  const third = recordVram(second, high, at(15), true)
+  assert.equal(third.pressure?.currentMs, 15000)
+  const recovered = recordVram(third, low, at(20))
+  const highAgain = recordVram(recovered, { ...high, usedMiB: 3854 }, at(25))
+  const next = recordVram(highAgain, high, at(30))
+  assert.deepEqual(next.pressure, { currentMs: 5000, longestMs: 15000, totalMs: 20000, recoveries: 1, peakAt: at(25) })
+  assert.deepEqual(next.postEntry, { samples: 4, tightSamples: 3, peakMiB: 3854 })
+  assert.match(vramHistoryText(next), /最长 15 秒.*累计约 20 秒.*1 次缓解/)
+  assert.ok(validSessionVram(next))
+  const late = recordVram(next, high, at(41))
+  assert.equal(late.pressure?.currentMs, 0)
+  assert.equal(late.pressure?.totalMs, 20000)
+  assert.equal(recordVram(late, low, at(40)).pressure?.recoveries, 1)
+  assert.equal(recordVram(late, low, at(101)).pressure?.recoveries, 1)
+  const reset = recordVram(late, { totalMiB: 8192, usedMiB: 10 }, at(46))
+  assert.equal(reset.pressure?.totalMs, 0)
+  assert.equal(reset.postEntry, undefined)
+  const legacy = { ...next, pressure: undefined, postEntry: undefined }
+  assert.ok(validSessionVram(legacy))
+  assert.equal(vramHistoryText(legacy), '')
+  assert.equal(recordVram(legacy, high, at(35)).pressure?.totalMs, 0)
+  for (const malformed of [{ totalMs: -1 }, { longestMs: 21000 }, { currentMs: 16000 }, { recoveries: 2 }, { peakAt: 'bad' }]) {
+    assert.ok(!validSessionVram({ ...next, pressure: { ...next.pressure!, ...malformed } }))
+  }
+  assert.ok(!validSessionVram({ ...next, postEntry: { ...next.postEntry!, tightSamples: 5 } }))
+})
+
+test('模拟八小时显存采样，入场后单独统计，记录大小不随时长增长', () => {
+  const start = Date.UTC(2026, 0, 1)
+  const at = (index: number) => new Date(start + index * 5000).toISOString()
+  let sample = recordVram(null, { totalMiB: 4096, usedMiB: 3900 }, at(0))
+  const intervals = 8 * 60 * 60 / 5
+  for (let i = 1; i <= intervals; i++) {
+    // Only the last four hours are continuously above the threshold.
+    const usedMiB = i < intervals / 2 ? 3200 : 3800
+    sample = recordVram(sample, { totalMiB: 4096, usedMiB }, at(i), true)
+  }
+  assert.equal(sample.samples, 5761)
+  assert.equal(sample.peakMiB, 3900)
+  assert.deepEqual(sample.postEntry, { samples: 5760, tightSamples: 2881, peakMiB: 3800 })
+  assert.equal(sample.pressure?.longestMs, 4 * 60 * 60 * 1000)
+  assert.equal(sample.pressure?.recoveries, 1)
+  assert.ok(validSessionVram(sample))
+  assert.ok(JSON.stringify(sample).length < 512)
+})
+
+test('4 GiB 从首个读数起每五秒采样，合并常规写入并立即保存峰值、入场和退出', async t => {
+  const { cache, options, history, until, directory, log } = await fixture(t)
+  options.session.monitorVram = true
+  let elapsed = 0, calls = 0, usedMiB = 2200
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 742, 15, async () => {
+    calls++
+    return { totalMiB: 4096, usedMiB }
+  }, () => elapsed)
+  try {
+    await tracker.running()
+    const row = await until(s => s.vram?.samples === 1)
+    const disk = async () => (JSON.parse(await fs.readFile(path.join(directory, row.id + '.json'), 'utf8')).session as GameSession).vram
+    const saved = async (n: number) => {
+      for (let i = 0; i < 100; i++) {
+        if ((await disk())?.samples === n) return
+        await delay(20)
+      }
+      assert.fail('未保存预期的显存采样 ' + n)
+    }
+    await saved(1)
+    elapsed = 4999
+    await delay(60)
+    assert.equal(calls, 1)
+    elapsed = 5000
+    await until(s => s.vram?.samples === 2)
+    assert.equal((await disk())?.samples, 1)
+    elapsed = 30000
+    await saved(3)
+    usedMiB = 3854
+    elapsed = 35000
+    await saved(4)
+    assert.equal((await disk())?.peakMiB, 3854)
+    await fs.appendFile(log, 'STATE: enter IngameState\n')
+    await until(s => s.worldSeen)
+    usedMiB = 3700
+    elapsed = 40000
+    await saved(5)
+    assert.equal((await disk())?.postEntry?.samples, 1)
+    usedMiB = 3400
+    elapsed = 45000
+    await saved(6)
+    elapsed = 50000
+    await until(s => s.vram?.samples === 7)
+    assert.equal((await disk())?.samples, 6)
+  } finally {
+    await tracker.finish('exit', 0)
+  }
+  const [session] = await history()
+  assert.equal(session.vram?.samples, 7)
+  assert.deepEqual(session.vram?.postEntry, { samples: 3, tightSamples: 1, peakMiB: 3700 })
+  assert.equal(session.status, 'normal')
 })
 
 test('显存采样与退出解耦，不保存设备身份，不改变会话结果', async t => {

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 
 import type { LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
 import type { CompatibilityContext, CompatibilityIssue, IntegrityFinding } from '../shared/types'
 import { collectGuardFindings, createGuard } from './launch-guard-policy'
+import { assertScanActive, assertScanDrained, bindScanProgress, isScanDraining, scanProgress, trackScanDrain } from './scan-activity'
 
 const context: CompatibilityContext = {
   kind: 'save', path: 'fixture', name: 'save', modIds: ['Addon'], workshopIds: [], missingModIds: [], missingWorkshopIds: []
@@ -26,7 +27,7 @@ test('warns only for the selected Crossed save with an actual no-sound switch', 
   assert.deepEqual(check(['Crossed'], ['-Dother=-nosound']), [])
 })
 
-const setup = (prepare?: (assertCurrent: () => void) => Promise<void>) => {
+const setup = (prepare?: (assertCurrent: () => void) => Promise<void>, beforeScan?: (order: number) => Promise<void>) => {
   const report: Omit<LaunchGuardReport, 'token' | 'canLaunch' | 'requiresAcknowledgement'> = {
     checkedAt: '', source: 'Frozen', sourceLabel: '', scopeLabel: '', version: '', buildId: '',
     context, contexts: [context], checkedFiles: 1, installedMods: 2, findings: [],
@@ -35,6 +36,7 @@ const setup = (prepare?: (assertCurrent: () => void) => Promise<void>) => {
   const state = { dispatched: 0, repaired: 0, fingerprint: 'fixture', scans: [] as Array<string | undefined> }
   const api = createGuard(async contextPath => {
     state.scans.push(contextPath)
+    if (beforeScan) await beforeScan(state.scans.length)
     return { target: contextPath, fingerprint: state.fingerprint, report, prepare }
   }, async current => {
     state.dispatched++
@@ -45,6 +47,132 @@ const setup = (prepare?: (assertCurrent: () => void) => Promise<void>) => {
   })
   return { api, report, state }
 }
+
+function scanClock(t: TestContext) {
+  let elapsed = 0
+  t.mock.method(performance, 'now', () => elapsed)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  return (ms: number, runTimers = true) => {
+    elapsed += ms
+    if (runTimers) t.mock.timers.tick(ms)
+  }
+}
+
+test('持续推进的文件核对可超过 120 秒，登录等待不计入检查时间', async t => {
+  const advance = scanClock(t)
+  const { api, state } = setup(async () => advance(180_000), async () => {
+    for (let i = 0; i < 5; i++) {
+      advance(100_000)
+      await Promise.resolve()
+      scanProgress('integrity')
+      assertScanActive()
+    }
+  })
+  const review = await api.inspect(context.path)
+  assert((await api.launch(review.token, true)).ok)
+  assert.equal(state.dispatched, 1)
+  advance(300_000)
+  assert(!isScanDraining())
+})
+
+test('目录卡住后拒绝预览，恢复读取前拦截重试，迟到的读取失败不会覆盖下一轮', async t => {
+  const advance = scanClock(t)
+  let resume!: () => void
+  const stuck = new Promise<void>(resolve => { resume = resolve })
+  let touch!: ReturnType<typeof bindScanProgress>
+  let aborted = false
+  const { api, state } = setup(undefined, async order => {
+    if (order !== 1) return
+    touch = bindScanProgress()
+    await stuck
+    try { assertScanActive() } catch (error) { aborted = true; throw error }
+  })
+  const initial = api.inspect()
+  advance(80_000)
+  touch('directory')
+  advance(119_999)
+  assert(!isScanDraining())
+  scanProgress('review') // unrelated activity must not refresh the deadline
+  advance(1)
+  await assert.rejects(initial, /目录枚举.*120 秒/)
+  assert.throws(assertScanDrained, /上次启动检查/)
+  await assert.rejects(api.inspect(), /上次启动检查/)
+  assert.equal(state.scans.length, 1)
+  resume()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert(aborted)
+  touch('catalog')
+  assertScanDrained()
+  assert((await api.inspect()).canLaunch)
+  assert.equal(state.scans.length, 2)
+})
+
+test('确认后兼容性检查超时，旧令牌失效，迟到的成功不派发游戏', async t => {
+  const advance = scanClock(t)
+  let finish!: () => void
+  const { api, state } = setup(undefined, async order => {
+    if (order !== 2) return
+    scanProgress('compatibility')
+    await new Promise<void>(resolve => { finish = resolve })
+  })
+  const preview = await api.inspect()
+  const pending = api.launch(preview.token, true)
+  advance(120_000)
+  await assert.rejects(pending, /兼容性分析.*120 秒/)
+  await assert.rejects(api.launch(preview.token, true), /失效/)
+  assert(isScanDraining())
+  finish()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert(!isScanDraining())
+  assert.equal(state.dispatched, 0)
+  await api.launch((await api.inspect()).token, true)
+  assert.equal(state.dispatched, 1)
+})
+
+test('事件循环迟到时，过期进度及过期检查结果都不能通过', async t => {
+  const advance = scanClock(t)
+  const { api } = setup(undefined, async order => {
+    scanProgress('manifest')
+    advance(120_001, false)
+    if (order === 1) scanProgress('review')
+  })
+  await assert.rejects(api.inspect(), /基线清单.*120 秒/)
+  await assert.rejects(api.inspect(), /基线清单.*120 秒/)
+  assert(!isScanDraining())
+})
+
+test('检查失败后等待工作线程关闭，非启动守卫任务不占用锁', async () => {
+  let stop!: () => void
+  const stopped = new Promise<void>(resolve => { stop = resolve })
+  trackScanDrain(stopped)
+  assertScanDrained()
+  const { api } = setup(undefined, async order => {
+    if (order > 1) return
+    trackScanDrain(stopped)
+    throw new Error('工作线程超时')
+  })
+  await assert.rejects(api.inspect(), /工作线程超时/)
+  await assert.rejects(api.inspect(), /上次启动检查/)
+  stop()
+  await stopped
+  assertScanDrained()
+  assert((await api.inspect()).canLaunch)
+})
+
+test('线程尚未关闭时不签发令牌，超时后直到线程和检查都退出才解除占用', async t => {
+  const advance = scanClock(t)
+  let stop!: () => void
+  const stopped = new Promise<void>(resolve => { stop = resolve })
+  const { api } = setup(undefined, async () => trackScanDrain(stopped))
+  const pending = api.inspect()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  advance(120_001)
+  await assert.rejects(pending, /120 秒/)
+  assert(isScanDraining())
+  stop()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assertScanDrained()
+})
 
 test('只显示当前范围的风险，阻断优先，库存冲突不推定为实际冲突', () => {
   const issues: CompatibilityIssue[] = [

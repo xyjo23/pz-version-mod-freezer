@@ -1,5 +1,6 @@
 import type { WorldRef } from '../shared/world-library'
 import { randomUUID } from 'node:crypto'
+import { watchScan } from './scan-activity'
 
 import type { LaunchGuardApi, LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
 import type { ActionResult, CompatibilityReport, IntegrityReport, ModLoadoutMutationResult } from '../shared/types'
@@ -63,7 +64,7 @@ export const createGuard = <T>(
     return review
   }
   const verify = async (review: Ticket) => {
-    const current = await inspect(review.contextPath, review.resume)
+    const current = await watchScan(() => inspect(review.contextPath, review.resume))
     if (generation !== review.generation || current.fingerprint !== review.fingerprint) {
       throw new Error('游戏版本、存档清单或 MOD 内容在预览后发生变化，请重新检查。')
     }
@@ -78,7 +79,7 @@ export const createGuard = <T>(
         throw new Error('继续游戏需要指定世界及版本。')
       }
       const selection = resume && { key: resume.key, revision: resume.revision }
-      const { report, fingerprint, prepare } = await inspect(contextPath, selection)
+      const { report, fingerprint, prepare } = await watchScan(() => inspect(contextPath, selection))
       if (request !== generation) throw new Error('检查范围已切换。')
       const token = randomUUID()
       const allowed = !report.findings.some(f => f.severity === 'blocker')

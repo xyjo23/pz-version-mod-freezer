@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import type { ActionResult } from '../../shared/types'
 import type { GuardStage, LaunchGuardFinding, LaunchGuardReport } from '../../shared/launch-guard'
 import type { GameSession, SessionEvidence, SessionStatus } from '../../shared/game-session'
-import { vramPressure, type VramReading, type SessionVram } from '../../shared/vram'
+import { vramHistoryText, vramPressure, type VramReading, type SessionVram } from '../../shared/vram'
 import './launch-workspace.css'
 
 const formatTime = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
@@ -87,18 +87,22 @@ function VramPanel({ data, graphics, session = false }: {
     <small>尚无整卡显存读数。仅支持可读取的单张 NVIDIA 显卡，缺少读数不影响游戏启动。</small>{link}
   </div>
   const stats = 'samples' in data ? data : null
+  const post = stats?.postEntry
   const { usedMiB, totalMiB } = data
   const peak = stats?.peakMiB ?? usedMiB
   const level = vramPressure({ totalMiB, usedMiB: peak })
   const pct = (n: number) => (100 * n / totalMiB).toFixed(1) + '%'
-  return <section className="la-vram" data-vram={level} aria-label="整卡显存">
+  return <section className="la-vram" data-vram={stats?.pressure ? vramPressure(data) : level} aria-label="整卡显存">
     <div className="la-split">
       <strong>{session ? '最近一次整卡显存采样' : '启动前整卡显存'} · {pct(usedMiB)}</strong>
       <span>{usedMiB.toLocaleString()} / {totalMiB.toLocaleString()} MiB　剩余 {(totalMiB - usedMiB).toLocaleString()} MiB</span>
     </div>
     <div className="la-vram-track" aria-hidden="true"><i style={{ width: pct(usedMiB) }} /></div>
-    {stats && <small>采样峰值 {peak.toLocaleString()} MiB（{pct(peak)}） · 最低余量 {(totalMiB - peak).toLocaleString()} MiB · {stats.samples} 次采样 · 最近 {formatTime(stats.sampledAt)}</small>}
+    {stats && <small>采样峰值 {peak.toLocaleString()} MiB（{pct(peak)}） · 最低余量 {(totalMiB - peak).toLocaleString()} MiB · {stats.samples} 次采样 · 最近 {formatTime(stats.sampledAt)}
+      {stats.pressure?.peakAt && <> · 首次达到峰值 {formatTime(stats.pressure.peakAt)}</>}</small>}
     {!!stats?.tightSamples && <small>其中 {stats.tightSamples} 次整卡使用率达到 90% 或余量不超过 512 MiB。</small>}
+    {stats?.pressure && !!stats.tightSamples && <small data-vram-history>{vramHistoryText(stats)}</small>}
+    {post && <small data-vram-entry>首次入场后 · 采样峰值 {post.peakMiB.toLocaleString()} MiB · {post.samples} 次采样中有 {post.tightSamples} 次紧张</small>}
     <div className="la-split"><small>
       {level === 'tight' ? (session ? '采样期间显存余量偏低。' : '当前显存余量偏低。') + '建议退出占用显存的后台程序，或在「内存与显存」中启用启动器省显存模式。'
         : level === 'small' ? '可在「内存与显存」启用启动器省显存模式，42.23 冻结版还可预览 4 GiB 画面方案。增加 Java 堆内存无法增加显存。' : ''}
@@ -125,7 +129,10 @@ function GuardProgress({ message, stage }: { message: string; stage?: GuardStage
   }, [])
   return <div className="la-message la-progress" data-guard-stage={stage}>
     <LoaderCircle className="spin" />
-    <div role="status">{message}<br /><strong>{stage && stages[stage]}</strong> 大型版本库可能需要几分钟。</div>
+    <div role="status">{message}<br /><strong>{stage && stages[stage]}</strong>
+      {stage && stage !== 'starting' && stage !== 'waitingSteam' &&
+        <small><br />大型版本库可能需要几分钟。连续 120 秒无进展时将取消本次检查。</small>}
+    </div>
     <span>已用时 {Math.floor(seconds / 60)} 分 {seconds % 60} 秒</span>
   </div>
 }
@@ -221,7 +228,9 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
     {error && <div className="la-message bad" role="alert">{error}</div>}
     {started && <article className="la-card"><h2>{started.ok ? '已完成启动观察' : '启动未完成'}</h2><p>{started.message}</p>
       <div className="la-row"><button className="la-main" onClick={sessions}><Activity />查看会话与诊断</button></div></article>}
-    {!busy && !report && !started?.ok && <div className="la-row"><button className="secondary-button" onClick={() => { select(undefined); void inspect() }}><RefreshCw />重新发现当前版本的清单</button>
+    {!busy && !report && !started?.ok && <div className="la-row">
+      {scope && <button className="secondary-button" onClick={() => void inspect(scope)}><RefreshCw />重试当前范围</button>}
+      <button className="secondary-button" onClick={() => { select(undefined); void inspect() }}><RefreshCw />重新发现当前版本的清单</button>
       {fixed && <button className="secondary-button" onClick={() => void fix(true)}><RotateCcw />撤销清单修复</button>}
       <button className="la-link" onClick={sessions}>查看会话记录</button></div>}
     {report && !busy && <>

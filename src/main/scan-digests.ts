@@ -20,6 +20,9 @@ export class ScanDigests {
   // Node. Avoid worker startup on small scans and on the standalone CLI.
   constructor(readonly workerThreshold = process.versions.electron ? 4096 : Infinity) {}
   readonly threaded = { verified: 0, catalog: 0, fallbacks: 0 }
+  // Diagnostic timings belong to one inspection. Never include them in a
+  // fingerprint or compare them when consuming a launch ticket.
+  readonly timings: string[] = []
   get pending() { return this.rows.size }
 
   remember(file: string, stats: FileVersion, sha256: string): void {

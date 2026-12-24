@@ -13,6 +13,7 @@ import { assertDedupSettled } from './dedup-service'
 import { assertPackagesSettled } from './incremental-files'
 import { analyzeIntegrity } from './integrity-service'
 import { ScanDigests } from './scan-digests'
+import { assertScanActive, scanProgress } from './scan-activity'
 import { runtimeLaunchArguments } from './runtime-settings'
 import { frozenModLaunch } from './launch-arguments'
 import { probeVram } from './vram-probe'
@@ -115,7 +116,12 @@ async function resumeIntent(ref: WorldRef, snapshot: LauncherSnapshot, context: 
 
 type Progress = (stage: GuardStage) => void
 const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef, progress?: Progress) => {
-  progress?.('identity')
+  const phase = (stage: 'identity' | 'integrity' | 'compatibility' | 'review') => {
+    assertScanActive()
+    scanProgress(stage)
+    progress?.(stage)
+  }
+  phase('identity')
   const snapshot = await getSnapshot()
   const source = snapshot.activeSource
   const config = source === 'Frozen' ? snapshot.config : null
@@ -160,13 +166,13 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
     return block('无法读取游戏程序', executable, '请核对目标路径及文件权限。')
   }
 
-  progress?.('integrity')
+  phase('integrity')
   // Fresh for every pass, including the check after a delayed Steam start.
   const scan = new ScanDigests()
   const integrity = await runtime.integrity({ submitSteamValidation: false }, scan)
-  progress?.('compatibility')
+  phase('compatibility')
   const { report, contexts } = await runtime.compatibility(contextPath, scan)
-  progress?.('review')
+  phase('review')
   if (integrity.source !== source || report.source !== source) throw new Error('分析期间当前版本已切换，请重新检查。')
   const context = report.analysisContext
   const digest = await contextDigest(cachePath, context)
@@ -234,6 +240,7 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
     target, context, findings, integrity: integrity.summary, catalog: report.modCatalog.digest,
     game: report.identity, plan: repair?.previewToken ?? null
   })
+  assertScanActive()
   return { report: review, target, fingerprint: key }
 }
 

@@ -20,6 +20,7 @@ import type {
 import { readGameIdentity } from './game-identity'
 import { buildModCatalog, persistModCatalog } from './mod-catalog'
 import type { ScanDigests } from './scan-digests'
+import { assertScanActive, scanProgress } from './scan-activity'
 import { groupModCandidates } from './mod-sources'
 import { analyzeMapDiagnostics } from './map-diagnostics'
 import { selectEffectiveJavaClassOwners } from './java-archive-analysis'
@@ -41,6 +42,7 @@ type AnalysisSource = {
   workshopPath: string | null
   buildId: string
   identity: GameIdentity
+  jarRead?: { read: number; size: number }
   outputRoot: string
   managerRoot: string | null
 }
@@ -73,8 +75,15 @@ const issue = (
   modIds: unique(modIds)
 })
 
-const resolveSource = async (): Promise<AnalysisSource> => {
+// Check after each awaited batch, before opening more files or publishing a report.
+const checkpoint = (phase?: Parameters<typeof scanProgress>[0]) => {
+  assertScanActive()
+  scanProgress(phase)
+}
+
+const resolveSource = async (scan?: ScanDigests): Promise<AnalysisSource> => {
   const snapshot = await getSnapshot()
+  checkpoint()
   if (snapshot.activeSource === 'Steam') {
     const steam = await detectSteamInstallation()
     if (!steam.detected || !steam.gamePath || !steam.cachePath) throw new Error(steam.issue ?? 'Steam 原版不可用。')
@@ -114,7 +123,9 @@ const resolveSource = async (): Promise<AnalysisSource> => {
 
   const config = snapshot.config
   if (!config?.GamePath || !config.CachePath) throw new Error(snapshot.issue ?? '当前冻结版本不可用。')
-  const identity = await readGameIdentity(config.GamePath, config.BuildID ?? 'unknown', config.CachePath)
+  let jarRead: AnalysisSource['jarRead']
+  const identity = await readGameIdentity(config.GamePath, config.BuildID ?? 'unknown', config.CachePath,
+    scan && config.StorageMode !== 'ThinReference' ? { scan, onReuse: (read, size) => { jarRead = { read, size } } } : undefined)
   return {
     source: 'Frozen',
     label: config.DisplayName?.trim() || `冻结版本 ${identity.version}`,
@@ -123,6 +134,7 @@ const resolveSource = async (): Promise<AnalysisSource> => {
     workshopPath: null,
     buildId: config.BuildID ?? 'unknown',
     identity,
+    jarRead,
     outputRoot: config.ReportPath || path.join(config.FreezeRoot, 'reports'),
     managerRoot: snapshot.managerRoot ?? config.ManagerRoot ?? null
   }
@@ -134,7 +146,9 @@ const findFiles = async (root: string, fileName: string, maxDepth: number): Prom
   const pending: Array<{ directory: string; depth: number }> = [{ directory: root, depth: 0 }]
   while (pending.length) {
     const current = pending.pop()!
-    for (const entry of await fs.readdir(current.directory, { withFileTypes: true })) {
+    const entries = await fs.readdir(current.directory, { withFileTypes: true })
+    checkpoint()
+    for (const entry of entries) {
       const fullPath = path.join(current.directory, entry.name)
       if (entry.isFile() && entry.name.toLowerCase() === fileName.toLowerCase()) result.push(fullPath)
       else if (entry.isDirectory() && current.depth < maxDepth) pending.push({ directory: fullPath, depth: current.depth + 1 })
@@ -164,10 +178,12 @@ const buildContexts = async (
 ): Promise<{ saves: CompatibilityContext[]; servers: CompatibilityContext[] }> => {
   const saveFiles = await findFiles(path.join(cachePath, 'Saves'), 'mods.txt', 4)
   const saveStats = await Promise.all(saveFiles.map(async (filePath) => ({ filePath, stats: await fs.stat(filePath) })))
+  checkpoint()
   saveStats.sort((left, right) => right.stats.mtimeMs - left.stats.mtimeMs || left.filePath.localeCompare(right.filePath))
   const saves: CompatibilityContext[] = []
   for (const { filePath } of saveStats) {
     const modIds = await parseSaveMods(filePath)
+    checkpoint()
     saves.push({
       kind: 'save',
       name: path.basename(path.dirname(filePath)),
@@ -185,6 +201,7 @@ const buildContexts = async (
     : []
   const servers = await Promise.all(serverFiles.map(async (filePath): Promise<CompatibilityContext> => {
     const raw = await fs.readFile(filePath, 'utf8')
+    checkpoint()
     const modIds = parseIniList(raw, 'Mods') ?? []
     const declaredItems = parseIniList(raw, 'WorkshopItems')
     const workshopIds = declaredItems ?? []
@@ -269,8 +286,12 @@ const analyzeFiles = async (
   for (const mod of mods) {
     const modId = mod.record.modId ?? mod.record.name
     const files = await compatibilityFiles(mod, byRoot.get(mod.record.rootPath))
+    checkpoint()
     for (const { relativePath, sourcePath, sha256 } of files) {
-      if (++processed % 1024 === 0) await yieldLoop()
+      if (++processed % 1024 === 0) {
+        await yieldLoop()
+        checkpoint()
+      }
       const displayPath = path.normalize(relativePath)
       const normalized = displayPath.toLowerCase()
       const owner = owners.get(normalized) ?? { displayPath, modIds: new Set<string>(), entries: [] }
@@ -299,6 +320,7 @@ const analyzeFiles = async (
         const hashes = await Promise.all(owner.entries.map(entry => entry.sha256 ?? hashFile(entry.filePath)))
         contentIdentical = hashes.length === owner.modIds.size && new Set(hashes).size === 1
       } catch {
+        assertScanActive()
         contentIdentical = null
       }
       const translationSemantic = classification === 'translation' && contentIdentical !== true
@@ -336,6 +358,7 @@ const analyzeFiles = async (
         semanticEvidence: translationSemantic?.evidence ?? luaSemantic?.evidence ?? scriptSemantic?.evidence
       }
     })))
+    checkpoint()
   }
   allOverlaps.sort((left, right) => severityRank[left.severity] - severityRank[right.severity] || right.modIds.length - left.modIds.length || left.relativePath.localeCompare(right.relativePath, 'en'))
   const classificationSeverityCounts = new Map<FileOverlapClassification, Map<CompatibilitySeverity, number>>()
@@ -344,7 +367,9 @@ const analyzeFiles = async (
     counts.set(overlap.severity, (counts.get(overlap.severity) ?? 0) + 1)
     classificationSeverityCounts.set(overlap.classification, counts)
   }
+  checkpoint('scripts')
   const scriptDefinitions = await analyzeScriptCollection(scriptSources, scripts)
+  checkpoint('compatibility')
   return {
     overlaps: allOverlaps.slice(0, 120),
     overlapCount: allOverlaps.length,
@@ -368,7 +393,9 @@ export const analyzeLaunchCompatibility = async (contextPath?: string, scan?: Sc
 
 const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<CompatibilityReport> => {
   if (contextPath !== undefined && (typeof contextPath !== 'string' || !contextPath.trim())) throw new Error('请选择当前版本中有效的清单。')
-  const source = await resolveSource()
+  assertScanActive()
+  const source = await resolveSource(scan)
+  checkpoint('compatibility')
   const issues: CompatibilityIssue[] = []
 
   if (source.identity.status === 'stale-cache') {
@@ -380,7 +407,9 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
   }
 
   const workshopMods = source.workshopPath ? await discoverWorkshopMods(source.workshopPath, source.identity.version) : []
+  assertScanActive()
   const localMods = await discoverLocalMods(path.join(source.cachePath, 'mods'), source.identity.version)
+  checkpoint()
   const roots = new Set<string>()
   const mods = [...workshopMods, ...localMods].filter((mod) => {
     const resolved = path.resolve(mod.record.rootPath).toLowerCase()
@@ -392,6 +421,7 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
   const installedIds = new Set(byId.keys())
   const workshopIds = new Set(mods.flatMap(({ record }) => !record.sourceIssue && record.workshopId ? [record.workshopId] : []))
   const contexts = await buildContexts(source.cachePath, installedIds, workshopIds)
+  checkpoint()
   const selectedContext = contextPath !== undefined
     ? [...contexts.saves, ...contexts.servers].find(item => item.path === contextPath) ?? null
     : contexts.saves[0] ?? (contexts.servers.length === 1 ? contexts.servers[0] : null)
@@ -408,7 +438,8 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
   for (const { record } of mods) record.active = Boolean(!record.sourceIssue && record.modId && activeSet.has(record.modId))
   const catalogBase = source.source === 'Steam' ? path.dirname(source.outputRoot) : source.outputRoot
   const catalogPath = path.join(catalogBase, 'mod-catalog', `latest-${source.source.toLowerCase()}.json`)
-  const modCatalog = await persistModCatalog(await buildModCatalog({
+  checkpoint('catalog')
+  const catalog = await buildModCatalog({
     source: source.source,
     sourceLabel: source.label,
     catalogPath,
@@ -416,7 +447,10 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
     gamePath: source.gamePath,
     scan,
     mods
-  }))
+  })
+  checkpoint()
+  const modCatalog = await persistModCatalog(catalog)
+  checkpoint('compatibility')
 
   if (modCatalog.completeness === 'partial') {
     issues.push(issue('mod-catalog-partial', 'unknown', 'files', 'MOD 数据库证据不完整', `有 ${modCatalog.summary.unreadable} 项无法读取、${modCatalog.summary.skippedLinks} 个目录链接被跳过，JAR 内部解析记录 ${modCatalog.summary.javaArchiveErrors} 个错误。`, [modCatalog.catalogPath, ...modCatalog.mods.flatMap((mod) => [...mod.content.unreadable.slice(0, 3).map((entry) => `${entry.path}：${entry.error}`), ...mod.content.javaArchives.flatMap((archive) => archive.errors.slice(0, 3).map((entry) => `${archive.sourcePath}：${entry}`))])], [], { confidence: 'unverified', impact: '缺少的文件或类证据不参与依赖类型和内容指纹统计，不能把数据库解释为完整覆盖。', action: '关闭正在更新这些 MOD 的程序、修复读取权限或异常 JAR，并重新运行兼容性分析。', rule: 'MOD-CATALOG-COMPLETE' }))
@@ -534,7 +568,9 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
     issues.push(issue(`tiledef-${number}`, 'blocker', 'conflict', `重复 tiledef 编号：${number}`, `${[...owners].join('、')} 使用相同 tiledef 文件编号。`, [`tiledef=${number}`], [...owners], { confidence: 'confirmed', impact: '游戏无法为两个不同 MOD 同时使用同一个 tiledef 编号，可能导致图块映射错误。', action: '升级相关 MOD，或在当前组合中只保留其中一个；不要自行改号，除非同时重建对应图块资源。', rule: 'TILEDEF-NUMBER-UNIQUE' }))
   }
 
+  assertScanActive()
   const files = await analyzeFiles(chosenMods, source.gamePath, modCatalog.mods, scan)
+  checkpoint()
   const scriptIndexPath = path.join(catalogBase, 'script-definition-index', `latest-${source.source.toLowerCase()}.json`)
   const scriptIndexCore = {
     schemaVersion: 1 as const,
@@ -556,7 +592,9 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
   }
   const scriptIndexDigest = createHash('sha256').update(JSON.stringify(scriptIndexCore)).digest('hex').toUpperCase()
   await fs.mkdir(path.dirname(scriptIndexPath), { recursive: true })
+  assertScanActive()
   await atomicWriteJsonIfChanged(scriptIndexPath, { ...scriptIndexCore, generatedAt: new Date().toISOString(), indexPath: scriptIndexPath, indexDigest: scriptIndexDigest })
+  checkpoint()
   for (const [classification, severityCounts] of files.classificationSeverityCounts) for (const [severity, count] of severityCounts) {
     const examples = files.overlaps.filter((overlap) => overlap.classification === classification && overlap.severity === severity).slice(0, 8)
     const translationUnparsed = classification === 'translation' && severity === 'unknown'
@@ -639,10 +677,13 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
   if (javaArchives.length && !javaArchives.some(({ archive }) => archive.completeness === 'partial')) issues.push(issue('java-archives-parsed', 'pass', 'security', 'JAR 内部静态证据已完整建立', `${javaArchives.length} 个 JAR 共解析 ${javaArchives.reduce((sum, entry) => sum + entry.archive.classes, 0)} 个 Class、${javaArchives.reduce((sum, entry) => sum + entry.archive.projectZomboidClasses.length, 0)} 个 PZ API 类引用。`, javaArchives.flatMap(({ mod, archive }) => [`${mod.modId ?? mod.name} · Class ${archive.classes} · Java major ${archive.minimumClassMajor ?? '?'}～${archive.maximumClassMajor ?? '?'}`]), [], { confidence: 'confirmed', rule: 'JAVA-ARCHIVE-STATIC-COVERAGE' }))
   if (files.binaryModIds.length) issues.push(issue('binary-mods', 'unknown', 'security', '检测到 Java 或本地二进制扩展', '已建立文件哈希和可读取 JAR 的内部静态证据，但静态分析仍不能证明代码来源可信或运行时兼容。', files.binaryModIds, files.binaryModIds, { confidence: 'unverified', impact: '它们可能随游戏 revision 变化而失效，也具备普通 Lua MOD 之外的系统权限风险。', action: '只使用可信来源、优先选择可复现或开源构建，并在每次游戏更新后核对实际启动日志。', rule: 'BINARY-MOD-MANUAL-TRUST' }))
   const versionImpactPath = path.join(catalogBase, 'version-impact', `latest-${source.source.toLowerCase()}.json`)
-  const scriptKeysByMod = new Map<string, string[]>()
+  const scriptKeysByMod = new Map<string, Set<string>>()
   for (const [key, owners] of Object.entries(files.scriptDefinitions.owners)) for (const owner of owners) {
-    scriptKeysByMod.set(owner.modId, [...new Set([...(scriptKeysByMod.get(owner.modId) ?? []), key])])
+    let keys = scriptKeysByMod.get(owner.modId)
+    if (!keys) scriptKeysByMod.set(owner.modId, keys = new Set())
+    keys.add(key)
   }
+  assertScanActive()
   const versionImpact = source.managerRoot ? await analyzeVersionImpact({
     managerRoot: source.managerRoot,
     currentGamePath: source.gamePath,
@@ -651,10 +692,11 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
     mods: scopedCatalogMods.map((mod) => ({
       id: mod.modId ?? mod.name,
       files: mod.content.files.map((file) => ({ relativePath: file.relativePath, sha256: file.sha256, kind: file.kind })),
-      scriptDefinitionKeys: scriptKeysByMod.get(mod.modId ?? mod.name) ?? [],
+      scriptDefinitionKeys: [...(scriptKeysByMod.get(mod.modId ?? mod.name) ?? [])],
       projectZomboidClasses: unique(mod.content.javaArchives.flatMap((archive) => archive.projectZomboidClasses))
     }))
   }) : null
+  checkpoint()
   if (!versionImpact) {
     issues.push(issue('version-impact-no-baseline', 'unknown', 'version', '没有可用的旧版本基线', '管理目录中没有找到低于当前游戏版本且文件完整的冻结版，因此不能判断这次更新具体影响了哪些 MOD 接口。', source.managerRoot ? [path.join(source.managerRoot, 'frozen')] : [], [], { confidence: 'unverified', impact: '当前报告仍能检查本版本内的依赖和冲突，但缺少跨版本变化证据。', action: '保留一个更新前冻结版后重新分析；不要把缺少基线解释为兼容通过。', rule: 'VERSION-IMPACT-BASELINE' }))
   } else {
@@ -685,12 +727,14 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
       : issue('tiledef-coverage-incomplete', 'unknown', 'conflict', 'tiledef 检查没有覆盖缺失 MOD', `已检查当前可读取的 ${tileNumbers.size} 个编号；缺失 MOD 的编号未知。`, [selectedContext!.path], selectedContext!.missingModIds, { confidence: 'unverified', impact: '当前结果不能排除缺失 MOD 恢复后出现 tiledef 编号重复。', action: '恢复缺失 MOD 后重新分析。', rule: 'TILEDEF-COVERAGE' }))
   }
 
+  assertScanActive()
   issues.push(...await analyzeMapDiagnostics(source.cachePath, source.identity.version, {
     context: selectedContext,
     identity: source.identity,
     mods: scopedCatalogMods.filter(mod => mod.active && mod.modId && byId.get(mod.modId)?.length === 1 &&
       !mod.version.sourceUncertainty && !mod.metadata.readError)
   }))
+  checkpoint()
   issues.sort((left, right) => severityRank[left.severity] - severityRank[right.severity] || left.title.localeCompare(right.title, 'zh-CN'))
   const scopedIssues = issues.filter((entry) => entry.appliesToScope)
   const blockers = scopedIssues.filter((entry) => entry.severity === 'blocker').length
@@ -760,6 +804,7 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
     verdict,
     methodology: [
       '从游戏二进制读取实际版本身份，并按 major.minor 选择 B42 MOD 版本目录。',
+      ...(source.jarRead ? [`游戏核心复用本轮已核验的 SHA-256，读取身份信息 ${source.jarRead.read} / ${source.jarRead.size} 字节。`] : []),
       '解析 mod.info 的 Mod ID、版本范围、require、incompatible、loadAfter 和 loadBefore。',
       '重建统一 MOD 数据库，对所有实际生效普通文件计算 SHA-256，并单独登记 JAR、Class 与本地二进制。',
       '受限读取 JAR 与 Class 常量池，登记类版本、PZ API 引用、Mixin 痕迹、native 方法和跨 MOD 同名类哈希。',
@@ -798,6 +843,8 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
     overlaps: files.overlaps,
     mods: mods.map((mod) => mod.record).sort((left, right) => Number(right.active) - Number(left.active) || left.name.localeCompare(right.name, 'zh-CN'))
   }
+  assertScanActive()
   await atomicWriteJsonIfChanged(reportPath, report)
+  checkpoint()
   return report
 }

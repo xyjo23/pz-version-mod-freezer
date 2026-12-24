@@ -8,6 +8,7 @@ import type { IncrementalSource, IncrementalTarget, IncrementalReceipt } from '.
 import { applyIncremental, previewIncremental, rollbackIncremental } from './incremental-service'
 import { assertDedupSettled } from './dedup-service'
 import { assertGameIdle } from './launch-guard-process'
+import { assertScanDrained, isScanDraining } from './scan-activity'
 import { discoverLocalMods } from './mod-resolver'
 import { resolveWorkshopSource } from './mod-download-workshop'
 import { applySaveRestore, createSaveBackup, listSaveCenter, previewSaveRestore } from './save-center'
@@ -15,11 +16,12 @@ import { detectSteamInstallation } from './steam-service'
 import { getSnapshot, listVersions, updateActiveManagedVersionConfig } from './vault-service'
 
 let activeTask = false
-export const isVaultTaskActive = (): boolean => activeTask
+export const isVaultTaskActive = (): boolean => activeTask || isScanDraining()
 
 // All commands that can change the active library, launch the game or write into
 // the same directories use this gate. Never queue stale user confirmations.
 export async function exclusiveTask<T>(work: () => Promise<T>): Promise<T> {
+  assertScanDrained()
   if (activeTask) throw new Error('已有操作正在执行，请等待完成后重新确认。')
   activeTask = true
   try { return await work() } finally { activeTask = false }

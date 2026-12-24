@@ -7,6 +7,7 @@ import { app } from 'electron'
 import type { AnalysisConfidence, CompatibilitySeverity, FreezeConfig, IntegrityFinding, IntegrityReport, ReferencedModRoot } from '../shared/types'
 import { readGameIdentity } from './game-identity'
 import type { ScanDigests } from './scan-digests'
+import { assertScanActive, scanProgress } from './scan-activity'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { detectSteamInstallation, validateSteamGame } from './steam-service'
 import { getSnapshot } from './vault-service'
@@ -43,8 +44,10 @@ const collectRelativeFiles = async (root: string): Promise<string[]> => {
   const files: string[] = []
   const pending = ['']
   while (pending.length) {
+    assertScanActive()
     const relativeDirectory = pending.pop()!
     const entries = await fs.readdir(path.join(root, relativeDirectory), { withFileTypes: true })
+    scanProgress('directory')
     for (const entry of entries) {
       const relativePath = path.join(relativeDirectory, entry.name)
       if (entry.isDirectory()) pending.push(relativePath)
@@ -80,6 +83,8 @@ const verifyReferencedMod = async (mod: ReferencedModRoot): Promise<ReferenceVer
   let linkedFiles = 0
   let copiedFiles = 0
   for (let index = 0; index < sourceFiles.length; index += 32) {
+    assertScanActive()
+    scanProgress('mods')
     await Promise.all(sourceFiles.slice(index, index + 32).map(async (sourceFile) => {
       const targetFile = targetByKey.get(sourceFile.replace(/\\/g, '/').toLowerCase())
       if (!targetFile) {
@@ -163,6 +168,7 @@ const analyzeFullVersion = async (config: FreezeConfig, scan?: ScanDigests): Pro
   const findings: IntegrityFinding[] = []
   const results: Array<{ label: string; category: 'game' | 'mods'; result: RootVerification }> = []
   for (const target of targets) {
+    assertScanActive()
     try {
       const result = await verifyRoot(target.root, target.manifest, scan, target.category)
       results.push({ label: target.label, category: target.category, result })
@@ -233,6 +239,8 @@ export const analyzeIntegrity = async (options: { submitSteamValidation?: boolea
     }
     if (!snapshot.config) throw new Error(snapshot.issue ?? '当前冻结版本没有可读取的元数据。')
     const analyzed = snapshot.config.StorageMode === 'ThinReference' ? await analyzeThinVersion(snapshot.config) : await analyzeFullVersion(snapshot.config, scan)
+    assertScanActive()
+    if (scan?.timings.length) methodology.push(...scan.timings)
     if (scan?.threaded.verified) methodology.push('工作线程实际计算 SHA-256 的文件数为 ' + scan.threaded.verified + '。')
     if (scan?.threaded.fallbacks) methodology.push('工作线程未能启动，已使用常规逐文件检查。')
     analyzed.findings.sort((left, right) => severityRank[left.severity] - severityRank[right.severity] || left.title.localeCompare(right.title, 'zh-CN'))

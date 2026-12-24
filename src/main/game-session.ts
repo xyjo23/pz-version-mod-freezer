@@ -8,7 +8,7 @@ import { validLuaSources, validSourceCounts } from './lua-source-log'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { validStorageWarnings } from './storage-warning-log'
 import { incompleteResume, validLoads } from './world-load-log'
-import { recordVram, validReading, validSessionVram, vramSampleInterval } from '../shared/vram'
+import { recordVram, sustainedVramMs, validReading, validSessionVram, vramPressure, vramSampleInterval } from '../shared/vram'
 import { probeVram } from './vram-probe'
 
 type SessionStart = {
@@ -222,11 +222,12 @@ export class GameSessionTracker {
   private failedPolls = 0
   private persisted = ''
   private nextSample = 0
+  private lastSaved = 0
   private sampling = false
   writeFailed = false
 
   constructor(options: SessionStart, before: ConsoleSnapshot, pid: number | null, intervalMs = 2500,
-    private readonly probe: typeof probeVram = probeVram) {
+    private readonly probe: typeof probeVram = probeVram, private readonly clock = () => performance.now()) {
     this.row = initial(options)
     this.directory = options.session.directory
     const session = this.row.session
@@ -257,33 +258,46 @@ export class GameSessionTracker {
     return this.queue
   }
 
-  private async save(): Promise<void> {
+  private async save(flushSample = false): Promise<void> {
     const session = this.row.session
-    // Ordinary frame logs should not replace the entire session file.
-    if (this.persisted && this.persisted === JSON.stringify(session)) return
+    // Ignore routine VRAM updates when a frame adds no new log evidence.
+    // The live history still reads every sample directly from watched.
+    const state = JSON.stringify({ ...session, vram: undefined, updatedAt: undefined })
+    if (!flushSample && state === this.persisted) return
     if (!await validateDirectory(this.directory, true)) throw new Error('会话目录不可用。')
     session.updatedAt = now()
     await atomicWriteJsonIfChanged(path.join(this.directory, session.id + '.json'), this.row)
-    this.persisted = JSON.stringify(session)
+    this.persisted = state
+    this.lastSaved = this.clock()
   }
 
   // Run separately from the log/exit queue. Never wait for a driver tool to
   // launch or close the game, or attach a late reading to a finished session.
   private sampleVram(): void {
     const session = this.row.session
-    if (this.done || session.pid === null || session.vram === undefined || this.sampling || Date.now() < this.nextSample) return
+    const requestedAt = this.clock()
+    if (this.done || session.pid === null || session.vram === undefined || this.sampling || requestedAt < this.nextSample) return
     this.sampling = true
-    this.nextSample = Date.now() + vramSampleInterval(session.vram)
+    const worldSeen = session.worldSeen
     void this.probe().then(reading => {
       if (this.done) return
-      if (!reading || !validReading(reading)) { this.nextSample = Date.now() + 60000; return }
+      if (!reading || !validReading(reading)) { this.nextSample = this.clock() + 60000; return }
+      this.nextSample = requestedAt + vramSampleInterval(reading)
       const sampledAt = now()
       return this.perform(async () => {
         if (this.done) return
-        session.vram = recordVram(session.vram, reading, sampledAt)
-        await this.save()
+        const previous = session.vram
+        const next = session.vram = recordVram(previous, reading, sampledAt, worldSeen)
+        // Checkpoint steady readings every 30 seconds. State changes, peaks,
+        // log evidence and the final session update are written immediately.
+        if (!previous || this.clock() - this.lastSaved >= 30000 || previous.totalMiB !== next.totalMiB ||
+            previous.peakMiB !== next.peakMiB || previous.postEntry?.peakMiB !== next.postEntry?.peakMiB ||
+            vramPressure(previous) !== vramPressure(next) ||
+            ((previous.pressure?.currentMs ?? 0) < sustainedVramMs && (next.pressure?.currentMs ?? 0) >= sustainedVramMs)) {
+          await this.save(true)
+        }
       })
-    }).catch(() => { this.nextSample = Date.now() + 60000 }).finally(() => { this.sampling = false })
+    }).catch(() => { this.nextSample = this.clock() + 60000 }).finally(() => { this.sampling = false })
   }
 
   private async poll(): Promise<void> {

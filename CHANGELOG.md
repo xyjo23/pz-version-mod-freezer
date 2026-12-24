@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.33.0-preview.1 - 2026-12-24
+
+- Balance baseline reads across four to eight workers, group files by size and report directory, file-open, read and hashing costs separately. Reuse verified game archive digests within one inspection and read only the ZIP entries needed for version evidence.
+- Reject a guard inspection after 120 seconds without progress. Invalidate late results and wait for outstanding operations to settle before starting another exclusive task.
+- Track consecutive VRAM pressure, recoveries and peak use after world entry. Sample small cards sooner and coalesce steady session writes.
+
 ## 0.32.0-preview.1 - 2026-12-24
 
 - Locate the Steam client directly for frozen launches. Wait for Steam before the final verification and repeat verification if another login wait occurs before dispatch.

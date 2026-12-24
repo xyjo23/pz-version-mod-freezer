@@ -5,6 +5,7 @@ import { setImmediate as yieldLoop } from 'node:timers/promises'
 import { assertSegment, checkedDirectory, inspectPath } from './incremental-files'
 import { sameVersion as stable, type ScanDigests } from './scan-digests'
 import { ScanPool } from './scan-pool'
+import { assertScanActive, scanProgress } from './scan-activity'
 
 type ManifestEntry = { relativePath: string; bytes: number; sha256: string }
 export type RootVerification = { checked: number; missing: string[]; changed: string[]; added: string[]; unreadable: string[] }
@@ -22,6 +23,8 @@ async function safeDirectory(folder: string) {
 }
 
 export async function parseManifest(manifestPath: string) {
+  assertScanActive()
+  scanProgress('manifest')
   if (!await safeDirectory(path.dirname(manifestPath))) throw new MissingManifest()
   const stat = await fs.lstat(manifestPath, { bigint: true }).catch(error => {
     if (error.code === 'ENOENT') throw new MissingManifest()
@@ -35,7 +38,7 @@ export async function parseManifest(manifestPath: string) {
   const rows: ManifestEntry[] = []
   const seen = new Set<string>()
   for (let index = 1; index < lines.length; index++) {
-    if (index % 1024 === 0) await yieldLoop()
+    if (index % 1024 === 0) { await yieldLoop(); assertScanActive(); scanProgress() }
     const line = lines[index]
     if (!line.trim()) continue
     const match = /^"([^"]+)","(\d+)","([A-Fa-f0-9]{64})"$/.exec(line)
@@ -55,6 +58,8 @@ export async function parseManifest(manifestPath: string) {
 // Only open regular files actually enumerated below the checked root. Never
 // follow a manifest path through a junction, including links absent from the CSV.
 async function inventory(root: string) {
+  assertScanActive()
+  scanProgress('directory')
   const files = new Map<string, string>()
   if (!await safeDirectory(root)) return files
   const pending = ['']
@@ -66,9 +71,11 @@ async function inventory(root: string) {
   // Keep directory I/O bounded. Process each batch in discovery order so
   // conflicts and errors are deterministic even with out-of-order reads.
   for (let next = 0; next < pending.length;) {
+    assertScanActive()
     const folders = pending.slice(next, next + 4)
     next += folders.length
     const batch = await Promise.allSettled(folders.map(list))
+    scanProgress()
     for (const [i, result] of batch.entries()) {
       if (result.status === 'rejected') throw result.reason
       for (const entry of result.value) {
@@ -99,6 +106,8 @@ async function verifyFile(file: string, row: ManifestEntry, buffer: Buffer, scan
         const read = await handle.read(buffer, 0, buffer.length, null)
         if (!read.bytesRead) return 'unreadable'
         bytes += read.bytesRead
+        scanProgress()
+        assertScanActive()
         hash.update(buffer.subarray(0, read.bytesRead))
       }
       const after = await inspectPath(file)
@@ -113,8 +122,14 @@ async function verifyFile(file: string, row: ManifestEntry, buffer: Buffer, scan
 }
 
 export async function verifyRoot(root: string, manifestPath: string, scan?: ScanDigests, kind: 'mods' | 'game' = 'mods'): Promise<RootVerification> {
+  const start = performance.now()
   const { rows, stat } = await parseManifest(manifestPath)
+  const parsed = performance.now()
   const files = await inventory(root)
+  const listed = performance.now()
+  scanProgress(kind)
+  assertScanActive()
+  const remember = (relative: string) => kind === 'mods' || relative.toLowerCase() === 'projectzomboid.jar'
   const findings: (Finding | undefined)[] = new Array(rows.length)
   let next = 0
   // Workers share a cursor, never a buffer. Large files cannot stall the
@@ -122,10 +137,12 @@ export async function verifyRoot(root: string, manifestPath: string, scan?: Scan
   async function worker() {
     const buffer = Buffer.allocUnsafe(256 * 1024)
     while (next < rows.length) {
+      assertScanActive()
       const index = next++
       const row = rows[index]
       const relative = files.get(key(row.relativePath))
-      findings[index] = relative ? await verifyFile(path.join(root, relative), row, buffer, kind === 'mods' ? scan : undefined) : 'missing'
+      findings[index] = relative ? await verifyFile(path.join(root, relative), row, buffer, remember(relative) ? scan : undefined) : 'missing'
+      scanProgress()
     }
   }
   const pool = scan && rows.length >= scan.workerThreshold ? await ScanPool.open(scan) : undefined
@@ -145,17 +162,27 @@ export async function verifyRoot(root: string, manifestPath: string, scan?: Scan
         if (!result.sha256) throw new Error('缺少文件摘要。')
         scan.threaded.verified++
         if (rows[i].sha256 !== result.sha256 || BigInt(rows[i].bytes) !== result.version.size) findings[i] = 'changed'
-        else if (kind === 'mods') scan.remember(names[index], result.version, result.sha256)
-      })
+        else if (remember(rows[i].relativePath)) scan.remember(names[index], result.version, result.sha256)
+      }, indices.map(index => rows[index].bytes))
     } catch (error) {
       const detail = error instanceof Error ? error.message : '工作线程中断。'
       throw new InterruptedVerification('文件校验未完成。' + detail + '请确认磁盘可正常读取后重新检查。', { cause: error })
     } finally { await pool.close() }
   } else {
-    await Promise.all(Array.from({ length: Math.min(8, rows.length) }, worker))
+    const done = await Promise.allSettled(Array.from({ length: Math.min(8, rows.length) }, worker))
+    for (const task of done) if (task.status === 'rejected') throw task.reason
   }
+  const hashed = performance.now()
   // Changes while hashing must not hide a late addition or removed file.
   const remaining = await inventory(root)
+  const relisted = performance.now()
+  assertScanActive()
+  if (scan) {
+    const label = kind === 'game' ? '游戏' : 'MOD'
+    scan.timings.push(label + '基线解析 ' + Math.round(parsed - start) + ' ms，首次目录枚举 ' + Math.round(listed - parsed) +
+      ' ms，逐文件校验 ' + Math.round(hashed - listed) + ' ms，末次目录枚举 ' + Math.round(relisted - hashed) + ' ms。')
+    if (pool) scan.timings.push(label + '校验使用 ' + pool.timing())
+  }
   const baseline = await fs.lstat(manifestPath, { bigint: true }).catch(() => null)
   if (!baseline?.isFile() || !stable(stat, baseline) || baseline.nlink !== 1n) {
     throw new UnsafeIntegrityPath('校验期间基线清单已变化，请重新检查。')

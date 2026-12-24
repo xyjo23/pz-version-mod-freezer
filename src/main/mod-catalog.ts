@@ -8,6 +8,7 @@ import type { ResolvedMod } from './mod-resolver'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { sameVersion, type ScanDigests } from './scan-digests'
 import { ScanPool } from './scan-pool'
+import { assertScanActive, scanProgress } from './scan-activity'
 
 type CatalogOptions = {
   source: ModCatalog['source']
@@ -45,6 +46,8 @@ const inspectStableFile = async (candidate: CandidateFile, buffer: Buffer, scan?
           const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
           if (!bytesRead) break
           bytes += bytesRead
+          scanProgress()
+          assertScanActive()
           hash.update(buffer.subarray(0, bytesRead))
         }
         if (BigInt(bytes) !== before.size) continue
@@ -103,6 +106,8 @@ const walkLayer = async (
   const files: CandidateFile[] = []
   const pending = ['']
   while (pending.length) {
+    assertScanActive()
+    scanProgress('catalog')
     const relativeDirectory = pending.pop()!
     const directory = path.join(layerPath, relativeDirectory)
     let entries: import('node:fs').Dirent[]
@@ -222,6 +227,8 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buff
   let next = 0
   const worker = async (buffer: Buffer) => {
     while (next < candidates.length) {
+      assertScanActive()
+      scanProgress()
       const index = next++
       const candidate = candidates[index]
       const verified = scan?.has(candidate.sourcePath)
@@ -234,7 +241,11 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buff
       }
     }
   }
-  if (!threaded) await Promise.all(buffers.slice(0, candidates.length).map(worker))
+  if (!threaded) {
+    const done = await Promise.allSettled(buffers.slice(0, candidates.length).map(worker))
+    for (const task of done) if (task.status === 'rejected') throw task.reason
+  }
+  assertScanActive()
   scan?.assertStable()
   const files = inspected.filter((file): file is ModCatalogFile => file !== null)
 
@@ -352,9 +363,12 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
   const workers = pool && { pool, hashed: 0 }
   try {
     for (const mod of [...options.mods].sort((left, right) => left.record.rootPath.localeCompare(right.record.rootPath, 'en'))) {
+      assertScanActive()
+      scanProgress('catalog')
       mods.push(await buildEntry(mod, options.game.version, buffers, scan, workers))
     }
   } finally { await pool?.close() }
+  assertScanActive()
   const candidates = mods.filter((mod) => !mod.version.resolutionIssue)
   const byModId = mapIndex(candidates.map((mod) => [mod.modId, mod.catalogId]))
   const byWorkshopId = mapIndex(mods.map((mod) => [mod.workshopId, mod.catalogId]))
@@ -409,6 +423,7 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
     methodology: [
       ...(scan?.threaded.catalog ? ['工作线程再次打开并复核本轮已校验的文件 ' + scan.threaded.catalog + ' 个。'] : []),
       ...(workers?.hashed ? ['工作线程为本轮无可复用摘要的目录文件重新计算 SHA-256，共 ' + workers.hashed + ' 个。'] : []),
+      ...(pool ? ['目录复核使用 ' + pool.timing()] : []),
       ...(scan?.threaded.fallbacks ? ['工作线程未能启动，已使用常规逐文件检查。'] : []),
       'B42 普通模式按 common 和最高可用版本层识别 MOD。仅根目录的旧版保留在清单中，不计入可用 ID、重复来源或依赖关系。',
       '后加载版本层覆盖 common 同路径文件；覆盖关系逐项保留。',

@@ -9,13 +9,16 @@ const { parentPort } = require('node:worker_threads')
 
 const buffer = Buffer.allocUnsafe(512 * 1024)
 const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)
+let openMs = 0, readMs = 0, hashMs = 0, bytesRead = 0
 
 function check(file, hashBytes, advance) {
   try {
+    const started = performance.now()
     const fd = fs.openSync(file, flags)
     try {
       const before = fs.fstatSync(fd, { bigint: true })
       if (!before.isFile() || path.relative(file, fs.realpathSync.native(file))) return 'unreadable'
+      openMs += performance.now() - started
       // A catalog request is restricted to paths already hashed by this
       // inspection. The caller must also match the returned file identity.
       let sha256 = null
@@ -23,9 +26,14 @@ function check(file, hashBytes, advance) {
         const hash = createHash('sha256')
         let bytes = 0
         while (bytes < before.size) {
+          const reading = performance.now()
           const n = fs.readSync(fd, buffer, 0, buffer.length, null)
+          const hashing = performance.now()
+          readMs += hashing - reading
           if (!n) return 'unreadable'
           hash.update(buffer.subarray(0, n))
+          hashMs += performance.now() - hashing
+          bytesRead += n
           bytes += n
           advance(n)
         }
@@ -45,6 +53,7 @@ function check(file, hashBytes, advance) {
 }
 
 parentPort.on('message', ({ files, hashBytes }) => {
+  openMs = readMs = hashMs = bytesRead = 0
   let count = 0, nextReport = performance.now() + 2000
   const advance = n => {
     count += n
@@ -53,9 +62,10 @@ parentPort.on('message', ({ files, hashBytes }) => {
     nextReport = now + 2000
     parentPort.postMessage(count)
   }
-  parentPort.postMessage(files.map(file => {
+  const rows = files.map(file => {
     const result = check(file, hashBytes, advance)
     advance(1)
     return result
-  }))
+  })
+  parentPort.postMessage({ rows, openMs, readMs, hashMs, bytesRead })
 })

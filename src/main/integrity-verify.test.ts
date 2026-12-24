@@ -8,11 +8,44 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Worker } from 'node:worker_threads'
 import { InterruptedVerification, MissingManifest, parseManifest, UnsafeIntegrityPath, verifyRoot } from './integrity-verify'
 import { ScanDigests } from './scan-digests'
-import { ScanPool } from './scan-pool'
+import { batchEnd, scanConcurrency, ScanPool } from './scan-pool'
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const header = '\uFEFF"RelativePath","Length","SHA256"\r\n'
 const row = (file: string, data = 'ok') => '"' + file + '","' + Buffer.byteLength(data) + '","' + hash(data) + '"\r\n'
+
+test('有界并发与按字节分批不会跳过大文件、空文件或最后一组', () => {
+  assert.deepEqual([2, 8, 12, 16, 64].map(scanConcurrency), [4, 4, 6, 8, 8])
+  const sizes = [1, 2, 10, 1, 7, 30, ...Array(34).fill(0)].map(n => n * 1024 * 1024)
+  const groups: number[] = []
+  for (let i = 0; i < sizes.length;) {
+    const end = batchEnd(i, sizes.length, sizes)
+    assert(end > i)
+    groups.push(end - i)
+    i = end
+  }
+  assert.deepEqual(groups, [2, 1, 2, 1, 32, 2])
+})
+
+test('仅保存本轮校验通过的根级游戏 JAR，常规和线程路径均保留新鲜摘要', async t => {
+  const { root, manifest, write } = await setup(t)
+  const jar = await write('projectzomboid.jar')
+  const other = await write('media/projectzomboid.jar')
+  await fs.writeFile(manifest, header + row('projectzomboid.jar') + row('media/projectzomboid.jar'))
+  for (const threshold of [Infinity, 1]) {
+    await fs.writeFile(jar, 'ok')
+    const scan = new ScanDigests(threshold)
+    await verifyRoot(root, manifest, scan, 'game')
+    assert(scan.has(jar))
+    assert(!scan.has(other))
+    assert.match(scan.timings[0], /逐文件校验/)
+    if (threshold === 1) assert.match(scan.timings[1], /共读取 4 字节/)
+    const next = new ScanDigests(threshold)
+    await fs.writeFile(jar, 'no')
+    assert.deepEqual((await verifyRoot(root, manifest, next, 'game')).changed, ['projectzomboid.jar'])
+    assert.equal(next.pending, 0)
+  }
+})
 
 async function setup(t: TestContext) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'vault-verify-'))
