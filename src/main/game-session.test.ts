@@ -119,6 +119,141 @@ const loadDone = general('STATE: exit zombie.gameStates.GameLoadingState')
 const saveStart = general('Saving GlobalModData')
 const requested = general('    PZVAULT_CONTINUE_REQUESTED')
 
+const workshopScript = 'E:/Users/private/SteamApps/workshop/content/108600/1234567890/mods/Talis New Music/42/media/lua/client/options.lua'
+const scriptCall = (id: string, file: string, write = false) =>
+  'LOG  : Mod          f:152> mod ' + id + ' calls ' + (write ? 'getFileWriter' : 'getFileReader') +
+  ' at ' + file + ':846; use getModStorage():' + (write ? 'writer(name) or appender(name)' : 'reader(name)') + ' instead'
+
+test('Lua callers are unique by exact preflight ID and source across partial samples, without paths or storage destinations', async t => {
+  const { options, cache, log, session, history, directory } = await fixture(t)
+  const local = path.join(cache, 'mods', 'WS1234567890__private', 'common', 'media', 'lua', 'shared', 'Fatal.lua')
+  session.installedIds = ['Tool', 'Tool', '测试 模组', 'Case', 'case', '99999999999999999']
+  await fs.writeFile(log, scriptCall('Library', workshopScript) + '\n')
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 621)
+  const events = [
+    scriptCall('Tool', workshopScript), scriptCall('Tool', workshopScript.replaceAll('/', '\\'), true),
+    scriptCall('测试 模组', workshopScript), scriptCall('Tool', local), scriptCall('Legacy', local),
+    ...['Unknown', 'tool', 'Case', '99999999999999999'].map(id => scriptCall(id, workshopScript))
+  ].join('\r\n')
+  const split = events.indexOf('测试') + 1
+  await fs.appendFile(log, events.slice(0, split))
+  await tracker.running()
+  assert.deepEqual((await history())[0].luaSources?.workshop.mods, ['Tool'])
+  await fs.appendFile(log, events.slice(split))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.deepEqual(row.luaSources, {
+    workshop: { mods: ['Tool', '测试 模组'], unlistedLines: 4 },
+    cache: { mods: ['Tool', 'Legacy'], unlistedLines: 0 }
+  })
+  assert.equal(row.status, 'normal')
+  assert.deepEqual(row.evidence, [])
+  assert.doesNotMatch(await fs.readFile(path.join(directory, row.id + '.json'), 'utf8'),
+    /private|Unknown|Case|99999999999999999|1234567890|WS123|Talis|SteamApps|options\.lua|Fatal/)
+})
+
+test('inventory paths, other games, mixed text and malformed Lua calls cannot establish runtime sources', async t => {
+  const { options, cache, log, history } = await fixture(t)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 622)
+  const sample = scriptCall('Tool', workshopScript)
+  await fs.writeFile(log, [
+    general(workshopScript), 'LOG  : Mod f:0> loading ' + workshopScript, general(sample),
+    'WARN : Mod f:0 at ChooseGameInfo.readModInfoAux > broken modid "Tool" in ' +
+      workshopScript.replace('media/lua/client/options.lua', 'mod.info') + ': cannot use mod storage',
+    sample.replace('Mod ', 'Lua '), sample.replace('108600/', '108601/'), sample.replace('1234567890/', 'id/'),
+    sample.replace('/SteamApps/', '/otherSteamApps/'), sample.replace('42/media', '../media'),
+    sample.replace('media/lua/client', 'extras'), sample.replace('options.lua', 'mod.info'),
+    sample.replace('getFileReader', 'getFileWriter'), sample + ' in a message', sample.slice(0, -1),
+    scriptCall('Tool', 'C:/other/cache/mods/Tool/media/lua/shared/another.lua')
+  ].join('\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.deepEqual(row.luaSources, { workshop: { mods: [], unlistedLines: 0 }, cache: { mods: [], unlistedLines: 0 } })
+  assert.equal(row.storageWarnings?.total, 1)
+})
+
+const sourceLine = 'PZVAULT_SOURCE_COUNTS local=2 external=0 unknown=1 total=3'
+const worldLine = 'PZVAULT_WORLD_SOURCE_COUNTS local=1 external=2 unknown=0 total=3'
+
+test('menu and entry reports stay distinct, bounded and scoped to fresh, complete game log records', async t => {
+  const { cache, log, options, history } = await fixture(t)
+  await fs.writeFile(log, general(worldLine) + '\n')
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 623)
+  await fs.appendFile(log, [
+    general('  ' + sourceLine), worldLine, general('chat ' + worldLine), general(worldLine + ' comment'),
+    general(worldLine.replace('total=3', 'total=4')), general(worldLine.replace('local=1', 'local=-1')),
+    general('PZVAULT_WORLD_SOURCE_COUNTS local=20001 external=0 unknown=0 total=20001')
+  ].join('\n') + '\n')
+  await tracker.running()
+  const [menu] = await history()
+  assert.deepEqual(menu.sourceCounts, { local: 2, external: 0, unknown: 1, total: 3 })
+  assert.equal(menu.worldSourceCounts, undefined)
+  await fs.appendFile(log, general(worldLine).replace('General', 'Lua') + '\n')
+  await tracker.running()
+  const [entry] = await history()
+  assert.deepEqual(entry.sourceCounts, menu.sourceCounts)
+  assert.deepEqual(entry.worldSourceCounts, { local: 1, external: 2, unknown: 0, total: 3 })
+  assert.equal(entry.worldSeen, false)
+  await fs.writeFile(log, general('PZVAULT_SOURCE_UNAVAILABLE') + '\n')
+  await tracker.running()
+  const [reset] = await history()
+  assert.equal(reset.sourceCounts, null)
+  assert.equal(reset.worldSourceCounts, undefined)
+  await fs.appendFile(log, general('PZVAULT_WORLD_SOURCE_UNAVAILABLE'))
+  await tracker.finish('exit', 0)
+  assert.equal((await history())[0].worldSourceCounts, null)
+})
+
+test('source history rejects invalid counts, duplicate labels and arbitrary embedded paths, preserves older sessions', async t => {
+  const { options, cache, log, session, history, directory } = await fixture(t)
+  session.context = 'installed'
+  session.installedIds = Array.from({ length: 513 }, (_, i) => 'Item' + i)
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 624)
+  await fs.writeFile(log, [general(sourceLine), ...session.installedIds.map(id => scriptCall(id, workshopScript))].join('\n'))
+  await tracker.finish('exit', 0)
+  const [row] = await history()
+  assert.equal(row.sourceCounts, undefined)
+  assert.equal(row.luaSources?.workshop.mods.length, 512)
+  assert.equal(row.luaSources?.workshop.unlistedLines, 1)
+  const file = path.join(directory, row.id + '.json')
+  const stored = JSON.parse(await fs.readFile(file, 'utf8'))
+  const valid = { local: 2, external: 0, unknown: 1, total: 3 }
+  const invalidCounts = [false, { ...valid, total: 4 }, { ...valid, external: -1, total: 2 },
+    { ...valid, unknown: 0.1, total: 2.1 }, { ...valid, path: 'C:/private' }]
+  for (const bad of [...invalidCounts.flatMap(value => [{ sourceCounts: value }, { worldSourceCounts: value }]),
+    ...[null, { path: 'C:/private' }, { mods: ['C:/private'] }, { mods: ['A', 'a'] }, { mods: session.installedIds },
+      { unlistedLines: -1 }].map(value => ({ luaSources: { ...row.luaSources,
+        workshop: value && { ...row.luaSources!.workshop, ...value } } }))]) {
+    await fs.writeFile(file, JSON.stringify({ ...stored, session: { ...stored.session, ...bad } }))
+    assert.equal((await history()).length, 0)
+  }
+  delete stored.session.luaSources
+  await fs.writeFile(file, JSON.stringify(stored))
+  assert.equal((await history()).length, 1)
+})
+
+test('only the explicit external MOD stop marks auto-continue as blocked and excludes that process from comparisons', async t => {
+  const { options, cache, log, history } = await fixture(t)
+  const stop = 'PZVAULT_CONTINUE_EXTERNAL_MOD'
+  const tracker = new GameSessionTracker(options, await snapshotConsole(cache), 625)
+  await fs.writeFile(log, [general('PZVAULT_SOURCE_COUNTS local=2 external=1 unknown=0 total=3'),
+    stop, general('chat ' + stop)].join('\n') + '\n')
+  await tracker.running()
+  assert.equal((await history())[0].continueBlockedExternal, undefined)
+  await fs.appendFile(log, general('    ' + stop) + '\n')
+  await tracker.running()
+  assert.match((await history())[0].suggestion, /停止自动继续/)
+  await tracker.finish('exit', 0)
+  const [blocked] = await history()
+  assert.equal(blocked.continueBlockedExternal, true)
+  assert.equal(blocked.continueRequested, undefined)
+  assert.equal(blocked.status, 'normal')
+  assert.match(blocked.summary, /自动继续已停止/)
+  const later = new GameSessionTracker(options, await snapshotConsole(cache), 626)
+  await later.finish('exit', 0)
+  assert.equal((await history()).find(row => row.pid === 626)?.comparison, null)
+})
+
 test('B42 matches the selected world and 246 ordered MODs on both loads without persisting save paths', async t => {
   const { root, cache, options, session, history, log, directory } = await fixture(t)
   session.modIds = Array.from({ length: 246 }, (_, i) => 'Mod-' + i)

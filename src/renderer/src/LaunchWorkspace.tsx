@@ -22,6 +22,43 @@ const logLabels: Record<SessionEvidence['kind'], string> = {
 type Nav = { back: () => void; sessions: () => void; mods: () => void; analysis: () => void }
 type GuardProps = Nav & { initialPath?: string; resume?: import('../../shared/world-library').WorldRef; select(path?: string): void; quick?: boolean; search: (id: string) => void; label: string; launched: (result: ActionResult) => void; changed: () => void; repairMods?: (path: string) => void; graphics?: () => void }
 
+function ModSources({ session }: { session: GameSession }) {
+  const { luaSources, sourceCounts, worldSourceCounts } = session
+  if (!luaSources && sourceCounts === undefined && worldSourceCounts === undefined && !session.continueBlockedExternal) return null
+  const samples = [['菜单', sourceCounts], ['入场', worldSourceCounts]] as const
+  const workshop = luaSources?.workshop
+  const cache = luaSources?.cache
+  const hasWorkshop = !!(workshop?.mods.length || workshop?.unlistedLines)
+  return <section className="la-sources" data-mod-sources>
+    <h3>运行时 MOD 来源</h3>
+    {session.continueBlockedExternal && <p className="la-external" data-source-stop>
+      <AlertTriangle /> 菜单检测到外部 MOD，已停止自动继续。
+    </p>}
+    {samples.map(([label, report]) => report !== undefined && <p key={label} data-source-counts={label}>
+      <b>{label === '入场' ? '首次入场' : label}采样</b> · {report === null ? '统计不可用' : <>
+        共 {report.total} 项 · 本版缓存 {report.local} · <strong className={report.external ? 'la-external' : ''}>外部 {report.external}</strong> · 未知 {report.unknown}
+      </>}
+    </p>)}
+    {(sourceCounts !== undefined || worldSourceCounts !== undefined) &&
+      <small>一次性采样不覆盖后续读档。外部路径可能来自工坊或其他目录。</small>}
+    {workshop && cache && <>
+      {hasWorkshop && session.source === 'Frozen' && <p className="la-external">
+        <AlertTriangle /> 发现工坊脚本调用。请核对同 ID 的工坊与本版文件是否一致。
+      </p>}
+      {hasWorkshop || !!cache.mods.length || !!cache.unlistedLines ? <details data-lua-sources>
+        <summary>Lua 调用抽查 · 工坊 {workshop.mods.length} 个 ID · 本版缓存 {cache.mods.length} 个 ID</summary>
+        {([['工坊', workshop], ['本版缓存', cache]] as const).map(([label, group]) =>
+          (group.mods.length > 0 || group.unlistedLines > 0) && <div key={label}>
+            <p>{label}{!!group.unlistedLines && ' · 另有 ' + group.unlistedLines + ' 行未列出 ID'}</p>
+            {!!group.mods.length && <code>{group.mods.join(' · ')}</code>}
+          </div>)}
+        <small>仅统计日志中明确的 Lua 文件读写调用，每个来源按 MOD ID 去重。调用路径指向脚本，无法确定读写目标。</small>
+      </details> : <p>未观察到可识别来源的 Lua 文件读写调用。</p>}
+    </>}
+    <small>采样和日志可能遗漏文件。未观察到工坊调用也无法证明所有文件都来自本版缓存。</small>
+  </section>
+}
+
 function StorageWarnings({ report }: { report: NonNullable<GameSession['storageWarnings']> }) {
   const { mods, total, unmatched, omitted } = report
   const selected = mods.filter(m => m.selected).length
@@ -198,6 +235,9 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
           <div><small>文件校验</small><b>{report.source === 'Steam' ? '由 Steam 管理' : report.checkedFiles.toLocaleString() + ' 个文件'}</b></div>
           <div><small>启用 / 安装</small><b>{report.context?.modIds.length ?? '—'} / {report.installedMods} MOD</b></div>
         </div>
+        {report.source === 'Frozen' && report.localModsOnly !== undefined && <p data-guard-source>
+          {report.localModsOnly ? '仅从本版缓存加载 MOD，保留 Steam 登录。缺失项请先在 MOD 中心补齐。'
+            : '显式联机启动参数沿用原有 MOD 来源设置。'}</p>}
         <VramPanel data={report.vram} graphics={graphics} />
         {report.requiresAcknowledgement && report.canLaunch && <label className="la-accept"><input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} />我已核对下方风险，确认按当前配置启动</label>}
         <div className="la-row"><button data-guard-launch className="la-main" disabled={!report.canLaunch || (report.requiresAcknowledgement && !accepted)} onClick={() => void launch()}><Play />{report.resume ? '复检并继续世界' : '复检并启动'}</button>
@@ -277,6 +317,7 @@ export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
             </div>}
             <details><summary>启动前检查范围 · {session.context === 'installed' ? '库存' : session.context === 'server' ? '服务器清单' : '存档清单'} · {session.modIds.length} 个 MOD</summary>
               <code>{session.modIds.join(' → ') || '未确定启用清单'}</code></details>
+            <ModSources session={session} key={session.id} />
           </article>
           <article className="la-card"><h2>日志证据 · {session.evidence.length} 组</h2>
             {!session.evidence.length && !session.storageWarnings && <p>暂未捕获可分类的错误。</p>}

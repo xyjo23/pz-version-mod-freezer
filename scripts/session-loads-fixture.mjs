@@ -36,11 +36,16 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   }
   const legacy = store(1, { summary: '旧版会话记录', worldSeen: true })
   const unknown = store(2, {
-    summary: '未确认进入目标世界', continueRequested: true, vram: null,
+    summary: '未确认进入目标世界', continueBlockedExternal: true, vram: null,
+    sourceCounts: { local: 245, external: 1, unknown: 0, total: 246 },
+    luaSources: { workshop: { mods: [], unlistedLines: 0 }, cache: { mods: [], unlistedLines: 0 } },
     loads: [{ seconds: null, mods: 3, order: 'unknown', entered: false, saveSeen: false, target: 'different' }]
   })
   const recent = store(3, {
     summary: '同一会话两次载入', worldSeen: true, continueRequested: true,
+    sourceCounts: { local: 246, external: 0, unknown: 0, total: 246 },
+    worldSourceCounts: { local: 239, external: 6, unknown: 1, total: 246 },
+    luaSources: { workshop: { mods: modIds.slice(0, 6), unlistedLines: 1 }, cache: { mods: [modIds[6]], unlistedLines: 0 } },
     storageWarnings: { total: 58, unmatched: 2, omitted: 0,
       mods: [{ modId: modIds[0], count: 49, selected: true }, { modId: '[QA] Sample+Addon', count: 7, selected: false }] },
     vram: { totalMiB: 4096, usedMiB: 3260, peakMiB: 3914, samples: 40, sampledAt: new Date(stamp).toISOString() },
@@ -54,6 +59,8 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   const history = await js('window.vault.sessions()')
   assert.deepEqual(history.map(item => item.id), [recent.id, unknown.id, legacy.id])
   assert.deepEqual(history[0].loads, recent.loads)
+  assert.deepEqual(history[0].luaSources, recent.luaSources)
+  assert.deepEqual(history[0].worldSourceCounts, recent.worldSourceCounts)
   assert.deepEqual(history[1].loads, unknown.loads)
   assert.equal(history[2].loads, undefined)
 
@@ -76,16 +83,33 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   assert.match(await js("document.querySelector('[data-session-loads] small').textContent"), /保存日志仅说明开始写入.*重载确认/)
   assert.match(await js("document.querySelector('.la-history article summary').textContent"), /存档清单.*246 个 MOD/)
   await capture('sessions-two-loads')
+  assert.match(await js("document.querySelector('[data-source-counts=菜单]').textContent"), /共 246 项.*本版缓存 246.*外部 0/)
+  assert.match(await js("document.querySelector('[data-source-counts=入场]').textContent"), /首次入场采样.*本版缓存 239.*外部 6.*未知 1/)
+  assert.match(await js("document.querySelector('[data-mod-sources]').textContent"), /发现工坊脚本调用.*无法证明/)
+  assert.ok(await js("!document.querySelector('[data-source-stop]')"))
+  await click('[data-lua-sources] summary')
+  await until("!!document.querySelector('[data-lua-sources][open]')")
+  assert.match(await js("document.querySelector('[data-lua-sources]').textContent"), /工坊 6 个 ID.*本版缓存 1 个 ID.*另有 1 行/)
+  assert.deepEqual(await js("Array.from(document.querySelectorAll('[data-lua-sources] code'), c => c.textContent)"),
+    [modIds.slice(0, 6).join(' · '), modIds[6]])
+  await js("document.querySelector('[data-mod-sources]').scrollIntoView({ block: 'center' })")
+  await capture('sessions-mod-sources')
+  await click('[data-lua-sources] summary')
   await click('[data-storage-warnings] summary')
   await until("!!document.querySelector('[data-storage-warnings][open]')")
   assert.match(await js("document.querySelector('[data-storage-warnings]').textContent"), /58 行.*2 个 ID.*2 行无法唯一匹配/)
   assert.deepEqual(await js("Array.from(document.querySelectorAll('.la-storage-list li'), row => Array.from(row.children, cell => cell.textContent))"),
     [[modIds[0], '清单内', '49 行'], ['[QA] Sample+Addon', '仅库存', '7 行']])
+  await js("document.querySelector('[data-storage-warnings]').scrollIntoView({ block: 'center' })")
   await capture('sessions-storage-warnings')
+  await js("document.querySelector('.la-history').scrollIntoView({ block: 'start' })")
   await click(panel + ' .la-history article:first-child summary')
   assert.equal(await js("document.querySelector('.la-history article details[open] code').textContent"), modIds.join(' → '))
   await click(panel + ' aside button:nth-of-type(2)')
   await until("!!document.querySelector('[data-vram=unknown]')")
+  assert.match(await js("document.querySelector('[data-source-stop]').textContent"), /已停止自动继续/)
+  assert.ok(await js("!document.querySelector('[data-source-counts=入场]')"))
+  assert.match(await js("document.querySelector('[data-mod-sources]').textContent"), /未观察到可识别来源.*无法证明/)
   assert.ok(await js("!document.querySelector('[data-storage-warnings]')"))
   await verifyRows([['载入 1', '耗时未确认', '入场未确认', '保存未确认', '其他世界', 'MOD 3 项 · 顺序未核对']])
   assert.match(await js("document.querySelector('.la-history article').textContent"), /进入世界 · 未确认/)
@@ -93,6 +117,7 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   await click(panel + ' aside button:nth-of-type(3)')
   await until("document.querySelector('.la-history article h2')?.textContent === '旧版会话记录'")
   await verifyRows([])
+  assert.ok(await js("!document.querySelector('[data-mod-sources]')"))
   assert.ok(await js("!document.querySelector('[data-session-loads]')"))
   assert.ok(await js("!document.querySelector('[data-vram]')"))
   assert.match(await js("document.querySelector('.la-history article').textContent"), /进入世界 · 有日志证据/)
@@ -101,5 +126,5 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   await verifyRows(twoLoads)
   for (const [filename, contents] of records) assert.equal(fs.readFileSync(filename, 'utf8'), contents)
   assert.equal(fs.readdirSync(directory).length, records.size)
-  return { loads: 2, orderMismatch: true, saveWarning: true, unconfirmed: true, legacy: true, malformedSkipped: true }
+  return { loads: 2, orderMismatch: true, saveWarning: true, modSources: true, unconfirmed: true, legacy: true, malformedSkipped: true }
 }

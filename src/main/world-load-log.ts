@@ -6,6 +6,7 @@ export const maxWorldLoads = 12
 export function validLoads(session: GameSession) {
   const count = (n: number) => Number.isSafeInteger(n) && n >= 0
   return (session.continueRequested === undefined || typeof session.continueRequested === 'boolean') &&
+    (session.continueBlockedExternal === undefined || typeof session.continueBlockedExternal === 'boolean') &&
     (session.loads === undefined || (Array.isArray(session.loads) && session.loads.length <= maxWorldLoads &&
       session.loads.every(row => row && typeof row.entered === 'boolean' && typeof row.saveSeen === 'boolean' &&
         count(row.mods) && (row.seconds === null || Number.isFinite(row.seconds) && row.seconds >= 0) &&
@@ -46,6 +47,10 @@ export class WorldLoadLog {
     }
     const message = line.replace(/^LOG\s*:\s*(?:General|Lua)\s+f:\d+>\s*/, '')
     if (message === 'PZVAULT_CONTINUE_REQUESTED') this.session.continueRequested = true
+    if (this.session.source === 'Frozen' && this.session.context === 'save' &&
+        /^LOG\s*:\s*(?:General|Lua)\s+f:\d+>\s*PZVAULT_CONTINUE_EXTERNAL_MOD\s*$/.test(line)) {
+      this.session.continueBlockedExternal = true
+    }
     if (/^STATE:\s*exit\s+(?:zombie\.gameStates\.)?MainScreenState\s*$/.test(message)) {
       const loads = this.session.loads ??= []
       if (loads.length >= maxWorldLoads) {
@@ -85,5 +90,6 @@ export class WorldLoadLog {
 }
 
 export function incompleteResume(session: GameSession) {
-  return session.continueRequested && !session.loads?.some(load => load.entered && load.target === 'matched')
+  return session.continueBlockedExternal ||
+    session.continueRequested && !session.loads?.some(load => load.entered && load.target === 'matched')
 }

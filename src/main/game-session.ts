@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import type { GameSession, GameSessionContext, SessionStatus } from '../shared/game-session'
 import { addLimit, SessionLog, type ConsoleSnapshot } from './game-session-log'
+import { validLuaSources, validSourceCounts } from './lua-source-log'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { validStorageWarnings } from './storage-warning-log'
 import { incompleteResume, validLoads } from './world-load-log'
@@ -51,7 +52,8 @@ const valid = (item: Stored, id: string): boolean => {
     [s.version, s.buildId, s.summary, s.suggestion].every(v => typeof v === 'string') &&
     ['starting', 'running', 'normal', 'early-exit', 'launch-failed', 'crash', 'unknown', 'interrupted'].includes(s.status) &&
     [s.modIds, s.limitations].every(items => Array.isArray(items) && items.every(v => typeof v === 'string')) &&
-    validSessionVram(s.vram) && validLoads(s) && validStorageWarnings(s) &&
+    validSessionVram(s.vram) && validLoads(s) && validStorageWarnings(s) && validLuaSources(s.luaSources) &&
+    validSourceCounts(s.sourceCounts) && validSourceCounts(s.worldSourceCounts) &&
     Array.isArray(s.evidence) && s.evidence.every(e => typeof e.message === 'string' && typeof e.count === 'number' &&
       ['memory', 'graphics', 'native', 'lua', 'java', 'fatal', 'error', 'warning'].includes(e.kind) && (e.modId === null || typeof e.modId === 'string')) &&
     (s.comparison === null || (typeof s.comparison.version === 'string' && typeof s.comparison.buildId === 'string' &&
@@ -121,7 +123,9 @@ function describe(session: GameSession, log: SessionLog, outcome?: Completion, j
       : session.worldSeen ? '已观察到进入世界的日志。'
       : session.menuSeen ? '已观察到主菜单状态日志。'
       : session.status === 'running' ? '进程运行中，尚未看到主菜单或世界载入证据。' : '正在等待游戏进程启动。'
-    session.suggestion = '保持启动器运行，退出后可查看会话结论。'
+    session.suggestion = session.continueBlockedExternal
+      ? '菜单检测到本版缓存以外的 MOD，已停止自动继续。请先核对来源，再决定是否手动读档。'
+      : '保持启动器运行，退出后可查看会话结论。'
     return
   }
   if (outcome === 'launch-failed') {
@@ -148,7 +152,9 @@ function describe(session: GameSession, log: SessionLog, outcome?: Completion, j
     session.summary = strongSignal ? '存在严重错误线索，无法确认退出原因。' : '进程已结束，缺少退出码和正常退出线索。'
   }
   if (code === null) addLimit(session, '未取得进程退出码，日志异常不一定导致退出。')
-  if (session.status === 'normal' && incompleteResume(session)) session.summary += '未确认进入所选世界。'
+  if (session.status === 'normal' && incompleteResume(session)) {
+    session.summary += session.continueBlockedExternal ? '自动继续已停止。' : '未确认进入所选世界。'
+  }
   if (session.evidence.length) addLimit(session, '仅汇总本次新增日志中的线索。关联 MOD 来自同一行的已知 ID，不能据此认定责任。')
   if (has('memory')) session.suggestion = '优先核对 JVM 可用内存、系统剩余内存和崩溃报告。'
   else if (has('native') || (code !== null && (code >>> 0) === 0xc0000005)) session.suggestion = '检查 JVM 崩溃报告、显卡驱动与原生扩展。'
@@ -159,6 +165,7 @@ function describe(session: GameSession, log: SessionLog, outcome?: Completion, j
   else if (log.luaFailure === 'linked') session.suggestion = '结合 Lua 调用栈核对关联 MOD 的版本和依赖，使用副本复现。'
   else if (log.luaFailure) session.suggestion = '请结合 Lua 调用栈核对出错的脚本和依赖，当前未定位到关联 MOD。'
   else if (has('graphics')) session.suggestion = '检查游戏纹理压缩、显示分辨率、画质和显存占用。'
+  else if (session.continueBlockedExternal) session.suggestion = '菜单发现本版缓存以外的 MOD。请在 MOD 中心核对来源和同 ID 文件，再试运行副本。'
   else if (incompleteResume(session)) session.suggestion = '请核对读档目标和入场提示。正常退出仅表示进程结束，不能确认本次继续世界成功。'
   else if (session.loads?.some(load => load.order === 'different')) session.suggestion = '日志中的 MOD 加载顺序与启动前清单不符。请先核对所进世界和版本，再检查依赖及同 ID 来源。'
   else if (session.evidence.some(e => /^地图(建筑|房间)编号/.test(e.message))) {

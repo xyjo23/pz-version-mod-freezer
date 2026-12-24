@@ -28,6 +28,11 @@ export type StorageWarnings = {
   mods: { modId: string; selected: boolean; count: number }[]
 }
 
+/** Per-source, per-process evidence. Never persist call sites or file paths. */
+export type LuaSourceGroup = { mods: string[]; unlistedLines: number }
+export type LuaSources = { workshop: LuaSourceGroup; cache: LuaSourceGroup }
+export type SourceCounts = { local: number; external: number; unknown: number; total: number }
+
 export type WorldLoad = {
   seconds: number | null
   entered: boolean
@@ -58,7 +63,13 @@ export type GameSession = {
   /** Only evidence from this process. Older records have no per-load details. */
   loads?: WorldLoad[]
   continueRequested?: boolean
+  continueBlockedExternal?: boolean
   storageWarnings?: StorageWarnings
+  luaSources?: LuaSources
+  /** One menu observation before auto-continue, independent of the Lua samples. */
+  sourceCounts?: SourceCounts | null
+  /** Most recent observed OnGameStart sample, never inferred from menu counts. */
+  worldSourceCounts?: SourceCounts | null
   evidence: SessionEvidence[]
   limitations: string[]
   comparison: {

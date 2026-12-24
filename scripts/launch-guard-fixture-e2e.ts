@@ -95,9 +95,9 @@ const run = async () => {
       starts.push(target)
       return { ok: true, action: 'Launch' as const, message: 'mock', output: '', finishedAt: new Date().toISOString() }
     },
-    integrity: async (options?: { submitSteamValidation?: boolean }) => {
+    integrity: async (options?: { submitSteamValidation?: boolean }, scan?: Parameters<typeof analyzeIntegrity>[1]) => {
       assert.equal(options?.submitSteamValidation, false)
-      return analyzeIntegrity(options)
+      return analyzeIntegrity(options, scan)
     },
     compatibility: analyzeLaunchCompatibility
   }
@@ -154,7 +154,8 @@ const run = async () => {
   await guard.launch(fixed.token, true)
   assert.deepEqual(stages, ['identity', 'integrity', 'compatibility', 'review', 'starting'])
   await assert.rejects(guard.launch(fixed.token, true), /失效/)
-  assert.deepEqual(starts[0].args, ['-cachedir=' + cache])
+  assert.equal(fixed.localModsOnly, true)
+  assert.deepEqual(starts[0].args, ['-cachedir=' + cache, '-modfolders', 'mods'])
   assert.deepEqual(starts[0].session, {
     directory: path.join(userData, 'game-sessions'), context: 'save', contextPath: save,
     modIds: ['Library', 'Addon'], installedIds: ['Addon', 'Library'], monitorVram: true
@@ -166,10 +167,21 @@ const run = async () => {
   busy = false
   assert((await undoModProfile(result.operationId, runtime.processes)).ok)
   assert.equal(await fs.readFile(save, 'utf8'), data)
+  const fakeSaves = path.join(cache, 'Saves')
+  const parked = path.join(cache, 'HiddenSaves')
+  await fs.rename(fakeSaves, parked)
+  try {
+    const inferred = await guard.inspect()
+    assert.equal(inferred.context?.kind, 'server')
+    assert.equal(inferred.localModsOnly, true)
+  } finally { await fs.rename(parked, fakeSaves) }
   const serverReview = await guard.inspect(server)
   assert(serverReview.canLaunch, JSON.stringify(serverReview.findings))
   await guard.launch(serverReview.token, true)
   assert.equal(starts[1].session.context, 'server')
+  // Selecting a server checklist still launches to the local menu.
+  assert.equal(serverReview.localModsOnly, true)
+  assert.deepEqual(starts[1].args, ['-cachedir=' + cache, '-modfolders', 'mods'])
   assert.equal(starts[1].session.contextPath, server)
   const staleIdentity = await guard.inspect(server)
   await write(metadata, JSON.stringify({ ...config, GameJarSHA256: '0'.repeat(64) }))
@@ -212,6 +224,7 @@ const run = async () => {
   await original.launch((await original.inspect()).token, true)
   assert.equal(starts.length, 3)
   assert.equal(starts[2].source, 'Steam')
+  assert.deepEqual(starts[2].args, [])
   assert.equal(starts[2].session.context, 'installed')
   assert.equal(starts[2].session.monitorVram, true)
   console.log('PASS launch guard fixture: scoped checks, consent, stale state, backup/undo, identity, process and mock dispatch')

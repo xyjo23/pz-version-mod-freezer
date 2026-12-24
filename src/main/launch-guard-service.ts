@@ -14,6 +14,7 @@ import { assertPackagesSettled } from './incremental-files'
 import { analyzeIntegrity } from './integrity-service'
 import { ScanDigests } from './scan-digests'
 import { runtimeLaunchArguments } from './runtime-settings'
+import { frozenModLaunch } from './launch-arguments'
 import { probeVram } from './vram-probe'
 import { collectGuardFindings, createGuard } from './launch-guard-policy'
 import { assertGameIdle, isGameRunning } from './launch-guard-process'
@@ -180,16 +181,22 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
     }
   }
   let args: string[] = []
+  let localModsOnly = false
   if (config) {
-    try { args = await runtimeLaunchArguments(app.getPath('userData'), config) }
-    catch (error) { return block('无法应用 Java 内存设置', String(error), '请在维护工具中检查内存设置或恢复游戏默认值。') }
+    try {
+      const runtimeArgs = await runtimeLaunchArguments(app.getPath('userData'), config)
+      const prepared = frozenModLaunch(runtimeArgs, config.CachePath)
+      args = prepared.args
+      localModsOnly = prepared.localModsOnly
+      if (resume && !localModsOnly) return block('单人世界与联机参数冲突', '无法限定此世界的 MOD 来源。', '请检查冻结版的联机启动参数。')
+    } catch (error) { return block('无法应用启动设置', String(error), '请核对启动参数和 Java 内存设置。') }
   }
   const findings = collectGuardFindings(integrity, report, issues, args)
   const review: Review = {
     vram: await probeVram().catch(() => null),
     ...base, sourceLabel: report.sourceLabel, scopeLabel: report.scopeLabel, version, buildId,
     checkedAt: new Date().toISOString(), checkedFiles: integrity.summary.checkedFiles, installedMods: report.summary.installedMods,
-    context, contexts, findings, repair, integrityPath: integrity.reportPath, compatibilityPath: report.reportPath
+    context, contexts, localModsOnly, findings, repair, integrityPath: integrity.reportPath, compatibilityPath: report.reportPath
   }
   const launch: CheckedLaunch = {
     agents, source, executable, steamPath: steam.steamPath, expectedVersion: version, expectedBuildId: buildId,
@@ -234,7 +241,8 @@ const verifyReady = async (runtime: Runtime, target: Target, context: Compatibil
     if (StorageMode === 'ThinReference' && BaseFreezeRoot) await assertPackagesSettled(BaseFreezeRoot)
     const agents = await agentLaunch(app.getPath('userData'), snapshot.config)
     if (agents?.digest !== target.launch.agents?.digest) throw new Error('Java Agent 已变化，请重新检查。')
-    const args = await runtimeLaunchArguments(app.getPath('userData'), snapshot.config)
+    const runtimeArgs = await runtimeLaunchArguments(app.getPath('userData'), snapshot.config)
+    const { args } = frozenModLaunch(runtimeArgs, snapshot.config.CachePath)
     if (fingerprint(args) !== fingerprint(target.launch.args)) throw new Error('Java 内存或启动参数已变化，请重新检查。')
   }
   await assertGameIdle(runtime.processes)

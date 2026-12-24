@@ -1,11 +1,7 @@
 import type { GameSession, StorageWarnings } from '../shared/game-session'
+import { safeSessionModId, sessionModIndex } from './session-mod-id'
 
 const maxMods = 40
-// B42 rejects spaces and punctuation in these IDs. Preserve common MOD names
-// (e.g. "[B42] Writer's Pack (items)+"), but never a path, URL or account ID.
-const safeId = (id: string): boolean => typeof id === 'string' && id.length <= 160 && id.trim() === id &&
-  /^[\p{L}\p{N}_. '\[\]()+-]+$/u.test(id) && /[\p{L}\p{N}]/u.test(id) &&
-  !/\d{16,}|\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(id)
 
 export function validStorageWarnings(session: GameSession): boolean {
   const info = session.storageWarnings
@@ -17,7 +13,7 @@ export function validStorageWarnings(session: GameSession): boolean {
   const seen = new Set<string>()
   let total = info.unmatched + info.omitted
   for (const row of info.mods) {
-    if (!row || Object.keys(row).length !== 3 || !safeId(row.modId) || !count(row.count) || !row.count ||
+    if (!row || Object.keys(row).length !== 3 || !safeSessionModId(row.modId) || !count(row.count) || !row.count ||
       row.selected !== (session.context !== 'installed' && session.modIds.includes(row.modId))) return false
     const key = row.modId.toLowerCase()
     if (seen.has(key)) return false
@@ -28,23 +24,12 @@ export function validStorageWarnings(session: GameSession): boolean {
 }
 
 export class StorageWarningLog {
-  private readonly inventory = new Map<string, string | null>()
+  private readonly inventory: Map<string, string | null>
   private readonly selected: Set<string>
 
   constructor(private readonly session: GameSession, installedIds: string[]) {
     this.selected = new Set(session.context === 'installed' ? [] : session.modIds)
-    // A repeated ID across sources is still one ID. Case variants are
-    // ambiguous, even if the log spelling matches one of the two variants.
-    for (const id of installedIds) {
-      if (!safeId(id)) continue
-      const key = id.toLowerCase()
-      const previous = this.inventory.get(key)
-      this.inventory.set(key, previous === undefined || previous === id ? id : null)
-    }
-    for (const id of this.selected) {
-      const key = id.toLowerCase()
-      if (this.inventory.has(key) && this.inventory.get(key) !== id) this.inventory.set(key, null)
-    }
+    this.inventory = sessionModIndex(installedIds, this.selected)
   }
 
   record(line: string): void {

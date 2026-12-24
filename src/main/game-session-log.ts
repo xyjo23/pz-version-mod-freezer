@@ -5,6 +5,7 @@ import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
 import type { GameSession, SessionEvidence } from '../shared/game-session'
+import { LuaSourceLog } from './lua-source-log'
 import { StorageWarningLog } from './storage-warning-log'
 import { WorldLoadLog } from './world-load-log'
 
@@ -159,6 +160,7 @@ export class SessionLog {
   private readonly session: GameSession
   private readonly loads: WorldLoadLog
   private readonly storage: StorageWarningLog
+  private readonly sources: LuaSourceLog
   crossedAudioFailure = false
   cleanExit = false
   observed = false
@@ -169,6 +171,7 @@ export class SessionLog {
     this.session = session
     this.loads = new WorldLoadLog(session, contextPath)
     this.storage = new StorageWarningLog(session, installedIds)
+    this.sources = new LuaSourceLog(session, installedIds, before.path)
     this.ids = new Map(session.modIds.map(id => [id.toLowerCase(), id]))
     this.inventory = new Map(installedIds.filter(id => /^[\p{L}\p{N}_. -]{1,160}$/u.test(id) && !/\d{16,}/.test(id))
       .map(id => [id.toLowerCase(), id]))
@@ -176,6 +179,7 @@ export class SessionLog {
 
   private line(text: string): void {
     const line = text.slice(0, 8192)
+    if (this.sources.record(line)) return
     this.loads.line(line)
     if (/\bObject tried to call nil in CrossedStopMenuAudio\b/.test(line)) this.crossedAudioFailure = true
     // 42.21 can reach the menu without logging a MainScreenState transition.
@@ -244,6 +248,8 @@ export class SessionLog {
     if (delta.unavailable) addLimit(this.session, '日志曾不可读，无法确认归属的内容已跳过。')
     if (delta.rotated || delta.truncated) {
       this.loads.reset(delta.truncated)
+      delete this.session.sourceCounts
+      delete this.session.worldSourceCounts
       this.decoder = new StringDecoder('utf8')
       this.partial = ''
       this.loaded = false

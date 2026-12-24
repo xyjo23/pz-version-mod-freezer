@@ -40,6 +40,9 @@
 .la-card .la-context select { padding: 4px 0; border: none; font-weight: 650; }
 .la-card details { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 6px; }
 .la-card summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.la-sources { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 8px; }
+.la-sources .la-external { color: var(--tone-warning); }
+.la-sources details { border-top: 0; margin-top: 4px; padding-top: 0; }
 .la-storage-list { margin: 12px 0 0; padding: 0; font-size: 13px; }
 .la-storage-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(4.5em, auto); gap: 12px; padding: 8px 0; align-items: baseline; border-bottom: 1px solid var(--border); }
 .la-storage-list bdi { font-family: Consolas, monospace; overflow-wrap: anywhere; }
