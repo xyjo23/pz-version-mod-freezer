@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.30.0-preview.1 - 2026-12-24
+
+- Limit frozen single-player MOD discovery to the selected cache with the game's `-modfolders mods` option. Keep Steam authentication and leave Steam original and explicit network arguments unchanged. Checking a server list alone does not switch the client to multiplayer.
+- Sample active MOD directories at the menu and on world entry when continuing a world. Stop automatic continuation if the menu reports external directories. Show observed Workshop and local Lua call sites separately in session history.
+- Reuse the current inspection's catalog and game file list for overlap analysis. Limit parallel directory enumeration and keep a fresh integrity pass before launch.
+
 ## 0.29.0-preview.1 - 2026-12-23
 
 - Export one single-player world with its game, frozen MODs, supported settings, heap and integrity manifests to a private `.pzbackup` file. Restore into a new version with file-by-file verification and no automatic launch.
