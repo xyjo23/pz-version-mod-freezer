@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.32.0-preview.1 - 2026-12-24
+
+- Locate the Steam client directly for frozen launches. Wait for Steam before the final verification and repeat verification if another login wait occurs before dispatch.
+- Share script parsing within one inspection, validate effective metadata against discovery and hash large batches of additional catalog files in workers. Each full inspection still reads the baseline files again.
+- Add an optional 4 GiB graphics preset for frozen 42.23 and an independent software rendering switch for the launcher. Record low VRAM headroom in sessions and show recent pressure in the optional overlay.
+
 ## 0.31.0-preview.1 - 2026-12-24
 
 - Verify large full-copy manifests in four worker threads during desktop launch checks. Reopen verified MOD files for catalog analysis and require an exact identity match within the same inspection.
