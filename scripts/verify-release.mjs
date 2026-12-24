@@ -41,7 +41,7 @@ export function verifyRelease(asarPath = defaultArchive) {
   const archive = path.resolve(asarPath)
   const files = listFiles(archive)
   const problems = []
-  const required = new Set(['package.json', 'assets/app-icon.png', 'out/main/index.js', 'out/preload/index.js', 'out/renderer/index.html'])
+  const required = new Set(['package.json', 'assets/app-icon.png', 'out/main/index.js', 'src/main/scan-worker.cjs', 'out/preload/index.js', 'out/renderer/index.html'])
   const read = (file) => asar.extractFile(archive, path.normalize(file), false).toString('utf8')
 
   if (files.has('package.json')) {

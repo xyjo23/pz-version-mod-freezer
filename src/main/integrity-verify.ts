@@ -4,6 +4,7 @@ import path from 'node:path'
 import { setImmediate as yieldLoop } from 'node:timers/promises'
 import { assertSegment, checkedDirectory, inspectPath } from './incremental-files'
 import { sameVersion as stable, type ScanDigests } from './scan-digests'
+import { ScanPool } from './scan-pool'
 
 type ManifestEntry = { relativePath: string; bytes: number; sha256: string }
 export type RootVerification = { checked: number; missing: string[]; changed: string[]; added: string[]; unreadable: string[] }
@@ -11,6 +12,7 @@ type Finding = 'missing' | 'changed' | 'unreadable'
 
 export class MissingManifest extends Error {}
 export class UnsafeIntegrityPath extends Error {}
+export class InterruptedVerification extends Error {}
 
 const key = (file: string) => file.toLowerCase()
 
@@ -126,7 +128,32 @@ export async function verifyRoot(root: string, manifestPath: string, scan?: Scan
       findings[index] = relative ? await verifyFile(path.join(root, relative), row, buffer, kind === 'mods' ? scan : undefined) : 'missing'
     }
   }
-  await Promise.all(Array.from({ length: Math.min(8, rows.length) }, worker))
+  const pool = scan && rows.length >= scan.workerThreshold ? await ScanPool.open(scan) : undefined
+  if (pool && scan) {
+    try {
+      const names: string[] = []
+      const indices: number[] = []
+      for (let i = 0; i < rows.length; i++) {
+        const relative = files.get(key(rows[i].relativePath))
+        if (!relative) { findings[i] = 'missing'; continue }
+        names.push(path.join(root, relative))
+        indices.push(i)
+      }
+      await pool.run(names, true, (index, result) => {
+        const i = indices[index]
+        if (typeof result === 'string') { findings[i] = result; return }
+        if (!result.sha256) throw new Error('缺少文件摘要。')
+        scan.threaded.verified++
+        if (rows[i].sha256 !== result.sha256 || BigInt(rows[i].bytes) !== result.version.size) findings[i] = 'changed'
+        else if (kind === 'mods') scan.remember(names[index], result.version, result.sha256)
+      })
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : '工作线程中断。'
+      throw new InterruptedVerification('文件校验未完成。' + detail + '请确认磁盘可正常读取后重新检查。', { cause: error })
+    } finally { await pool.close() }
+  } else {
+    await Promise.all(Array.from({ length: Math.min(8, rows.length) }, worker))
+  }
   // Changes while hashing must not hide a late addition or removed file.
   const remaining = await inventory(root)
   const baseline = await fs.lstat(manifestPath, { bigint: true }).catch(() => null)

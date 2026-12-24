@@ -7,6 +7,7 @@ import { analyzeJavaArchive, readJavaRuntimeEvidence, selectEffectiveJavaClassOw
 import type { ResolvedMod } from './mod-resolver'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { sameVersion, type ScanDigests } from './scan-digests'
+import { ScanPool } from './scan-pool'
 
 type CatalogOptions = {
   source: ModCatalog['source']
@@ -182,7 +183,7 @@ const logicalCatalogDigest = (game: GameIdentity, javaRuntime: ModCatalog['javaR
   return createHash('sha256').update(JSON.stringify(logical), 'utf8').digest('hex').toUpperCase()
 }
 
-const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buffer[], scan?: ScanDigests): Promise<ModCatalogEntry> => {
+const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buffer[], scan?: ScanDigests, pool?: ScanPool): Promise<ModCatalogEntry> => {
   const catalogId = `mod-${createHash('sha256').update(path.resolve(mod.record.rootPath).toLowerCase(), 'utf8').digest('hex').slice(0, 20)}`
   const skippedLinks: string[] = []
   const unreadable: Array<{ path: string; error: string }> = []
@@ -199,10 +200,31 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buff
 
   const candidates = [...effective.values()].sort((left, right) => left.relativePath.localeCompare(right.relativePath, 'en'))
   const inspected = new Array<ModCatalogFile | null>(candidates.length)
+  if (scan && pool && candidates.length >= 64) {
+    // Only recheck paths hashed during this inspection. Keep any untracked
+    // or changed files on the content-reading path below. Never overlap the
+    // two queues, so outstanding I/O remains bounded.
+    const indices: number[] = []
+    for (let i = 0; i < candidates.length; i++) if (scan.has(candidates[i].sourcePath)) indices.push(i)
+    await pool.run(indices.map(i => candidates[i].sourcePath), false, (index, result) => {
+      const i = indices[index]
+      const candidate = candidates[i]
+      if (typeof result === 'string') { scan.invalidate(); return }
+      const sha256 = scan.take(candidate.sourcePath, result.version)
+      if (!sha256) { scan.invalidate(); return }
+      scan.threaded.catalog++
+      inspected[i] = {
+        ...candidate, sha256, bytes: Number(result.version.size), modifiedAt: catalogTimestamp(result.version.mtimeNs),
+        kind: classifyFile(candidate.relativePath)
+      }
+    })
+    scan.assertStable()
+  }
   let next = 0
   const worker = async (buffer: Buffer) => {
     while (next < candidates.length) {
       const index = next++
+      if (inspected[index]) continue
       const candidate = candidates[index]
       const verified = scan?.has(candidate.sourcePath)
       try {
@@ -315,9 +337,13 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
   const javaRuntime = options.gamePath ? await readJavaRuntimeEvidence(options.gamePath) : null
   const mods: ModCatalogEntry[] = []
   const buffers = Array.from({ length: 8 }, () => Buffer.allocUnsafe(256 * 1024))
-  for (const mod of [...options.mods].sort((left, right) => left.record.rootPath.localeCompare(right.record.rootPath, 'en'))) {
-    mods.push(await buildEntry(mod, options.game.version, buffers, options.scan))
-  }
+  const scan = options.scan
+  const pool = scan && scan.pending >= scan.workerThreshold ? await ScanPool.open(scan) : undefined
+  try {
+    for (const mod of [...options.mods].sort((left, right) => left.record.rootPath.localeCompare(right.record.rootPath, 'en'))) {
+      mods.push(await buildEntry(mod, options.game.version, buffers, scan, pool))
+    }
+  } finally { await pool?.close() }
   const candidates = mods.filter((mod) => !mod.version.resolutionIssue)
   const byModId = mapIndex(candidates.map((mod) => [mod.modId, mod.catalogId]))
   const byWorkshopId = mapIndex(mods.map((mod) => [mod.workshopId, mod.catalogId]))
@@ -370,6 +396,8 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
     },
     indexes,
     methodology: [
+      ...(scan?.threaded.catalog ? ['工作线程再次打开并复核本轮已校验的文件 ' + scan.threaded.catalog + ' 个。'] : []),
+      ...(scan?.threaded.fallbacks ? ['工作线程未能启动，已使用常规逐文件检查。'] : []),
       'B42 普通模式按 common 和最高可用版本层识别 MOD。仅根目录的旧版保留在清单中，不计入可用 ID、重复来源或依赖关系。',
       '后加载版本层覆盖 common 同路径文件；覆盖关系逐项保留。',
       '每个有效普通文件都在大小和修改时间稳定的窗口内计算 SHA-256。',

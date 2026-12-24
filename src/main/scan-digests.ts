@@ -1,7 +1,7 @@
 import type { BigIntStats } from 'node:fs'
 import path from 'node:path'
 
-type FileVersion = Pick<BigIntStats, 'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs' | 'birthtimeNs' | 'nlink' | 'mode'>
+export type FileVersion = Pick<BigIntStats, 'dev' | 'ino' | 'size' | 'mtimeNs' | 'ctimeNs' | 'birthtimeNs' | 'nlink' | 'mode'>
 
 export const sameVersion = (a: FileVersion, b: FileVersion): boolean =>
   a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs &&
@@ -16,7 +16,13 @@ export class ScanDigests {
   private bytes = 0
   private invalid = false
 
-  remember(file: string, stats: BigIntStats, sha256: string): void {
+  // Electron 33 has a substantially higher per-file async cost than standalone
+  // Node. Avoid worker startup on small scans and on the standalone CLI.
+  constructor(readonly workerThreshold = process.versions.electron ? 4096 : Infinity) {}
+  readonly threaded = { verified: 0, catalog: 0, fallbacks: 0 }
+  get pending() { return this.rows.size }
+
+  remember(file: string, stats: FileVersion, sha256: string): void {
     const { dev, ino, size, mtimeNs, ctimeNs, birthtimeNs, nlink, mode } = stats
     // Do not attempt to reuse digests on filesystems with no file ID or change timestamp.
     if (!ino || !ctimeNs || !nlink) return
@@ -43,7 +49,7 @@ export class ScanDigests {
 
   // Called after opening the file for reading. A mismatch invalidates this
   // inspection even if another read would now succeed with different bytes.
-  take(file: string, stats: BigIntStats): string | undefined {
+  take(file: string, stats: FileVersion): string | undefined {
     const proof = this.rows.get(file)
     if (!proof) return
     this.rows.delete(file)

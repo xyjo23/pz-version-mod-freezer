@@ -1,7 +1,7 @@
 {
   "name": "pz-vault-launcher",
   "productName": "Project Zomboid Vault",
-  "version": "0.30.0-preview.1",
+  "version": "0.31.0-preview.1",
   "nexusApplication": null,
   "description": "A modern desktop launcher for isolated Project Zomboid environments.",
   "main": "./out/main/index.js",
@@ -102,6 +102,7 @@
     },
     "files": [
       "out/main/index.js",
+      "src/main/scan-worker.cjs",
       "out/preload/index.js",
       "out/renderer/index.html",
       "out/renderer/assets/**/*",

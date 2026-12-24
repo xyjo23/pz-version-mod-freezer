@@ -5,8 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { MissingManifest, parseManifest, UnsafeIntegrityPath, verifyRoot } from './integrity-verify'
+import { Worker } from 'node:worker_threads'
+import { InterruptedVerification, MissingManifest, parseManifest, UnsafeIntegrityPath, verifyRoot } from './integrity-verify'
 import { ScanDigests } from './scan-digests'
+import { ScanPool } from './scan-pool'
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const header = '\uFEFF"RelativePath","Length","SHA256"\r\n'
@@ -186,4 +188,121 @@ test('开始计算后清单被更换，拒绝以旧基线报告通过', async t 
     return open(name, flags)
   })
   await assert.rejects(verify(), UnsafeIntegrityPath)
+})
+
+test('线程校验与常规模式按同一顺序汇总，跨批读取和同长硬链接修改都逐字节检查', async t => {
+  const { root, manifest, base, write, verify } = await setup(t)
+  const large = 'a'.repeat(1024 * 1024 + 1)
+  const file = await write('core.jar', large)
+  const alias = path.join(base, 'alias')
+  await fs.link(file, alias)
+  const before = await fs.stat(file)
+  const names = Array.from({ length: 66 }, (_, i) => '中文/' + i + '.lua')
+  await write('empty', '')
+  await write('extra')
+  for (const [i, name] of names.entries()) await write(name, i % 13 ? 'ok' : 'no')
+  await fs.writeFile(manifest, header + row('core.jar', large) + row('empty', '') + row('missing') + names.map(name => row(name)).join(''))
+  const scan = new ScanDigests(1)
+  const result = await verifyRoot(root, manifest, scan)
+  assert.deepEqual(result, await verify())
+  assert.deepEqual(scan.threaded, { verified: names.length + 2, catalog: 0, fallbacks: 0 })
+  assert.equal(scan.pending, scan.threaded.verified - result.changed.length)
+  assert.equal(scan.has(file), true)
+  assert.equal(scan.has(path.join(root, names[0])), false)
+  await fs.writeFile(alias, large.slice(0, -1) + 'b')
+  await fs.utimes(file, before.atime, before.mtime)
+  const next = new ScanDigests(1)
+  assert.deepEqual((await verifyRoot(root, manifest, next, 'game')).changed, ['core.jar', ...result.changed])
+  assert.equal(next.threaded.verified, names.length + 2)
+  assert.equal(next.pending, 0)
+  assert.equal(next.gameContains(root, 'extra'), true)
+})
+
+test('线程不可启动时完整降级，处理文件时无响应、中断或批次异常则拒绝放行', { timeout: 10_000 }, async t => {
+  const { root, base, manifest, write } = await setup(t)
+  await write('test.lua', 'no')
+  await fs.writeFile(manifest, header + row('test.lua'))
+  const worker = path.join(base, 'worker.cjs')
+  const open = ScanPool.open
+  t.mock.method(ScanPool, 'open', (scan: ScanDigests) => open(scan, worker, 200))
+  const fallback = new ScanDigests(1)
+  assert.deepEqual((await verifyRoot(root, manifest, fallback)).changed, ['test.lua'])
+  assert.deepEqual(fallback.threaded, { verified: 0, catalog: 0, fallbacks: 1 })
+  for (const failure of ['undefined', 'process.exit(2)', 'parentPort.postMessage([])', 'parentPort.postMessage([""])']) {
+    await fs.writeFile(worker, [
+      "const { parentPort } = require('node:worker_threads')",
+      'parentPort.on("message", ({files}) => files.length ? ' + failure + ' : parentPort.postMessage([]))'
+    ].join('\n'))
+    const scan = new ScanDigests(1)
+    await assert.rejects(verifyRoot(root, manifest, scan), InterruptedVerification)
+    assert.equal(scan.threaded.fallbacks, 0)
+  }
+})
+
+test('线程返回等长批次也需逐项验证状态、八个版本字段和不同阶段所需的摘要', async t => {
+  const { base } = await setup(t)
+  const worker = path.join(base, 'bad-row.cjs')
+  await fs.writeFile(worker, [
+    "const { parentPort } = require('node:worker_threads')",
+    'const version = {dev:1n, ino:2n, size:3n, mtimeNs:4n, ctimeNs:5n, birthtimeNs:6n, nlink:1n, mode:7n}',
+    'const valid = {version, sha256:"a".repeat(64)}',
+    'const cases = {status:"ok", empty:null, badType:{...valid, version:{...version, ino:2}},',
+    '  short:{version, sha256:"a"}, hex:{version, sha256:"g".repeat(64)}, absent:{version, sha256:null}, valid}',
+    'parentPort.on("message", ({files}) => parentPort.postMessage(files.map(id => cases[id])))'
+  ].join('\n'))
+  const pool = await ScanPool.open(new ScanDigests(1), worker)
+  assert(pool)
+  try {
+    let accepted = 0
+    for (const id of ['status', 'empty', 'badType', 'short', 'hex', 'absent', 'valid']) {
+      const hashing = id !== 'valid'
+      await assert.rejects(pool.run([hashing ? 'valid' : 'absent', id], hashing, () => { accepted++ }), /结果格式错误/)
+    }
+    assert.equal(accepted, 0)
+  } finally { await pool.close() }
+})
+
+test('实际文件进度延长等待，关闭线程长时间未完成时检查仍能返回', { timeout: 6000 }, async t => {
+  const { base } = await setup(t)
+  const worker = path.join(base, 'slow.cjs')
+  await fs.writeFile(worker, [
+    "const { parentPort } = require('node:worker_threads')",
+    'parentPort.on("message", ({files}) => {',
+    '  if (!files.length) return parentPort.postMessage([])',
+    '  let progress = 0',
+    '  const timer = setInterval(() => {',
+    '    if (++progress <= 4) return parentPort.postMessage(progress)',
+    '    clearInterval(timer)',
+    '    parentPort.postMessage(["missing"])',
+    '  }, 100)',
+    '})'
+  ].join('\n'))
+  const pool = await ScanPool.open(new ScanDigests(1), worker, 350)
+  assert(pool)
+  try {
+    const results: unknown[] = []
+    await pool.run(['slow'], true, (_, row) => results.push(row))
+    assert.deepEqual(results, ['missing'])
+    const terminate = Worker.prototype.terminate
+    t.mock.method(Worker.prototype, 'terminate', function (this: Worker) {
+      void terminate.call(this)
+      return new Promise<number>(() => {})
+    })
+  } finally { await pool.close() }
+})
+
+test('即使枚举完成后路径变成目录联接，线程也拒绝读取目标内容', async t => {
+  const { base, root } = await setup(t)
+  const outside = path.join(base, 'other')
+  await fs.mkdir(outside)
+  await fs.writeFile(path.join(outside, 'file'), 'content')
+  const link = path.join(root, 'link')
+  await fs.symlink(outside, link, 'junction')
+  const pool = await ScanPool.open(new ScanDigests(1))
+  assert(pool)
+  try {
+    const results: unknown[] = []
+    await pool.run([path.join(link, 'file'), path.join(root, 'gone')], true, (index, result) => { results[index] = result })
+    assert.deepEqual(results, ['unreadable', 'missing'])
+  } finally { await pool.close() }
 })

@@ -24,6 +24,7 @@ async function fixture(t, changes = {}) {
     'package.json': JSON.stringify(project),
     'assets/app-icon.png': 'icon',
     'out/main/index.js': 'main',
+    'src/main/scan-worker.cjs': 'worker',
     'out/preload/index.js': 'preload',
     'out/renderer/index.html': '<script src="./assets/index-ab42.js"></script><link href="./assets/index-cd91.css">',
     'out/renderer/assets/index-ab42.js': 'renderer',
@@ -53,6 +54,11 @@ test('valid production archive passes the programmatic, afterPack and CLI checks
   assert.doesNotThrow(() => afterPack({ appOutDir }))
   const result = spawnSync(process.execPath, [verifier, archive], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
+})
+
+test('a release missing the scan worker is rejected', async t => {
+  const { archive } = await fixture(t, { 'src/main/scan-worker.cjs': null })
+  assert.throws(() => verifyRelease(archive), /Missing: src\/main\/scan-worker\.cjs/)
 })
 
 test('reports the historical class-smoke, e2e and regression leaks together', async (t) => {

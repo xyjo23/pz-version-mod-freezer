@@ -11,7 +11,7 @@ import { atomicWriteJsonIfChanged } from './safe-write'
 import { detectSteamInstallation, validateSteamGame } from './steam-service'
 import { getSnapshot } from './vault-service'
 import { managedNativeExclusions } from './experimental-agents'
-import { MissingManifest, UnsafeIntegrityPath, verifyRoot, type RootVerification } from './integrity-verify'
+import { InterruptedVerification, MissingManifest, UnsafeIntegrityPath, verifyRoot, type RootVerification } from './integrity-verify'
 
 type ReferenceVerification = { missing: string[]; changed: string[]; metadataDrift: string[]; checkedFiles: number }
 
@@ -170,6 +170,8 @@ const analyzeFullVersion = async (config: FreezeConfig, scan?: ScanDigests): Pro
         findings.push(finding('baseline-empty-game', 'unknown', 'unverified', 'baseline', '游戏基线清单为空', '游戏 SHA-256 清单没有任何文件记录。', '即使目录当前也为空，这份清单仍不足以证明存在一个完整可启动的游戏版本。', '从可信 Steam 安装或完整冻结版本重新创建该版本。', 'FULL-GAME-BASELINE-NONEMPTY', [target.manifest, target.root]))
       }
     } catch (error) {
+      // Do not schedule another root or a catalog scan after a stalled read.
+      if (error instanceof InterruptedVerification) throw error
       if (error instanceof MissingManifest) {
         findings.push(finding(`baseline-missing-${target.category}`, 'unknown', 'unverified', 'baseline', `${target.label}基线清单缺失`, target.manifest, `无法证明${target.label}内容是否仍为冻结时状态。`, '恢复清单文件，或从可信来源重新创建该冻结版本。', 'FULL-BASELINE-PRESENT', [target.manifest]))
         continue
@@ -231,10 +233,13 @@ export const analyzeIntegrity = async (options: { submitSteamValidation?: boolea
     }
     if (!snapshot.config) throw new Error(snapshot.issue ?? '当前冻结版本没有可读取的元数据。')
     const analyzed = snapshot.config.StorageMode === 'ThinReference' ? await analyzeThinVersion(snapshot.config) : await analyzeFullVersion(snapshot.config, scan)
+    if (scan?.threaded.verified) methodology.push('工作线程实际计算 SHA-256 的文件数为 ' + scan.threaded.verified + '。')
+    if (scan?.threaded.fallbacks) methodology.push('工作线程未能启动，已使用常规逐文件检查。')
     analyzed.findings.sort((left, right) => severityRank[left.severity] - severityRank[right.severity] || left.title.localeCompare(right.title, 'zh-CN'))
     const verdict = reportVerdict(analyzed.findings)
     return persist({ schemaVersion: 1, generatedAt, source, sourceLabel, plainSummary: plainIntegritySummary(verdict, analyzed.summary), reportPath: null, verdict, storageMode: snapshot.config.StorageMode, methodology, limitations, summary: analyzed.summary, findings: analyzed.findings, rawOutput: analyzed.rawOutput }, outputRoot)
   } catch (error) {
+    if (error instanceof InterruptedVerification) throw error
     const message = error instanceof Error ? error.message : '完整性分析失败。'
     const summary: IntegrityReport['summary'] = { checkedFiles: 0, missingFiles: 0, changedFiles: 0, addedFiles: 0, unreadableFiles: 0, brokenReferences: 0, findings: 1 }
     return persist({ schemaVersion: 1, generatedAt, source, sourceLabel, plainSummary: `无法完成分析：${message}`, reportPath: null, verdict: 'unknown', storageMode: snapshot.config?.StorageMode, methodology, limitations: [...limitations, '分析过程没有完成，因此不能把该结果解释为“通过”或“损坏”。'], summary, findings: [finding('integrity-unavailable', 'unknown', 'unverified', 'baseline', '无法形成完整性结论', message, '本次分析没有覆盖全部目标文件。', '按错误提示恢复路径、清单或权限后重新分析。', 'ANALYSIS-COMPLETE', [snapshot.issue ?? message])], rawOutput: message }, outputRoot)
