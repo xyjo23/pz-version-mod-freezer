@@ -1,3 +1,4 @@
+import { finishScanReads } from './scan-activity'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 
@@ -274,7 +275,7 @@ const readAndAnalyze = async (source: LuaSource): Promise<FileAnalysis> => {
 }
 
 export const analyzeLuaSemantics = async (sources: LuaSource[]): Promise<LuaSemanticResult> => {
-  const analyses = await Promise.all(sources.map(readAndAnalyze))
+  const analyses = await finishScanReads(sources.map(readAndAnalyze))
   const evidence: string[] = []
   if (analyses.some((analysis) => !analysis.complete)) {
     for (const analysis of analyses.filter((entry) => !entry.complete)) evidence.push(`${analysis.modId}：${analysis.errors.join('；')}`)

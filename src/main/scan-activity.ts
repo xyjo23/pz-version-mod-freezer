@@ -36,6 +36,27 @@ export const scanProgress: Progress = stage => activity.getStore()?.progress(sta
 export const scanCounts = (done: number, total: number) => activity.getStore()?.counts(done, total)
 export const assertScanActive = () => activity.getStore()?.check()
 
+// A plain Promise.all rejects on the first failure. Other disk requests in
+// that batch must finish before watchScan can release the library lock.
+export async function finishScanReads<T>(reads: readonly (T | Promise<T>)[]): Promise<T[]> {
+  const results = await Promise.allSettled(reads)
+  return results.map(result => {
+    if (result.status === 'rejected') throw result.reason
+    return result.value
+  })
+}
+
+export async function mapScanReads<T, U>(items: readonly T[], read: (item: T) => Promise<U>): Promise<U[]> {
+  const values: U[] = []
+  for (let i = 0; i < items.length; i += 16) {
+    assertScanActive()
+    values.push(...await finishScanReads(items.slice(i, i + 16).map(async item => read(item))))
+    assertScanActive()
+    scanProgress()
+  }
+  return values
+}
+
 // Wrap inspections only. This deadline must never race a game dispatch,
 // Steam login, or the application of a reviewed repair.
 export async function watchScan<T>(inspect: () => Promise<T>, control?: {

@@ -4,7 +4,7 @@ import test, { type TestContext } from 'node:test'
 import type { LaunchGuardFinding, LaunchGuardReport, ScanStatus } from '../shared/launch-guard'
 import type { CompatibilityContext, CompatibilityIssue, IntegrityFinding } from '../shared/types'
 import { collectGuardFindings, createGuard } from './launch-guard-policy'
-import { assertScanActive, assertScanDrained, bindScanProgress, isScanDraining, scanCounts, scanProgress, trackScanDrain } from './scan-activity'
+import { assertScanActive, assertScanDrained, bindScanProgress, isScanDraining, mapScanReads, scanCounts, scanProgress, trackScanDrain } from './scan-activity'
 
 const context: CompatibilityContext = {
   kind: 'save', path: 'fixture', name: 'save', modIds: ['Addon'], workshopIds: [], missingModIds: [], missingWorkshopIds: []
@@ -331,4 +331,30 @@ test('仅可取消当前检查，复检取消时拒绝迟到结果且不能复�
   await assert.rejects(api.launch(review.token, true), /失效/)
   assert.equal(state.dispatched, 0)
   assert((await api.inspect()).canLaunch)
+})
+
+test('取消时同批剩余读取仍持有独占锁，后续批次停止派发', async () => {
+  let releaseFirst!: () => void, releaseLast!: () => void
+  const first = new Promise<void>(resolve => { releaseFirst = resolve })
+  const last = new Promise<void>(resolve => { releaseLast = resolve })
+  const started: number[] = []
+  const { api, notices } = setup(undefined, async () => {
+    await mapScanReads(Array.from({ length: 64 }, (_, i) => i), async i => {
+      started.push(i)
+      if (i === 0) await first
+      if (i === 1) await last
+      assertScanActive()
+    })
+  })
+  const inspect = api.inspect()
+  assert.equal(await api.cancelScan!(notices.at(-1)!.id), true)
+  await assert.rejects(inspect, /已取消/)
+  releaseFirst()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.throws(assertScanDrained, /等待磁盘/)
+  releaseLast()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assertScanDrained()
+  assert.equal(started.length, 16)
+  assert.deepEqual(await mapScanReads([3, 1, 2], async n => n * 2), [6, 2, 4])
 })

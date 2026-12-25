@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { promises as fs, type BigIntStats } from 'node:fs'
 import { sameVersion } from './scan-digests'
-import { assertScanActive, scanProgress } from './scan-activity'
+import { assertScanActive, finishScanReads, scanProgress } from './scan-activity'
 
 export type ScriptSemanticStatus = 'script-definition-conflict' | 'script-definitions-identical' | 'script-definitions-disjoint' | 'script-unparsed'
 
@@ -274,7 +274,7 @@ const readAndParse = async (source: ScriptSource, inspection?: ScriptInspection)
 }
 
 export const analyzeScriptSemantics = async (sources: ScriptSource[], inspection?: ScriptInspection): Promise<ScriptSemanticResult> => {
-  const parsed = await Promise.all(sources.map(source => readAndParse(source, inspection)))
+  const parsed = await finishScanReads(sources.map(source => readAndParse(source, inspection)))
   if (parsed.some((entry) => !entry.complete)) {
     return {
       status: 'script-unparsed',
@@ -315,7 +315,7 @@ export const analyzeScriptCollection = async (sources: ScriptSource[], inspectio
   for (let index = 0; index < sources.length; index += 64) {
     assertScanActive()
     const batch = sources.slice(index, index + 64)
-    parsed.push(...await Promise.all(batch.map(async (source) => ({ source, result: await readAndParse(source, inspection?.has(source) ? inspection : undefined) }))))
+    parsed.push(...await finishScanReads(batch.map(async (source) => ({ source, result: await readAndParse(source, inspection?.has(source) ? inspection : undefined) }))))
     assertScanActive()
     scanProgress('scripts')
   }

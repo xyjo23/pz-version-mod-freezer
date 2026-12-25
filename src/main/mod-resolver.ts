@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { CompatibilityModRecord, ModSummary } from '../shared/types'
 import { modVersionIssue, parseVersion } from '../shared/mod-sources'
 import { checkedDirectory, inspectPath } from './incremental-files'
-import { assertScanActive, scanProgress } from './scan-activity'
+import { assertScanActive, finishScanReads, scanProgress } from './scan-activity'
 export { gameVersionKey, modVersionIssue } from '../shared/mod-sources'
 
 type ModInfo = Record<string, string[]>
@@ -173,7 +173,7 @@ export const discoverProjectMods = async (projectPath: string, workshopId: strin
   if (!existsSync(modsPath)) return []
   const entries = await fs.readdir(modsPath, { withFileTypes: true })
   if (strict && entries.some(e => e.isSymbolicLink())) throw new Error('工坊项目存在链接，请使用完整启动检查。')
-  return Promise.all(entries.filter((entry) => entry.isDirectory()).map((entry) =>
+  return finishScanReads(entries.filter((entry) => entry.isDirectory()).map((entry) =>
     resolveModRoot(path.join(modsPath, entry.name), targetVersion, workshopId, 'Workshop', workshopId, strict)
   ))
 }
@@ -197,7 +197,7 @@ const directoryEntries = async (rootPath: string): Promise<import('node:fs').Dir
 export const discoverWorkshopMods = async (workshopPath: string | null, targetVersion: string): Promise<ResolvedMod[]> => {
   if (!workshopPath || !existsSync(workshopPath)) return []
   const projects = await fs.readdir(workshopPath, { withFileTypes: true })
-  const groups = await Promise.all(projects.filter((entry) => entry.isDirectory()).map((entry) =>
+  const groups = await finishScanReads(projects.filter((entry) => entry.isDirectory()).map((entry) =>
     discoverProjectMods(path.join(workshopPath, entry.name), entry.name, targetVersion)
   ))
   return groups.flat()

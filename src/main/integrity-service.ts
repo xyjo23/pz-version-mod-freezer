@@ -7,7 +7,7 @@ import { app } from 'electron'
 import type { AnalysisConfidence, CompatibilitySeverity, FreezeConfig, IntegrityFinding, IntegrityReport, ReferencedModRoot } from '../shared/types'
 import { readGameIdentity } from './game-identity'
 import type { ScanDigests } from './scan-digests'
-import { assertScanActive, scanProgress } from './scan-activity'
+import { assertScanActive, finishScanReads, scanProgress } from './scan-activity'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { detectSteamInstallation, validateSteamGame } from './steam-service'
 import { getSnapshot } from './vault-service'
@@ -67,7 +67,7 @@ const verifyReferencedMod = async (mod: ReferencedModRoot): Promise<ReferenceVer
 
   if (mod.linkMode === 'junction') {
     try {
-      const [sourceRealPath, targetRealPath] = await Promise.all([fs.realpath(mod.sourcePath), fs.realpath(mod.targetPath)])
+      const [sourceRealPath, targetRealPath] = await finishScanReads([fs.realpath(mod.sourcePath), fs.realpath(mod.targetPath)])
       if (path.resolve(sourceRealPath).toLowerCase() !== path.resolve(targetRealPath).toLowerCase()) changed.push(`${mod.name}：目录连接指向了其他位置`)
       return { missing, changed, metadataDrift, checkedFiles: 1 }
     } catch {
@@ -76,7 +76,7 @@ const verifyReferencedMod = async (mod: ReferencedModRoot): Promise<ReferenceVer
     }
   }
 
-  const [sourceFiles, targetFiles] = await Promise.all([collectRelativeFiles(mod.sourcePath), collectRelativeFiles(mod.targetPath)])
+  const [sourceFiles, targetFiles] = await finishScanReads([collectRelativeFiles(mod.sourcePath), collectRelativeFiles(mod.targetPath)])
   const targetByKey = new Map(targetFiles.map((file) => [file.replace(/\\/g, '/').toLowerCase(), file]))
   const sourceKeys = new Set(sourceFiles.map((file) => file.replace(/\\/g, '/').toLowerCase()))
   for (const targetFile of targetFiles) if (!sourceKeys.has(targetFile.replace(/\\/g, '/').toLowerCase())) changed.push(`${mod.name}：目标多出 ${targetFile}`)
@@ -85,7 +85,7 @@ const verifyReferencedMod = async (mod: ReferencedModRoot): Promise<ReferenceVer
   for (let index = 0; index < sourceFiles.length; index += 32) {
     assertScanActive()
     scanProgress('mods')
-    await Promise.all(sourceFiles.slice(index, index + 32).map(async (sourceFile) => {
+    await finishScanReads(sourceFiles.slice(index, index + 32).map(async (sourceFile) => {
       const targetFile = targetByKey.get(sourceFile.replace(/\\/g, '/').toLowerCase())
       if (!targetFile) {
         missing.push(`${mod.name}：目标缺少 ${sourceFile}`)
@@ -94,7 +94,7 @@ const verifyReferencedMod = async (mod: ReferencedModRoot): Promise<ReferenceVer
       const sourcePath = path.join(mod.sourcePath, sourceFile)
       const targetPath = path.join(mod.targetPath, targetFile)
       try {
-        const [sourceStats, targetStats] = await Promise.all([fs.stat(sourcePath), fs.stat(targetPath)])
+        const [sourceStats, targetStats] = await finishScanReads([fs.stat(sourcePath), fs.stat(targetPath)])
         const isSameFile = Boolean(sourceStats.ino && targetStats.ino && sourceStats.dev === targetStats.dev && sourceStats.ino === targetStats.ino)
         if (isSameFile) {
           linkedFiles += 1

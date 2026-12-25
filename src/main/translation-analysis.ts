@@ -1,3 +1,4 @@
+import { finishScanReads } from './scan-activity'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
@@ -41,7 +42,7 @@ const translationEntries = async (filePath: string): Promise<Map<string, string>
 }
 
 export const analyzeTranslationSemantics = async (files: string[]): Promise<TranslationSemanticResult> => {
-  const parsed = await Promise.all(files.map(translationEntries))
+  const parsed = await finishScanReads(files.map(translationEntries))
   if (parsed.some((entries) => entries === null)) return { status: 'unparsed', evidence: ['至少一个翻译文件无法解析为 JSON 或键值表。'] }
   const valuesByKey = new Map<string, Set<string>>()
   for (const entries of parsed as Map<string, string>[]) for (const [key, value] of entries) {

@@ -20,7 +20,7 @@ import type {
 import { readGameIdentity } from './game-identity'
 import { buildModCatalog, persistModCatalog } from './mod-catalog'
 import type { ScanDigests } from './scan-digests'
-import { assertScanActive, scanProgress } from './scan-activity'
+import { assertScanActive, finishScanReads, mapScanReads, scanProgress } from './scan-activity'
 import { groupModCandidates } from './mod-sources'
 import { analyzeMapDiagnostics } from './map-diagnostics'
 import { AnimationIndex } from './animation-diagnostics'
@@ -178,7 +178,7 @@ const buildContexts = async (
   installedWorkshopIds: Set<string>,
 ): Promise<{ saves: CompatibilityContext[]; servers: CompatibilityContext[] }> => {
   const saveFiles = await findFiles(path.join(cachePath, 'Saves'), 'mods.txt', 4)
-  const saveStats = await Promise.all(saveFiles.map(async (filePath) => ({ filePath, stats: await fs.stat(filePath) })))
+  const saveStats = await mapScanReads(saveFiles, async filePath => ({ filePath, stats: await fs.stat(filePath) }))
   checkpoint()
   saveStats.sort((left, right) => right.stats.mtimeMs - left.stats.mtimeMs || left.filePath.localeCompare(right.filePath))
   const saves: CompatibilityContext[] = []
@@ -200,7 +200,7 @@ const buildContexts = async (
   const serverFiles = existsSync(serverRoot)
     ? (await fs.readdir(serverRoot, { withFileTypes: true })).filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.ini')).map((entry) => path.join(serverRoot, entry.name))
     : []
-  const servers = await Promise.all(serverFiles.map(async (filePath): Promise<CompatibilityContext> => {
+  const servers = await mapScanReads(serverFiles, async (filePath): Promise<CompatibilityContext> => {
     const raw = await fs.readFile(filePath, 'utf8')
     checkpoint()
     const modIds = parseIniList(raw, 'Mods') ?? []
@@ -216,7 +216,7 @@ const buildContexts = async (
       missingModIds: modIds.filter((id) => !installedModIds.has(id)),
       missingWorkshopIds: workshopIds.filter((id) => !installedWorkshopIds.has(id))
     }
-  }))
+  })
   return { saves, servers }
 }
 
@@ -314,11 +314,11 @@ const analyzeFiles = async (
   const overlapOwners = [...owners.values()].filter((owner) => owner.modIds.size > 1)
   const allOverlaps: FileOverlap[] = []
   for (let index = 0; index < overlapOwners.length; index += 16) {
-    allOverlaps.push(...await Promise.all(overlapOwners.slice(index, index + 16).map(async (owner): Promise<FileOverlap> => {
+    allOverlaps.push(...await finishScanReads(overlapOwners.slice(index, index + 16).map(async (owner): Promise<FileOverlap> => {
       const classification = classifyFile(owner.displayPath)
       let contentIdentical: boolean | null = null
       try {
-        const hashes = await Promise.all(owner.entries.map(entry => entry.sha256 ?? hashFile(entry.filePath)))
+        const hashes = await finishScanReads(owner.entries.map(entry => entry.sha256 ?? hashFile(entry.filePath)))
         contentIdentical = hashes.length === owner.modIds.size && new Set(hashes).size === 1
       } catch {
         assertScanActive()
