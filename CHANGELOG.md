@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.48.0 - 2026-12-25
+
+- Add skippable first-run guidance with four routes, Steam detection, library selection and explicit save protection preferences. Returning users can reopen the guide from Help.
+- Reorganize the help topics and MOD download workspace. Show the active environment in the sidebar and allow failed environment checks to be retried.
+- Include project and third-party notices in both Windows distributions and verify their contents alongside the app archive.
+- Consolidate the local preview milestones since the public 0.9.3 release. See [Windows release notes](RELEASE_NOTES_0.48.0.md).
+
 ## 0.47.0-preview.1 - 2026-12-25
 
 This local preview combines nine milestones since 0.38.

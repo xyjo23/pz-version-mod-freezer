@@ -2,6 +2,28 @@
 
 面向 Windows 的 Project Zomboid Steam 原版与冻结版本管理器。项目从 `pz-version-mod-freezer` 的 PowerShell/WPF 原型演进而来，现在使用 Electron、React 和原生 Node 服务实现桌面工作流。
 
+## 0.48.0 · Windows x64
+
+[下载最新发行版](https://github.com/xyjo23/pz-version-mod-freezer/releases/latest) · [更新说明](RELEASE_NOTES_0.48.0.md) · [验证记录](docs/qa/QA_048_RELEASE.md)
+
+安装版选 **Setup**，免安装选 **Portable**。关闭旧启动器后再打开新版。两种发行文件均未进行代码签名。请核对同一发布页的 SHA-256 清单。
+
+![首次使用引导](docs/welcome-048.png)
+
+首次打开选择要做的事，核对 Steam 安装和版本库，再设置迁移前快照。你可以跳过，之后在「帮助 → 首次使用引导」重开。已在旧版选择过存档保护的用户会直接回到控制台。选择版本库会立即保存路径，按需创建版本与日志目录。引导本身不会启动游戏、迁移世界或变更订阅。
+
+| 我想做什么 | 从哪里开始 |
+| --- | --- |
+| 保留当前版本 | 维护工具 → 版本迁移。建议先在 Steam 安装目录之外选一个空的英文路径 |
+| 保护存档 | 控制台 → 选择世界 → 环境快照。尝试新组合可以用试运行副本 |
+| 换机恢复 | 控制台 → 个人备份包 → 完整检查备份包，再预览恢复 |
+| 修复缺少的前置 | 维护工具 → MOD 修复。核对候选来源和依赖链后再采纳 |
+| 查看更新影响 | MOD 下载 → Steam → 检查工坊更新 → 更新保护 |
+| 排查进不了世界或闪退 | 先核对启动检查，再到会话诊断查看本次记录 |
+
+<details>
+<summary>查看 0.38 至 0.47 的功能沿革与历史测试</summary>
+
 ## 0.47 预览版
 
 本次合并 0.39 至 0.47 九个开发阶段。Windows x64 本地预览，未进行代码签名，未对外发布。见 [0.47 交付与验收总表](docs/qa/QA_047_RELEASE.md)。
@@ -22,6 +44,8 @@
 - **下载管理** 在 Nexus 账号失效时暂停其相关任务，单个文件授权过期时可以单独重试。重新连接后由用户确认继续。见 [0.36 接入与测试](docs/qa/QA_036_PREVIEW.md)。
 - **存档中心** 选择一个世界并点击「导出世界 ZIP」，指定未占用的文件名。ZIP 只包含该世界，回读校验后提交，需手动解压。要保留游戏与 MOD，请选个人完整备份。见 [0.37 导出与迁移](docs/qa/QA_037_PREVIEW.md)。
 - **更新与发布** 下载后及交接前检查文件，便携模式只定位到已校验的文件。当前仍为本地预览。见 [0.38 发布验证](docs/qa/QA_038_PREVIEW.md)。
+
+</details>
 
 ## 冻结版单人 MOD 来源
 
@@ -323,13 +347,13 @@ pnpm test:qa
 pnpm dev
 ```
 
-构建 Windows installer 与 portable：
+构建 Windows 安装版和便携版使用以下命令。
 
 ```powershell
 pnpm dist:win
 ```
 
-产物按版本存放在 `release/<版本号>/`。请使用 [0.9.3 或更新版本](https://github.com/xyjo23/pz-version-mod-freezer/releases/latest)。0.9.1 的安装版和便携版误收了三个游戏类文件和三个测试脚本。
+产物按版本存放在 `release/<版本号>/`。运行 `pnpm test:welcome:fixture` 可在临时配置下检查首次使用引导的四条路线和升级偏好。请使用 [0.9.3 或更新版本](https://github.com/xyjo23/pz-version-mod-freezer/releases/latest)。0.9.1 的安装版和便携版误收了三个游戏类文件和三个测试脚本。
 
 运行 `pnpm test:p3` 检查任务、迁移、插件、更新和外观。将 `PZ_MIGRATION_PROGRESS_ROOT` 设为从未创建过的本地 ASCII 绝对路径后，运行 `pnpm test:migration:progress` 可验证暂停、取消和中断复用。运行 `pnpm test:ui:visual` 可检查模拟极速启动和自动更新。构建后运行 `pnpm test:p3:e2e`，在下述打包测试基础上验证任务中心、历史重试、快照偏好、浮窗预览、插件管理和守卫拦截。
 
