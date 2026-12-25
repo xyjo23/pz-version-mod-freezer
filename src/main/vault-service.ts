@@ -364,9 +364,9 @@ export const getSnapshot = async (): Promise<LauncherSnapshot> => {
 
 export const chooseManagerRoot = async (): Promise<LauncherSnapshot> => {
   const result = await dialog.showOpenDialog({
-    title: 'Select the PZ Freeze Manager folder',
+    title: '选择空文件夹或已有的版本库',
     properties: ['openDirectory'],
-    buttonLabel: 'Use this folder'
+    buttonLabel: '使用此文件夹'
   })
   if (result.canceled || !result.filePaths[0]) return getSnapshot()
 

@@ -10,6 +10,7 @@ type Props = {
   target: string
   preferredPath?: string
   preferredSaveId?: string
+  requestedBackup?: () => void
   quickStart: boolean
   onOpen(world: WorldRow, action: WorldAction): Promise<void>
   changed(): Promise<void>
@@ -53,7 +54,7 @@ function InventoryDetails({ inventory }: { inventory: Inventory }) {
   </details>
 }
 
-export function WorldLibrary({ target, preferredPath, preferredSaveId, quickStart, onOpen, changed }: Props) {
+export function WorldLibrary({ target, preferredPath, preferredSaveId, requestedBackup, quickStart, onOpen, changed }: Props) {
   const [index, setIndex] = useState<WorldIndex>()
   // The last choice survives an empty scan or a failed refresh. Derive the
   // visible selection exclusively from the current list and that identity.
@@ -249,7 +250,7 @@ export function WorldLibrary({ target, preferredPath, preferredSaveId, quickStar
     {notice && <p role="status" className="wl-success">{notice}</p>}
     {error && <p role="alert" className="wl-error">{error}</p>}
     {window.vault.worldSnapshots && (index || error) && <WorldHistory key={generation + ':' + selectedKey}
-      world={world} backupAction={saves} disabled={!!busy} lock={setHistoryBusy} onCopy={selectCopy} />}
+      requestedBackup={requestedBackup} world={world} backupAction={saves} disabled={!!busy} lock={setHistoryBusy} onCopy={selectCopy} />}
     {!!index?.warnings.length && <details className="wl-warning">
       <summary>扫描提示 · {index.warnings.length}</summary>
       {index.warnings.map((message, i) => <p key={i}>{message}</p>)}

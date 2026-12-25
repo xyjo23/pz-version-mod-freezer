@@ -11,6 +11,9 @@
 .dl-record, .dl-result { border-top: 1px solid var(--border); margin-top: 13px; padding-top: 13px; }
 .dl-record details { border: 0; padding: 0; margin: 4px 0 0; }
 .dl-record summary { color: var(--muted); font-size: 12px; font-weight: 500; }
+.dl-result .dl-workshop-record { margin: 5px 0 0; padding: 0; border: 0; }
+.dl-result .dl-workshop-record summary { color: var(--muted); font-size: 12px; font-weight: 550; }
+.dl-result .dl-workshop-record summary:hover { color: var(--view-accent); }
 .dl-record progress { display: block; width: 100%; height: 6px; border: 0; border-radius: 6px; overflow: hidden; margin-top: 12px; }
 .dl-record progress::-webkit-progress-bar { background: #24342d; }
 .dl-record progress::-webkit-progress-value { background: var(--view-accent); }

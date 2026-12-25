@@ -719,20 +719,6 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .retention-note small { color: #b1bbb5; font-size: 11px; line-height: 1.5; }
 
 .onboarding-backdrop { position: fixed; z-index: 80; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(2,5,4,.78); backdrop-filter: blur(8px); }
-.save-onboarding { width: min(580px, 92vw); padding: 30px; border: 1px solid rgba(226,239,231,.16); border-radius: 18px; background: linear-gradient(150deg, #141d19, #0e1512); box-shadow: 0 28px 100px rgba(0,0,0,.52); animation: enter .35s ease-out both; }
-.onboarding-icon { width: 54px; height: 54px; display: grid; place-items: center; margin-bottom: 19px; border: 1px solid rgba(239,180,93,.22); border-radius: 14px; color: #efb45d; background: rgba(239,180,93,.075); }
-.onboarding-icon svg { width: 25px; }
-.save-onboarding h2 { margin: 9px 0 11px; font-size: 25px; }
-.save-onboarding > p { margin: 0; color: #b8c3bd; font-size: 13px; line-height: 1.7; }
-.save-onboarding code { color: #d8e4dd; }
-.onboarding-warning { display: flex; align-items: flex-start; gap: 12px; margin: 19px 0; padding: 15px; border: 1px solid rgba(255,114,102,.16); border-radius: 11px; color: #ff9389; background: rgba(255,114,102,.045); }
-.onboarding-warning > svg { width: 19px; flex: none; }
-.onboarding-warning span { display: flex; flex-direction: column; gap: 5px; }
-.onboarding-warning b { font-size: 13px; }
-.onboarding-warning small { color: #bac4bf; font-size: 11px; line-height: 1.5; }
-.onboarding-footnote { color: #939f99 !important; font-size: 11px !important; }
-.onboarding-actions { display: grid; grid-template-columns: .8fr 1.2fr; gap: 10px; margin-top: 23px; }
-.onboarding-actions .secondary-button, .onboarding-actions .primary-button { width: 100%; min-height: 45px; margin: 0; }
 
 .activity-edge-tab { position: fixed; z-index: 44; left: 220px; top: 49%; width: 34px; min-height: 94px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 9px 5px; border: 1px solid rgba(var(--accent-rgb),.24); border-left: 0; border-radius: 0 10px 10px 0; color: #c6d2cb; background: rgba(17,26,22,.98); box-shadow: 8px 0 28px rgba(0,0,0,.22); transition: .2s; }
 .activity-edge-tab:hover { width: 39px; color: var(--lime); border-color: rgba(var(--accent-rgb),.42); background: #142019; }

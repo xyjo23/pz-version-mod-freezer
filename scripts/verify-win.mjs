@@ -25,19 +25,24 @@ function checkInstaller(kind) {
   const dir = mkdtempSync(path.join(tmpdir(), 'pz-vault-verify-'))
   const payload = path.join(dir, 'app-64.7z')
   const archive = path.join(dir, 'app.asar')
+  const notices = ['LICENSE', 'THIRD_PARTY_LICENSES.md']
   const run = (...args) => execFileSync(sevenZip, args, { windowsHide: true, encoding: 'utf8' })
   try {
     run('e', exe, '$PLUGINSDIR\\app-64.7z', `-o${dir}`, '-y')
     const listing = run('l', '-slt', payload)
-    if (/^Path = .*\.(?:class|jar|pzshare|pzprofile|db)\s*$/im.test(listing)) {
+    if (/^Path = .*\.(?:class|jar|pzshare|pzprofile|pzbackup|partial|db|dmp|log|pem|pfx)\s*$/im.test(listing)) {
       throw new Error(`Unexpected game or user file in ${filename}`)
     }
     run('e', payload, 'resources\\app.asar', `-o${dir}`, '-y')
+    for (const file of notices) {
+      run('e', payload, 'resources\\' + file, `-o${dir}`, '-y')
+      if (digest(path.join(dir, file)) !== digest(path.join(root, file))) throw new Error(`Invalid ${file} in ${filename}`)
+    }
     if (digest(archive) !== expected) throw new Error(`ASAR differs in ${filename}`)
     console.log(`Verified ${filename} against app.asar SHA-256 ${expected}`)
     return `${digest(exe)}  ${filename}`
   } finally {
-    for (const file of [archive, payload]) {
+    for (const file of [archive, payload, ...notices.map(file => path.join(dir, file))]) {
       try { unlinkSync(file) } catch (error) { if (error.code !== 'ENOENT') throw error }
     }
     rmdirSync(dir)

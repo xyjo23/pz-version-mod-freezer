@@ -31,7 +31,7 @@ const sources: Record<DownloadSource, { name: string; hint: string; detail: stri
   Steam: {
     name: 'Steam 创意工坊',
     hint: '工坊号、详情页链接或关键词，留空看热门',
-    detail: '工坊检索会向 Steam 提交关键词和筛选条件。版本标签由作者填写，兼容性请查看说明。'
+    detail: '搜索会向 Steam 提交关键词和筛选条件。版本标签由作者填写。'
   },
   Nexus: {
     name: 'Nexus Mods',
@@ -50,6 +50,7 @@ const filePage = (row: DownloadEntry | DownloadTask) =>
 const secondsNow = () => Math.floor(Date.now() / 1000)
 const expiredNxm = (row: DownloadEntry, now: number) => row.nexusDownload === 'granted' && (row.nexusExpiresAt ?? 0) <= now
 const countdown = (seconds: number) => Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒'
+const installHint = '请在版本管理中切换到本库的完整冻结版，再预览安装。'
 
 function DownloadRow({ task, disabled, installable, inspect, control, recover, rate, checkNexus }: {
   checkNexus(): void
@@ -72,7 +73,8 @@ function DownloadRow({ task, disabled, installable, inspect, control, recover, r
       <div className="dl-actions">
         {finished && task.source === 'Nexus' && <button className="la-link" disabled={disabled}
           data-download="nexus-check-package" onClick={checkNexus}>核对标准包</button>}
-        {finished && <button className="la-filter" disabled={disabled || !installable} data-download="preview" onClick={inspect}><PackageCheck />预览安装</button>}
+        {finished && <button className="la-filter" disabled={disabled || !installable} data-download="preview"
+          title={installable ? undefined : installHint} onClick={inspect}><PackageCheck />预览安装</button>}
         {task.source === 'Local' && status === 'failed' && <button className="la-link" disabled={disabled} onClick={recover}><FolderOpen />重新选择 ZIP</button>}
         {task.source === 'Nexus' && (status === 'failed' || status === 'paused') &&
           <button className="la-link" data-download="nexus-recover" disabled={disabled} onClick={recover}>
@@ -428,7 +430,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     setResults(items)
     const ready = items.filter(item => item.workshopState === 'installed').length
     const stale = items.filter(item => item.workshopState === 'needs-update').length
-    setNotice('扫描时共 ' + items.length + ' 项，可预览迁入 ' + ready + ' 项，提示更新 ' + stale + ' 项，其余 ' + (items.length - ready - stale) + ' 项待核对。')
+    setNotice('本机匹配 ' + items.length + ' 项 · 已安装 ' + ready + ' · 待更新 ' + stale + ' · 待核对 ' + (items.length - ready - stale))
   })
   const loadNexusFile = async (row: DownloadEntry | DownloadTask) => {
     const page = filePage(row)
@@ -522,8 +524,8 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       if (task) {
         filterTasks(clearQueueFilter)
         setNotice(task.name + ' · ' + (task.status === 'paused' ? '此附件已有暂停的任务，可在列表中继续。'
-          : !id ? '已导入隔离目录，请选择预览安装。'
-          : task.status === 'completed' ? '已复核缓存包的 SHA-256，可直接预览安装。'
+          : !id ? '已导入隔离目录。' + (canInstall ? '请选择预览安装。' : installHint)
+          : task.status === 'completed' ? '已复核缓存包的 SHA-256。' + (canInstall ? '可直接预览安装。' : installHint)
           : '已加入下载队列，同一附件只下载一次。'))
       }
     } finally { await showTasks() }
@@ -610,14 +612,15 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   })
   return <div className="launch-space dl-workspace" data-workspace="downloads" ref={top}>
     <section className="page-heading enter"><div><span className="eyebrow">MOD DOWNLOADS</span><h1>MOD 下载管理器</h1>
-      <p>当前版本 · {label}</p></div><button className="secondary-button" data-download="import" disabled={!!busy} onClick={() => void start()}><FolderOpen />导入 ZIP</button>
+      <p>当前版本 · {label}</p>
+      {!canInstall && <p className="caution">可下载或导入 ZIP。{installHint}</p>}
+    </div><button className="secondary-button" data-download="import" disabled={!!busy} onClick={() => void start()}><FolderOpen />导入 ZIP</button>
     </section>
     <article className="la-card dl-browser">
-      <div className="la-split">
-        <div className="dl-actions">{(['Steam', 'Nexus', 'GitHub'] as const).map(name => <button key={name} data-source={name}
+      <div className="dl-actions" role="group" aria-label="下载来源">
+        {(['Steam', 'Nexus', 'GitHub'] as const).map(name => <button key={name} data-source={name}
           className="la-filter" disabled={!!busy} aria-pressed={source === name}
-          onClick={() => { reset(); setSource(name); clearResults(); setQuery(missingMod); setNotice(''); setError('') }}>{sources[name].name}</button>)}</div>
-        <button className="la-link" onClick={() => onIncrement()} disabled={!!busy}>迁入已安装的工坊 MOD <ArrowRight /></button>
+          onClick={() => { reset(); setSource(name); clearResults(); setQuery(missingMod); setNotice(''); setError('') }}>{sources[name].name}</button>)}
       </div>
       <form className="dl-form" onSubmit={e => { e.preventDefault(); void (source === 'Steam' && !detailQuery ? browse(1) : search(query)) }}>
         <input type="search" disabled={!!busy} value={query} onChange={e => {
@@ -636,13 +639,17 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       {source === 'Steam' && <WorkshopFilters filters={filters} disabled={!!busy || detailQuery} change={value => {
         clearResults(); setFilters(value); setNotice(''); setError('')
       }} />}
-      <p>{source === 'Steam' && detailQuery ? '按工坊号核对游戏归属和本机记录，忽略列表筛选条件。' : sources[source].detail}</p>
-      {source === 'Steam' && <div className="dl-actions dl-steam">
-        <button type="button" className="la-link" disabled={!!busy} data-download="workshop-audit" onClick={() => void workshop(true)}>
-          <RefreshCw />复查全部本机记录</button>
-        <small data-download="steam-session">订阅和退订需在 Steam 确认，可能影响其他版本。返回后自动复查本机文件。</small>
+      <p>{source === 'Steam' && detailQuery ? '按工坊号核对游戏归属和本机记录，忽略列表筛选条件。' : sources[source].detail}
+        {source === 'Steam' && <span data-download="steam-session">订阅和退订需在 Steam 确认，可能影响其他版本。</span>}
+      </p>
+      {source === 'Steam' && <div className="dl-workshop-tools">
+        <WorkshopUpdates disabled={!!busy} inspect={id => void search(id)} />
+        <div className="dl-actions">
+          <button type="button" className="la-link" disabled={!!busy} data-download="workshop-audit" onClick={() => void workshop(true)}
+            title="查看全部本机记录，包括未安装完成的项目"><RefreshCw />复查全部本机记录</button>
+          <button className="la-link" onClick={() => onIncrement()} disabled={!!busy}>迁入已安装的工坊 MOD <ArrowRight /></button>
+        </div>
       </div>}
-      {source === 'Steam' && <WorkshopUpdates disabled={!!busy} inspect={id => void search(id)} />}
       {source === 'Nexus' && <div className="dl-nexus" data-download="nexus" ref={nexusPanel}>
         {nexusFile && <div className="dl-nexus-file" data-download="nexus-file">
           <div><b>{nexusFile.title}</b>
@@ -705,14 +712,17 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
             {row.nexusExpiresAt && <small data-download="nexus-time" className={expired ? 'caution' : 'dl-speed'}>
               {expired ? '授权已过期，请重新确认。' : 'NXM 剩余 ' + countdown(row.nexusExpiresAt - now)}
             </small>}
-            {row.source === 'Steam' && row.workshopManifest && <small>已安装清单 {row.workshopManifest}
-              {row.workshopLatest !== row.workshopManifest && ' · 本机记录的新版清单 ' + row.workshopLatest}</small>}
             {!!row.modIds?.length && <small>Mod ID　{row.modIds.slice(0, 12).join('、')}{row.modIds.length > 12 && ' 等 ' + row.modIds.length + ' 项'}</small>}
-            {row.workshopClient && <small data-download="client-signal">{row.workshopSubscriberMatched
-              ? '本机订阅记录与当前用户匹配' : clientLabels[row.workshopClient]}</small>}
-            {row.workshopActivity && <small data-download="workshop-event">
-              本机日志 · {row.workshopActivity.at} {row.workshopActivity.kind === 'subscribe' ? '订阅' : '退订'}（未区分账号）
-            </small>}
+            {row.source === 'Steam' && (row.workshopManifest || row.workshopClient || row.workshopActivity) && <details className="dl-workshop-record">
+              <summary>本机清单与 Steam 记录</summary>
+              {row.workshopManifest && <small>已安装清单 {row.workshopManifest}
+                {row.workshopLatest && row.workshopLatest !== row.workshopManifest && ' · Steam 缓存清单 ' + row.workshopLatest}</small>}
+              {row.workshopClient && <small data-download="client-signal">{row.workshopSubscriberMatched
+                ? '本机订阅记录与当前用户匹配' : clientLabels[row.workshopClient]}</small>}
+              {row.workshopActivity && <small data-download="workshop-event">
+                本机日志 · {row.workshopActivity.at} {row.workshopActivity.kind === 'subscribe' ? '订阅' : '退订'}（未区分账号）
+              </small>}
+            </details>}
             {row.id === tracking && <WorkshopTracker id={row.id} stop={stopTracking} update={refreshRow} />}
           </div>
           <div className="dl-actions">
@@ -739,7 +749,6 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       {busy && <div className="la-message" role="status"><LoaderCircle className="spin" />{busy}</div>}
       {error && <div className="la-message bad" role="alert">{error}</div>}
       {notice && <div className="la-message ok" role="status">{notice}</div>}
-      {!canInstall && <div className="la-message caution">可检索、下载和导入 ZIP。安装前请切换到本库受管的完整冻结版。</div>}
       {reviewed && <NexusPackageReview {...reviewed} busy={!!busy} canInstall={canInstall}
         dismiss={reset} preview={() => void inspect(reviewed.task)} />}
       {canInstall && plan && <InstallPreview key={plan.token} plan={plan} label={label} busy={!!busy} dismiss={reset} install={install}
@@ -801,7 +810,9 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
         </div>)}
       </> : <>
         {taskError && <p className="bad" role="alert">{taskError}</p>}
-        {!taskError && !tasks.length && <p className="dl-empty">暂无下载任务。选择可下载的 ZIP 或导入本地文件后，可在这里查看进度、校验摘要和安装预览。</p>}
+        {!taskError && !tasks.length && <p className="dl-empty">暂无 ZIP 任务。{source === 'Steam'
+          ? '工坊项目由 Steam 下载，完成后点击「本机已安装」查看并迁入。'
+          : '从所选来源下载或导入本地 ZIP 后，在这里查看进度、校验摘要和安装预览。'}</p>}
         {!!tasks.length && <>
           <div className="dl-queue-filter" data-download="queue-filters">
             <input type="search" aria-label="筛选下载任务" placeholder="文件名、仓库、版本、编号或摘要" maxLength={200}

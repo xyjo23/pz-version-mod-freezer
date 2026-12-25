@@ -1,7 +1,7 @@
 {
   "name": "pz-vault-launcher",
   "productName": "Project Zomboid Vault",
-  "version": "0.47.0-preview.1",
+  "version": "0.48.0",
   "nexusApplication": null,
   "description": "A modern desktop launcher for isolated Project Zomboid environments.",
   "main": "./out/main/index.js",
@@ -15,6 +15,8 @@
     "test:launch": "tsx --test src/main/game-identity.test.ts src/main/launch-arguments.test.ts src/main/launch-monitor.test.ts src/main/game-session.test.ts src/main/field-review.test.ts src/main/launch-guard-policy.test.ts src/main/runtime-settings.test.ts src/main/graphics-settings.test.ts src/main/vram-probe.test.ts src/main/overlay-layout.test.ts src/main/world-library.test.ts src/renderer/src/world-home.test.ts src/main/integrity-verify.test.ts",
     "test:downloads": "tsx --test src/main/mod-download-service.test.ts src/main/mod-download-steam.test.ts src/main/mod-download-steam-client.test.ts src/main/mod-download-nexus.test.ts src/main/mod-download-nexus-flow.test.ts src/main/mod-download-sso.test.ts src/main/mod-download-plan.test.ts src/main/mod-package-archive.test.ts src/main/mod-package-service.test.ts src/main/workshop-browse.test.ts src/main/workshop-impact.test.ts src/main/workshop-updates.test.ts src/main/update-safety.test.ts src/renderer/src/download-queue.test.ts",
     "test:p2:e2e": "electron scripts/preservation-packaged-smoke.mjs --library",
+    "test:welcome:fixture": "electron scripts/preservation-packaged-smoke.mjs --welcome",
+    "test:conflict:fixture": "electron scripts/conflict-renderer-fixture.mjs",
     "test:cancel:fixture": "electron scripts/preservation-packaged-smoke.mjs --cancel-guard",
     "test:guard:e2e": "set NODE_OPTIONS=--import tsx&& electron scripts/launch-guard-fixture-e2e.ts",
     "test:mods": "tsx --test src/main/mod-resolver.test.ts src/main/map-diagnostics.test.ts src/main/mod-catalog.test.ts src/main/java-archive-analysis.test.ts",
@@ -101,6 +103,7 @@
     "productName": "Project Zomboid Vault",
     "executableName": "PZVault",
     "asar": true,
+    "extraResources": ["LICENSE", "THIRD_PARTY_LICENSES.md"],
     "afterPack": "./scripts/verify-release.mjs",
     "directories": {
       "output": "release/${version}",

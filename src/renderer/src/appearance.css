@@ -58,7 +58,7 @@
   .activity-card, .maintenance-shortcut, .tool-card, .maintenance-history, .analysis-workspace-heading,
   .analysis-result-workspace, .analysis-result-workspace.compatibility, .compatibility-report, .version-summary,
   .version-card, .version-empty, .maintenance-mode-tabs, .migration-workflow, .share-import-panel, .help-card,
-  .settings-panel, .save-onboarding, .mod-profiles-workspace, .mod-center-layout, .mod-center-loading,
+  .settings-panel, .mod-profiles-workspace, .mod-center-layout, .mod-center-loading,
   .mod-center-error, .empty-state, .loading-state, .radar-workspace, .preserve, .la-card, .la-message, .dl-workspace .dl-browser {
     background: var(--panel); box-shadow: var(--shadow-soft); border-color: var(--border);
   }
@@ -126,7 +126,7 @@
   .app-shell :is(.secondary-button,.tool-action:not(.primary),.la-filter):focus-visible { outline-color: var(--view-accent); }
 
   /* Render raised drawers and popovers over an opaque surface. */
-  .version-name-full, .activity-edge-tab, .activity-drawer, .terminal-float-button, .terminal-drawer, .save-onboarding,
+  .version-name-full, .activity-edge-tab, .activity-drawer, .terminal-float-button, .terminal-drawer,
   .analysis-help-popover, .help-modal, .environment-drawer, .command-palette, .toast, .radar-tooltip {
     color: var(--text); background: var(--surface); border-color: var(--border); box-shadow: var(--shadow-float);
   }
@@ -172,7 +172,7 @@
   .command-palette > header input, .command-empty b, .command-results > button, .command-results > button:hover,
   .command-results > button:focus-visible, .radar-selection dd, .radar-selection.empty b, .report-decision li span,
   .preserve code, .la-card code, .lib-tools .lib-fields label, .lib-record, .lib-tools summary, .server-columns label,
-  .save-onboarding code, .tutorial-result span, .tutorial-warning span { color: var(--text); }
+  .tutorial-result span, .tutorial-warning span { color: var(--text); }
 
   .console-radar-top, .console-radar-hint, .status-pill, .build-line, .hero-description, .metric-card span,
   .metric-card small, .console-version-tools small, .console-version-tools > button > svg, .console-tool-icon.neutral,
@@ -196,7 +196,7 @@
   .help-modal-nav nav button:not(.active), .help-modal-nav nav button > span, .help-modal-nav nav button small,
   .help-modal-nav nav button > svg, .help-modal-version span, .help-modal-header p, .tutorial-prerequisites li,
   .tutorial-section-heading p, .tutorial-section ol p, .tutorial-result p, .tutorial-warning p, .help-modal-footer > span,
-  .setting-row div span, .retention-note small, .save-onboarding > p, .onboarding-warning small, .activity-drawer-empty,
+  .setting-row div span, .retention-note small, .activity-drawer-empty,
   .activity-drawer-empty span, .drawer-activity-result small, .drawer-activity-result pre, .terminal-status small,
   .terminal-screen, .terminal-screen pre, .terminal-idle, .drawer-header small, .drawer-version span, .drawer-version small,
   .drawer-health span, .drawer-section dt, .path-item span, .path-item code, .drawer-loading, .mods-empty,
@@ -215,7 +215,6 @@
   .command-palette > header input::placeholder, .command-results > button small, .command-results > button > svg,
   .command-icon, .command-empty, .command-palette > footer, .command-palette > footer small, .command-palette kbd,
   .report-decision > div:nth-child(2) > span, .report-decision > div:nth-child(2) p, .report-decision li { color: var(--muted); }
-  .onboarding-footnote { color: var(--muted) !important; }
 
   .status-pill.success, .monogram, .workflow-ready.ready, .choice-grid em, .migration-preview-heading em, .help-card-action,
   .tutorial-section ol li > span, .terminal-complete, .mod-source.local, .profile-message, .mod-evidence-map .pass b,
@@ -234,14 +233,14 @@
   .compatibility-issue.warning .issue-severity, .confidence-label.inferred, .overlap-kind.warning, .choice-grid .risk em,
   .choice-icon.amber, .migration-space-check.insufficient > svg, .migration-space-check.insufficient b, .preview-warning,
   .share-principles > div:last-child svg, .share-findings .warning svg, .tutorial-warning > svg, .retention-note,
-  .onboarding-icon, .terminal-running, .terminal-running span, .drawer-health, .profile-evidence.warning,
+  .terminal-running, .terminal-running span, .drawer-health, .profile-evidence.warning,
   .mod-center-summary .warning b, .mod-center-flags i:not(.code), .mod-detail-verdict.warning > span,
   .mod-evidence-map .warning b, .mod-detail-alerts > div, .mod-java-list article.partial header i, .mod-java-duplicate,
   .report-decision.warning .report-decision-icon, .issue-state-icon.warning, .migration-preview.blocked .migration-preview-heading > div > span,
   .preserve .risk, .preserve .warning, .preserve .pv-need, .pv-plan[data-preview=replace] .pv-ack, .la-accept,
   .dl-record [data-state=check], .dl-record [data-state=unknown], .launch-space .caution { color: var(--tone-warning); }
   .status-pill.danger, .issue-line, .result-icon.error, .compatibility-verdict.blocker, .compatibility-stats .danger b,
-  .compatibility-issue.blocker .issue-severity, .base-override, .share-findings .blocker svg, .onboarding-warning, .terminal-error,
+  .compatibility-issue.blocker .issue-severity, .base-override, .share-findings .blocker svg, .terminal-error,
   .terminal-error span, .profile-message.error, .profile-evidence.blocker, .mod-center-error > svg, .mod-center-summary .danger b,
   .mod-loadout-missing, .mod-loadout-missing button, .mod-center-flags i.danger, .mod-detail-verdict.blocker > span,
   .mod-evidence-map .blocker b, .mod-detail-alerts > div.danger, .mod-java-list p.danger, .toast.error svg,

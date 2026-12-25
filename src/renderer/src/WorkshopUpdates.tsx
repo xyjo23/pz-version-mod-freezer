@@ -65,13 +65,17 @@ export function WorkshopUpdates({ disabled, inspect }: { disabled: boolean; insp
   }
   const shown = filter === 'all' ? Object.values(groups).flat() : groups[filter]
   const blocked = disabled || !!stage || protecting
+  const summary = stage === 'local' ? '读取本机清单中…' : rows?.length
+    ? [groups.changed.length && groups.changed.length + ' 项有变化', groups.unknown.length && groups.unknown.length + ' 项待核对']
+      .filter(Boolean).join(' · ') || '清单一致'
+    : rows ? '无本机记录' : ''
   return <details className="ws-updates" ref={panel} data-download="updates"
     onToggle={event => {
       if (!event.currentTarget.open) stop()
       else if (!rows && !stage) void scan()
     }}>
-    <summary>检查工坊更新{rows && ' · ' + groups.changed.length + ' 项有变化'}</summary>
-    <p>对比本机 Steam 库和工坊公开版本。不会更改订阅、下载文件或覆盖已有世界。</p>
+    <summary>检查工坊更新{summary && ' · ' + summary}</summary>
+    <p>先读取本机清单，点击「联网核对」再查询公开版本。通过「更新保护」查看受影响的世界或创建快照。</p>
     <div className="dl-actions">
       <button className="la-filter" disabled={blocked} onClick={() => void scan()} data-download="updates-local">
         {stage === 'local' ? '读取本机清单中…' : '重新扫描本机'}</button>

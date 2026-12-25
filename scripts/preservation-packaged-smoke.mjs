@@ -17,12 +17,13 @@ import { ZipFile } from 'yazl'
 const base = path.resolve(import.meta.dirname, '..')
 const { version } = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8'))
 const archive = path.join(base, 'release', version, 'win-unpacked', 'resources', 'app.asar')
+const welcome = process.argv.includes('--welcome')
 const sessionLoads = process.argv.includes('--session-loads')
 const graphics = process.argv.includes('--graphics')
 const personalBackup = process.argv.includes('--personal-backup')
 const cancelGuard = process.argv.includes('--cancel-guard')
 const saveZip = process.argv.includes('--save-zip')
-if ((cancelGuard || personalBackup || saveZip || graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
+if ((welcome || cancelGuard || personalBackup || saveZip || graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
   throw new Error('Session history smoke must run in isolation')
 }
 const qa = path.join(base, '.qa', version)
@@ -82,14 +83,22 @@ if (!process.argv.includes('--workshop') && !process.argv.includes('--public')) 
 }
 
 const handle = ipcMain.handle.bind(ipcMain)
-ipcMain.handle = (name, fn) => handle(name, name === 'vault:detect-steam' ? () => ({ detected: false, workshopPath: null, cachePath: null }) : fn)
+let hideRoot = welcome
+ipcMain.handle = (name, fn) => {
+  if (name === 'vault:detect-steam') return handle(name, () => ({ detected: false, workshopPath: null, cachePath: null }))
+  if (welcome && name === 'vault:get-snapshot') return handle(name, async (...args) => {
+    const value = await fn(...args)
+    return hideRoot ? { ...value, managerRoot: null } : value
+  })
+  return handle(name, fn)
+}
 let win
 let previewWindow
 app.on('browser-window-created', (_, window) => {
   // Test a fully configured, loaded preview without showing it on the desktop.
   window.show = () => {}
   window.focus = () => {}
-  if (cancelGuard || sessionLoads || graphics || personalBackup || saveZip) {
+  if (welcome || cancelGuard || sessionLoads || graphics || personalBackup || saveZip) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.session.webRequest.onBeforeRequest((request, callback) => {
       callback({ cancel: !/^(file|data|blob|devtools):/.test(request.url) })
@@ -268,7 +277,17 @@ const run = async () => {
   for (let i = 0; i < 150 && !win; i++) await wait(100)
   assert.ok(win)
   await until("location.href.includes('app.asar/out/renderer/') && typeof window.vault?.preservation?.getSaves === 'function'")
-  await click('.onboarding-actions .primary-button')
+  if (welcome) {
+    const { exerciseWelcome } = await import('./welcome-packaged-fixture.mjs')
+    await exerciseWelcome({ js, win, until, click, capture, root, target, player, dialog, connect: () => { hideRoot = false } })
+    console.log('WELCOME_PACKAGED_PASS', JSON.stringify({ version, root, routes: 4, reload: true, cancel: true, skip: true }))
+    return
+  }
+  for (const step of [1, 2, 3]) {
+    await until("!!document.querySelector('[data-welcome-step=\"" + step + "\"]')")
+    await click('[data-welcome-next]')
+  }
+  await until("!document.querySelector('.welcome-guide')")
   assert.ok(await js("typeof window.vault.runAction === 'undefined' && typeof window.vault.guard.launch === 'function'"))
   if (cancelGuard) {
     // Hold one real guard I/O request. The inert marker also prevents a

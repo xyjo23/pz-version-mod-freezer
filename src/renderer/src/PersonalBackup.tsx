@@ -84,7 +84,7 @@ function Preview({ plan }: { plan: PersonalBackupPlan }) {
   </div>
 }
 
-export function PersonalBackup({ world, disabled, lock, onCopy, onRepair }: Props & { onRepair(): void }) {
+export function PersonalBackup({ world, disabled, lock, onCopy, onRepair, requestedBackup }: Props & { onRepair(): void; requestedBackup?: () => void }) {
   const [open, setOpen] = useState(false)
   const [work, setWork] = useState<Work>()
   const [plan, setPlan] = useState<PersonalBackupPlan>()
@@ -105,6 +105,10 @@ export function PersonalBackup({ world, disabled, lock, onCopy, onRepair }: Prop
   useLayoutEffect(() => {
     if (open) dialog.current?.showModal()
   }, [open])
+
+  useEffect(() => {
+    if (!busy && requestedBackup) { setOpen(true); requestedBackup() }
+  }, [busy, requestedBackup])
 
   const reset = () => {
     setPlan(undefined)

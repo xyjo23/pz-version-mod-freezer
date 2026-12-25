@@ -52,6 +52,7 @@ import { TaskCenter, JobMeter, useTaskFeed } from './TaskCenter'
 import { AppearanceSettings, useAppearance } from './Appearance'
 import type { VaultJob } from '../../shared/task-center'
 import { isOngoing } from '../../shared/task-center'
+import { WelcomeGuide, type WelcomeRoute } from './WelcomeGuide'
 import { version as launcherVersion } from '../../../package.json'
 import type { ActionResult, AnalysisConfidence, CompatibilityContext, CompatibilityReport, CompatibilitySeverity, FileOverlapClassification, FreezeVersionSummary, IntegrityReport, LauncherAction, LauncherSnapshot, MigrationMode, MigrationPreview, MigrationSourceType, ModCenterEntry, ModCenterSnapshot, ModProfile, ModProfileComparison, ModProfileListResult, ModSummary, SharePackageInspection, SteamInstallation } from '../../shared/types'
 import { IncrementWorkspace, SaveWorkspace } from './Preservation'
@@ -95,138 +96,126 @@ type HelpTutorial = {
 const helpTutorials: HelpTutorial[] = [
   {
     id: 'getting-started', number: '01', eyebrow: 'FIRST RUN', title: '首次配置',
-    summary: '从识别 Steam 到选定版本库，完成第一次可启动配置。',
-    prerequisites: ['Steam 已安装 Project Zomboid', '游戏至少通过 Steam 正常启动过一次', '准备一个空间充足的 NTFS 目录作为版本库'],
+    summary: '先确认游戏位置，再选择直接游玩、创建独立版本或恢复备份。',
+    prerequisites: ['从原版开始时，先在 Steam 中安装 Project Zomboid', '创建版本或恢复前，退出游戏并检查可用空间'],
     sections: [
-      { title: '确认 Steam 原版', intro: '启动器会读取 Steam 库、AppID 108600 清单和游戏二进制身份。', steps: [
-        { title: '打开控制台', detail: '看到“Steam 原版”、版本号与 Build 编号，说明游戏目录已被识别。' },
-        { title: '处理未识别状态', detail: '先退出并重启 Steam，再回到控制台点击“重新检测”；不要手工伪造 Build 编号。' }
+      { title: '找到游戏', intro: '在「控制台」查看当前版本，在「版本管理」查看所有已识别的版本。', steps: [
+        { title: '确认原版位置', detail: '打开 Steam 原版的「版本详情」，核对版本号、Build 编号和游戏目录。找不到游戏时，先检查 Steam 库和所在磁盘，再点「重新检测」。' },
+        { title: '直接游玩', detail: '想保留 Steam 当前的设置和存档，可直接选择原版，无需先复制文件。想在游戏更新后继续用旧版本，请先创建冻结版。' }
       ] },
-      { title: '建立版本库', intro: '版本库保存冻结游戏、独立配置、存档与校验数据。', steps: [
-        { title: '进入维护工具', detail: '点击“选择管理目录”，建议使用固定盘符下的独立文件夹，不要选择 Steam 游戏目录本身。' },
-        { title: '开启存档保护', detail: '在设置中启用迁移前安全快照，创建版本前会额外备份 Saves、数据库和根配置。' }
+      { title: '准备自己的版本库', intro: '冻结版把游戏环境保留在指定目录中，存档和配置独立保存。', steps: [
+        { title: '选择目录', detail: '在「维护工具」中选择管理目录。建议使用空间充足、盘符稳定的 NTFS 磁盘，单独建一个文件夹，避开游戏安装目录和存档目录。' },
+        { title: '设置迁移保护', detail: '在「设置 → 存档保护」中，建议开启「迁移前创建存档安全快照」。创建版本前会额外备份来源的存档、数据库和主要配置。' },
+        { title: '选择下一步', detail: '首次复制可到「维护工具 → 版本控制」。已有个人备份包，在「控制台 → 个人备份包」中先做完整检查。已有冻结版目录，可在「版本管理」中导入。' }
       ] }
     ],
-    result: '控制台能显示 Steam 版本身份，维护工具能预览目标路径，即完成首次配置。',
-    warning: '移动或重命名版本库后，先重新选择管理目录；不要直接修改 current-freeze.json。'
+    result: '能找到要使用的原版、冻结版或备份。需要复制或恢复时，已确认目标目录和可用空间。',
+    warning: '可以随时从「帮助」重新打开「首次使用引导」。选择管理目录不会搬移旧文件，请先保留原目录。'
   },
   {
     id: 'console', number: '02', eyebrow: 'PLAY & SWITCH', title: '启动与切换',
-    summary: '在 Steam 原版和冻结版之间安全切换，并确认实际启动身份。',
-    prerequisites: ['Steam 客户端处于登录状态', '目标版本显示“检查通过”', '联机双方使用相同游戏 Build 与相同 MOD 集合'],
+    summary: '区分「启动当前版本」和「继续世界」，避免把进度写到另一个存档。',
+    prerequisites: ['关闭其他游戏实例', '需要 Steam 身份时，请自行登录客户端'],
     sections: [
-      { title: '选择当前版本', intro: '“当前版本”决定控制台后续的启动、模组扫描、备份和校验目标。', steps: [
-        { title: '进入版本管理', detail: '在列表中点击目标版本查看详情；雷达模式下双击光点可切换。' },
-        { title: '执行切换', detail: '点击“切换”，等待版本标记变为“当前”。切换只更新指向，不会删除或移动版本文件。' }
+      { title: '选择版本或世界', intro: '同名世界可能分别保存在不同版本里。核对世界名称下方的版本和存档写入位置。', steps: [
+        { title: '进主菜单选档', detail: '在「版本管理」切换到目标版本，回到「控制台」点「启动当前版本」。进入主菜单后再新建或选择世界。' },
+        { title: '继续已有世界', detail: '在「控制台」选择世界，核对绑定状态和 MOD 清单，再点「继续世界」。如果世界属于其他版本，按页面提示切换。进入游戏后仍需完成游戏内确认。' },
+        { title: '先检查或试运行', detail: '只想查看风险时点「启动检查」。准备调整 MOD 时，可先点「复制试运行」，确认副本位置后再用「试运行副本」。' }
       ] },
-      { title: '启动并验证', intro: '冻结版仍通过 Steam 身份启动，但游戏文件、缓存和存档来自隔离目录。', steps: [
-        { title: '返回控制台启动', detail: '确认名称、版本和 Build 后点击“启动当前版本”，不要同时启动另一个 Project Zomboid 实例。冻结版需要 Steam 身份；若 Steam 未运行，启动器会先打开客户端并等待进入已登录状态。' },
-        { title: '核对启动守卫', detail: '选择要核对的存档或服务器清单。阻断项须先解决，警告和待验证项需确认后复检。可用的修复会先展示清单差异，确认后才备份和写入。选择范围不会自动读档或进服。' },
-        { title: '阅读启动观察结果', detail: 'Steam 原版会等待进程出现，冷启动时请在 Steam 的“选择启动选项”窗口确认默认模式；检测到进程后继续观察 12 秒。显示“持续存活”只表示没有立即闪退；若未检测到或提前退出，终端会给出启动报告路径和本次新增的严重日志证据。' },
-        { title: '检查游戏主菜单', detail: '进入游戏后核对右下角版本号，并在 MOD 页面确认启用列表与目标冻结版一致。' }
+      { title: '看懂启动守卫', intro: '守卫核对游戏文件与 MOD 组合。检查范围只决定核对哪份清单，不会指定要加入的服务器。', steps: [
+        { title: '处理提示', detail: '阻断项需要先解决。出现警告或待确认项时，检查原因后再决定是否继续。启用极速启动后，继续世界时若没有提示，会自动复检并启动。' },
+        { title: '确认已入场', detail: '保持启动器运行，在「会话诊断 → 单人验收」查看所选世界、MOD 顺序以及保存后再次入场的记录。保存日志只能说明写入已经开始。' }
       ] }
     ],
-    result: '控制台显示目标版本，游戏主菜单版本一致，且独立存档目录可见，说明切换生效。',
-    warning: 'Steam 登录必须由你自己完成，启动器不会填写账号或密码。同一 Steam 账号通常不能同时运行两份受 Steam 管理的游戏；联机还受服务器 Build、MOD ID 和加载顺序约束。'
+    result: '游戏中的版本、世界与预期相符，存档写入位置正确。需要确认保存成功时，退出到主菜单后重新读档核对。',
+    warning: '守卫展示的检查用时不含启动复检和游戏载入。取消检查后，磁盘仍可能在处理请求，等它结束后再重试。'
   },
   {
     id: 'versions', number: '03', eyebrow: 'VERSION LIBRARY', title: '版本管理',
-    summary: '使用全局登记册管理 Steam 原版、管理器制作版本和外部冻结版本。',
-    prerequisites: ['Steam 原版会自动登记', '管理器制作的版本会随管理目录自动登记', '外部版本目录需要包含 metadata\\freeze.json'],
+    summary: '了解各版本共享哪些文件，选择适合长期保留或临时试验的方式。',
+    prerequisites: ['创建新版本前，先在「维护工具」选好管理目录', '切换或维护前，确认游戏已经退出'],
     sections: [
-      { title: '识别三种状态', intro: '版本卡以可启动性为核心，不只依赖文件夹名称。', steps: [
-        { title: 'Steam 原版', detail: '由 Steam 更新，Build 可能变化；适合作为新冻结版来源。' },
-        { title: '完整冻结版', detail: '游戏、MOD 和可变数据均独立，占用更大但便于整体归档或移动。' },
-        { title: '快速薄版本', detail: '直接引用完整冻结版的游戏核心，并以同卷 NTFS 硬链接复用启用 MOD；存档和运行时配置仍保持独立。' }
+      { title: '选择复制方式', intro: 'Steam 原版会随平台更新。要保留当前游戏和 MOD，在更新前创建冻结版。', steps: [
+        { title: '安全完整复制', detail: '独立保存游戏、MOD、配置和存档。首次建库、长期保留或准备迁移到另一块磁盘时，优先选择此模式。' },
+        { title: '去重冻结版', detail: '同一库中的版本可以共享内容相同的只读游戏文件。MOD 和存档独立。准备修改共享文件前，在「维护工具 → 去重仓库」核查引用并解除共享。' },
+        { title: '快速薄版本', detail: '引用已有冻结版的游戏核心，复用同一 NTFS 分区上的 MOD，独立保存存档和配置。适合从已有环境快速分出测试版本。' }
       ] },
-      { title: '登记与日常管理', intro: '版本集合不受当前迁移目标目录限制，登记后会持续显示。', steps: [
-        { title: '自动登记', detail: 'Steam 原版和所有已记录管理器目录中的冻结版本会自动进入集合。切换迁移目标目录不会隐藏旧版本。' },
-        { title: '导入外部版本', detail: '点击“导入外部版本”，可选择单个冻结版本目录，也可选择包含 frozen 子目录的管理器目录。导入只登记位置，不复制游戏文件。' },
-        { title: '查看版本详情', detail: '点击版本卡，核对来源、有效模组、登记时间以及实际文件位置。' },
-        { title: '发现不可用版本', detail: '登记项会继续保留并显示不可用；先确认版本目录、game、cache 等核心路径没有被移动或删除。' }
+      { title: '管理现有版本', intro: '打开「版本管理」核对名称、来源和 Build。修改迁移目标后，原先登记的版本仍会显示。', steps: [
+        { title: '导入外部版本', detail: '选择包含 metadata\\freeze.json 的冻结版本目录，或包含 frozen 子目录的管理目录。导入只登记位置，不会复制文件。' },
+        { title: '检查不可用版本', detail: '在「版本详情」查看游戏、缓存和备份目录。先确认磁盘已连接、原目录仍在。薄版本还要核对基础版本，可到「维护工具 → 薄版维护」查看。' },
+        { title: '核对多人配置', detail: '在「维护工具 → 服务器管理」读取或新建配置，预检后再确认差异。使用「配置共享 v2」时，先与发送者核对公钥指纹，再检查 MOD 和地图顺序。' }
       ] }
     ],
-    result: '健康版本可切换、可打开目录且能读取版本和模组摘要；异常版本会被阻止启动。',
-    warning: '薄版本依赖同卷 NTFS 文件关系。不要用会破坏硬链接语义的网盘同步或不明清理工具处理版本库。'
+    result: '在版本列表中能找到目标版本，知道它依赖哪些文件，并确认游戏、存档和备份的位置。',
+    warning: '薄版本仍依赖基础版本。请勿直接删除、移动基础版本，或用清理工具改写共享文件。'
   },
   {
     id: 'migration', number: '04', eyebrow: 'MIGRATION & BACKUP', title: '迁移、备份与恢复',
-    summary: '创建版本、保护单个世界，或向现有完整冻结版补充 MOD。',
-    prerequisites: ['来源版本健康且游戏已退出', 'Steam 支持完整复制和去重，薄版本需要已有的独立游戏目录', '快速模式的 MOD 硬链接要求来源与目标位于同一个 NTFS 卷', '版本名称必填且目标磁盘空间满足预览要求'],
+    summary: '只保留一个世界、回到更新前的环境，或把游戏和 MOD 一起带到另一台电脑。',
+    prerequisites: ['退出游戏并等存档写入结束', '核对世界名称、模式和版本', '保留原件，确认目标磁盘空间充足'],
     sections: [
-      { title: '配置迁移任务', intro: '维护工具会在执行前展示来源、目标和预计空间变化。', steps: [
-        { title: '选择来源', detail: '从实时 Steam 原版可创建完整或去重冻结版。快速迁移必须选择一个非薄版本的完整冻结版。' },
-        { title: '选择模式', detail: '需要完全独立或跨盘移动时选“安全完整复制”；同盘快速建版选“快速薄版本”。' },
-        { title: '命名并检查预览', detail: '核对计划目标、预计写入、安全余量、当前可用空间、引用游戏核心和挂接 MOD，确认没有阻断警告。' }
+      { title: '创建新版本', intro: '在「维护工具 → 版本控制」复制整个来源环境。', steps: [
+        { title: '选择来源和模式', detail: '从 Steam 原版开始时可选完整复制或去重。要创建快速薄版本，请选已有的非薄冻结版。' },
+        { title: '核对迁移预览', detail: '输入版本名称，确认目标目录、预计写入量和可用空间，再点「确认并创建受管版本」。可在「任务中心」查看进度，完成后核对当前版本。' }
       ] },
-      { title: '服务器与多人配置', intro: '仅在本库受管完整或去重版本中操作。', steps: [
-        { title: '服务器管理', detail: '选择本地配置或新建，编辑后运行本机预检。核对逐项差异后写入，可撤销最近一次更改。' },
-        { title: '配置共享 v2', detail: '选择服务器或 MOD 档案导出签名清单。收到文件后先通过其他渠道核对制作者公钥指纹，检查版本、MOD 和地图顺序，再创建档案副本或同步配置。' },
-        { title: '去重仓库', detail: '先检查再转换。请勿手改共享文件。修改或移动版本前请解除去重，审计可查看受损对象影响的版本并回收无引用文件。' }
+      { title: '按需要选择备份', intro: '单档适合保留游戏进度。要回到相同的 MOD 组合，请连同环境一起保存。', steps: [
+        { title: '只保留世界', detail: '在「维护工具 → 存档中心」选择世界并备份。需要单独的压缩文件时选「导出世界 ZIP」，该文件不含游戏和 MOD，恢复时需手动解压。' },
+        { title: '保留更新前的环境', detail: '在「控制台」选中世界，打开「环境快照」并点「预览创建快照」。核对目标和空间后确认，保存所选世界、游戏、MOD 和配置。' },
+        { title: '换电脑或另存一份', detail: '在「控制台 → 个人备份包」选择「导出当前世界」，将完整的 .pzbackup 文件保存在另一块磁盘上。' }
       ] },
-      { title: '备份与恢复', intro: '退出游戏后打开维护工具中的存档中心。', steps: [
-        { title: '备份世界', detail: '按模式和名称选择存档。单档备份保存至管理目录的 save-backups，校验完成后可在历史中查看。旧版 ZIP 可从目录中查看。' },
-        { title: '先恢复副本', detail: '在受管冻结版中选一条历史，预览恢复目标并确认。新世界的名称会加上 _restored 后缀。请核对游戏版本、地图和 MOD。' },
-        { title: '整档替换', detail: '只有来源和版本一致的原存档才可替换。核对变化和移除项，勾选确认后执行。恢复前的原件会保留在历史中。' }
-      ] },
-      { title: '给已有版本添加 MOD', intro: '增量迁移只使用本机已安装的文件。', steps: [
-        { title: '迁入', detail: '切换到完整受管冻结版，打开维护工具中的增量迁移。选择本机工坊或另一个完整冻结版，扫描并勾选 MOD 和所需依赖。迁入后可在 MOD 中心单独启用。' },
-        { title: '撤销', detail: '回到增量迁移，预览最近一次记录并确认。新增内容若被修改、启用或有薄版依赖，系统会阻止撤销。成功时文件保留在该版本 reports/incremental 下。' }
-      ] },
-      { title: '执行后验收', intro: '迁移完成不等于立即删除来源，必须先验证新版本。', steps: [
-        { title: '等待原子提交', detail: '启动器先在隐藏暂存区完成复制与配置，全部成功后才一次性提交到 frozen；终端显示完成后才会登记并切换。' },
-        { title: '处理中断记录', detail: '如果进程在提交前中断，半成品不会出现在版本列表；下次同名迁移会把旧暂存移入 incomplete 诊断目录后重新开始。' },
-        { title: '连续验证', detail: '先执行完整性校验，再启动到主菜单并打开一个测试存档；确认退出正常后再用于长期游玩。' }
+      { title: '先恢复副本', intro: '保留原世界，待副本能正常入场、保存并再次读档后，再决定如何处理原件。', steps: [
+        { title: '恢复单档', detail: '在「存档中心」选择历史备份，先恢复为新世界。确实要替换原档时，逐项核对变化和移除的文件再确认。' },
+        { title: '恢复快照', detail: '在「环境快照」选择记录，点「完整检查快照」，再点「预览恢复副本」。原世界已移走时，可从「查看全部」找回记录。' },
+        { title: '恢复个人备份包', detail: '打开「个人备份包 → 完整检查备份包」，选中自己的文件。核验通过后预览恢复位置，再确认导入为新版本。' }
       ] }
     ],
-    result: '新版本出现在版本管理中、状态健康、可启动，存档与配置位于自己的 cache 目录。',
-    warning: '快速薄版本依赖其基础完整冻结版：基础版不可移动或删除。Saves、数据库、options.ini、日志与运行时 cache 会保持独立，不参与引用或硬链接。不要把 incomplete 目录中的内容当成可启动版本。'
+    result: '在备份历史或目标磁盘上找到可核验的备份。恢复后可在控制台核对副本名称和独立的写入位置。',
+    warning: '个人备份包未加密，含游戏程序和个人数据，请勿公开分享。只导入来自自己且可信的备份。'
   },
   {
     id: 'compatibility', number: '05', eyebrow: 'B42 MOD ANALYSIS', title: 'MOD 兼容性分析',
-    summary: '读取 B42 版本变体、依赖和文件覆盖证据，判断当前集合是否可用。',
-    prerequisites: ['已切换到要检查的版本', 'Workshop 与本地 MOD 文件可访问', '如需对照存档或服务器，相关配置必须位于当前版本缓存中'],
+    summary: '找出缺失的前置，核对更新会影响的世界，并在副本中排查冲突。',
+    prerequisites: ['切换到要检查的版本', '改动前退出游戏并备份目标世界', '记录当前启用的 MOD 及顺序'],
     sections: [
-      { title: '找回缺失 MOD', intro: '在 MOD 下载页核对项目、作者、游戏版本和必要依赖。', steps: [
-        { title: '选择来源', detail: 'GitHub 支持公开 Release ZIP。工坊可查本机项目和公开详情，订阅由 Steam 确认。Nexus 可查项目和文件，授权下载符合条件的 ZIP，或在官网获取后导入。' },
-        { title: '安装与回滚', detail: '切换到受管完整冻结版，退出游戏后预览安装。含 Lua 时先确认可信来源。安装后单独启用。可在受管安装中检查新版、回滚或卸载，若有引用或文件被改动，请先核对。' }
+      { title: '核对清单与依赖', intro: '工坊号对应发布项目，Mod ID 对应游戏实际加载的内容。一个项目可能提供多个 Mod ID。', steps: [
+        { title: '确认问题出在哪份清单', detail: '到「维护工具 → 完整性与兼容性」选择世界或服务器清单，运行兼容性分析。优先处理缺失前置、重复 ID、循环依赖和互斥项。' },
+        { title: '查找缺失文件', detail: '在「维护工具 → MOD 修复」查看缺失项和来源。点「采纳推荐并预览」检查前置链，若多个候选内容不同，核对后手动选择。确认前不会改动 MOD 目录。' },
+        { title: '从本机补充 MOD', detail: '在「维护工具 → 增量迁移」从已安装的工坊项目或另一个完整冻结版中选取 MOD。迁入后还需核对启用清单。' }
       ] },
-      { title: '运行分析', intro: '分析器按游戏实际目录规则选择 MOD 版本，不会只看 Workshop 标题。', steps: [
-        { title: '先查看 MOD 中心', detail: '搜索 Mod ID，核对 B42 生效层、依赖、被依赖关系、文件类型和内容摘要。浏览与重建数据库都是只读操作，不会执行 MOD。' },
-        { title: '按需规划启用清单', detail: '选择一个明确的存档或服务器，编辑目标 Mod ID 后先生成安全预览。只有阻断项为零并再次确认，才会备份并原子更新该上下文；不会删除或改写 MOD 文件。' },
-        { title: '检查代码型 MOD', detail: '带 JAR 的 MOD 会显示 Class 数量、Java 字节码范围、PZ API 引用、Mixin/native 痕迹和跨 MOD 同名类证据。静态证据不会执行代码，也不能替代实际启动日志。' },
-        { title: '进入完整性与兼容性', detail: '先确认页面对应当前版本，再点击“开始兼容性分析”，查看整个启用组合的结论。' },
-        { title: '理解身份关系', detail: 'Workshop ID 是发布项目，Mod ID 是游戏加载身份；同一 Workshop 可包含多个 Mod ID 和版本变体。' }
+      { title: '下载与更新', intro: '先检查来源和适用的游戏版本。安装文件与启用 MOD 分开进行。', steps: [
+        { title: '检查工坊影响', detail: '打开「MOD 下载 → 检查工坊更新」，逐项点「更新保护」。查看引用它的版本和世界，比较清单，创建更新前快照。需要回退时可从快照恢复独立副本。' },
+        { title: '安装 ZIP', detail: '在「MOD 下载」中选择 GitHub、Nexus 或导入本地 ZIP。Nexus 文件可能需要先到官网确认下载。对已下载的包核对 Mod ID 和脚本，再预览安装。更新、回滚和卸载可在「受管安装」中查看。' },
+        { title: '确认加载器要求', detail: '需要 ZombieBuddy 时，在「组件管理」核对目标版本和安装来源，安装后单独启用。遇到 Java 插件授权提示，只允许你信任的插件。' }
       ] },
-      { title: '处理报告', intro: '按严重程度从上到下处理，并保留报告中的路径与 ID 证据。', steps: [
-        { title: '阻断', detail: '优先修复缺失依赖、循环依赖、重复 Mod ID、明确互斥和不满足的版本条件。' },
-        { title: '警告与待验证', detail: '检查加载顺序、存档或服务器清单差异，以及无法仅靠静态文件确认的脚本行为。' },
-        { title: '文件重叠', detail: '配置叠加、资源覆盖和代码同路径含义不同。Lua 会解析 require、事件与注册键；PZ 脚本会解析 module 以及 item、recipe、vehicle、model 等定义。相同文件名本身不会被直接判成冲突。' }
+      { title: '排查组合冲突', intro: '文件重名只能说明存在重叠。对照游戏中的具体现象，在副本中缩小范围。', steps: [
+        { title: '准备试运行副本', detail: '在「控制台」选择世界，点「复制试运行」。核对副本的存档位置，切换到该版本。在「MOD 中心」选中副本清单，点「编辑启用清单」。' },
+        { title: '逐组复现', detail: '打开「冲突排查助手」，保留地图和基础项。将分组送到草稿，生成安全预览并确认。每组都重做相同操作，再记录是否复现。只有合组出错时，可固定一组继续拆分另一组。' }
       ] }
     ],
-    result: 'MOD 中心中的缺失依赖、重复 ID 等明确问题已处理，兼容性报告阻断项归零，并确认所有警告理由后，再复制存档进行实际进服或开档验证。',
-    warning: '“通过”代表静态证据未发现已知问题，不保证所有 MOD 在运行时绝对兼容。更新 MOD 后应重新分析。'
+    result: '已清除明确阻断项，能说明改动涉及哪些 MOD 和世界，并在副本中确认实际效果。',
+    warning: '同一 Steam 账号的订阅由多个版本共享。影响检查可能遗漏未登记版本和动态依赖。恢复本地快照不会回退工坊版本或改变订阅。'
   },
   {
     id: 'troubleshooting', number: '06', eyebrow: 'RECOVERY', title: '故障排查',
-    summary: '针对闪退、版本不符、MOD 缺失和迁移失败进行有证据的排查。',
-    prerequisites: ['暂时不要删除来源版本和备份', '记录复现步骤与当前版本名称', '通过设置页面打开日志目录'],
+    summary: '分别处理启动慢、闪退、环境变化，以及备份或迁移中断。',
+    prerequisites: ['记录目标版本、世界和发生时间', '保留出现问题的版本、日志和备份'],
     sections: [
-      { title: '启动或闪退', intro: '先区分启动器未拉起游戏、游戏启动后退出、进入存档后崩溃。', steps: [
-        { title: '核对版本身份', detail: '查看控制台 Build、游戏主菜单版本以及目标服务器版本，三者必须匹配。' },
-        { title: '读取启动报告', detail: '启动后在终端复制“启动报告”路径。报告记录来源、预期版本、PID、观察结论和对应 console.txt；它不会把历史错误自动归因于本次启动。' },
-        { title: '会话诊断', detail: '请保持启动器运行。会话页会标出主菜单和进入世界的日志证据、退出码、本次新增异常，以及与同范围上次正常会话的清单差异。关联项目只供排查，不能证明闪退责任。' },
-        { title: '查看原始日志', detail: '再检查当前版本 cache 下的 console.txt。报告只摘录本次观察窗口内新增的高严重度行，普通警告和进入存档后的问题仍需结合原始日志。' },
-        { title: '最小化验证', detail: '保留原版本不动，在副本或新测试版本中停用可疑 MOD，逐批恢复以定位问题。' }
+      { title: '启动慢或游戏退出', intro: '先判断时间花在启动守卫、主菜单加载，还是进入世界之后。', steps: [
+        { title: '检查卡在哪一步', detail: '查看启动守卫的完整性和兼容性耗时。需要停止时点「取消检查」。若磁盘请求尚未结束，等系统处理完成后再检查。' },
+        { title: '检查显存', detail: '到「维护工具 → 内存与显存」查看可用选项。显存紧张时可关闭占用显存的后台程序，或打开启动器省显存模式。增大 Java 堆内存无法增加显存。' },
+        { title: '查找本次异常', detail: '在「会话诊断」选中对应记录，查看最后到达的阶段、退出状态、新增异常和上次正常会话的清单差异。需要更多细节时，在「设置 → 操作日志」打开日志目录。' }
       ] },
-      { title: '迁移或 MOD 异常', intro: '不要用覆盖复制修补未知状态，先确定缺失的是文件、身份还是依赖。', steps: [
-        { title: '运行完整性校验', detail: '确认游戏与本地 MOD 是否偏离创建时 SHA-256 基线。' },
-        { title: '运行兼容性分析', detail: '保存缺失依赖、重复 ID、清单差异和覆盖路径，按报告证据修复。' },
-        { title: '回退到健康版本', detail: '直接切换回此前健康冻结版；切换操作不会删除故障版本，便于继续取证。' }
+      { title: '世界或 MOD 表现异常', intro: '先确认文件是否变化，再判断 MOD 组合能否一起工作。', steps: [
+        { title: '核对文件', detail: '在「维护工具 → 完整性与兼容性」运行完整性分析，查看游戏或 MOD 的缺失与变化。再按目标世界运行兼容性分析。' },
+        { title: '复查游戏表现', detail: '对符合条件的 42.23 单人会话，打开「会话诊断 → 副本实测」，记录地图、动作和设置变化。日志中的关联项只是线索，需在副本中验证。' }
+      ] },
+      { title: '处理中断', intro: '先查看目标是否已经生成，不要用覆盖复制的方式补齐未知文件。', steps: [
+        { title: '迁移中断', detail: '在「任务中心」找到原任务，重新预检来源、名称和目标。确认后再继续，等待新版本出现在「版本管理」中。' },
+        { title: '备份中断', detail: '在「控制台 → 个人备份包」点「排查中断记录」。导出目录里的 .partial 文件可用「完整检查备份包」单独核验。只恢复检查通过的内容，保留原文件。' }
       ] }
     ],
-    result: '能稳定复现、找到对应启动报告与日志证据，并在健康版本或最小 MOD 集合中恢复启动，才算完成定位。',
-    warning: '“进程持续存活 12 秒”不等于已经进入主菜单，也不等于可以正常加载存档或联机。不要在没有备份时删除 Saves、Workshop 内容或整个版本目录。需要反馈时请附版本名、Build、操作时间、启动报告和日志末段。'
+    result: '已确认问题发生的阶段，找到对应日志或检查结果，并能在独立副本中重现或验证修复。',
+    warning: '反馈问题时请提供版本、Build 编号、操作步骤和出错时间。发送日志前先隐藏账号、个人路径和授权信息。'
   }
 ]
 
@@ -882,18 +871,27 @@ export const App = (): React.JSX.Element => {
   const [shareBusy, setShareBusy] = useState<'create' | 'inspect' | 'install' | null>(null)
   const [shareInspection, setShareInspection] = useState<SharePackageInspection | null>(null)
   const [saveProtection, setSaveProtection] = useState(() => window.localStorage.getItem('pz-vault-save-protection') === 'true')
-  const [showSaveOnboarding, setShowSaveOnboarding] = useState(() => previewMode?.get('onboarding') === 'open' || (!import.meta.env.DEV && window.localStorage.getItem('pz-vault-save-onboarding-seen') !== 'true'))
+  const [showWelcome, setShowWelcome] = useState(() => previewMode?.get('onboarding') === 'open' ||
+    (!import.meta.env.DEV && localStorage.getItem('pz-vault-save-onboarding-seen') !== 'true'))
+  const [environmentError, setEnvironmentError] = useState('')
+  const [openBackup, requestBackup] = useState(false)
   const isHelpOpen = Boolean(activeHelpTopic)
-  const hasBlockingModal = showSaveOnboarding || isHelpOpen || isModsDrawerOpen || isDrawerOpen || commandPaletteOpen
+  const hasBlockingModal = showWelcome || isHelpOpen || isModsDrawerOpen || isDrawerOpen || commandPaletteOpen
 
   const refresh = useCallback(async () => {
     const [nextSnapshot, nextVersions, nextSteam] = await Promise.all([window.vault.getSnapshot(), window.vault.listVersions(), window.vault.detectSteam()])
     setSnapshot(nextSnapshot)
     setVersions(nextVersions)
     setSteam(nextSteam)
+    setEnvironmentError('')
   }, [])
 
-  useEffect(() => { void refresh() }, [refresh])
+  const loadEnvironment = useCallback(async () => {
+    try { await refresh() }
+    catch { setEnvironmentError('环境读取失败。请确认磁盘和版本库可以访问，再重新检测。') }
+  }, [refresh])
+  useEffect(() => { void loadEnvironment() }, [loadEnvironment])
+  useEffect(() => { if (activeView !== 'console') requestBackup(false) }, [activeView])
   useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(null), 3800)
@@ -906,7 +904,7 @@ export const App = (): React.JSX.Element => {
     mainContentRef.current?.scrollTo({ top: 0, behavior: motionEnabled ? 'smooth' : 'auto' })
   }, [activeView])
   useEffect(() => {
-    const modal = showSaveOnboarding
+    const modal = showWelcome
       ? onboardingDialogRef.current
       : isHelpOpen
         ? helpDialogRef.current
@@ -945,7 +943,7 @@ export const App = (): React.JSX.Element => {
       modal.removeEventListener('keydown', trapFocus)
       returnFocus?.focus({ preventScroll: true })
     }
-  }, [showSaveOnboarding, isHelpOpen, isModsDrawerOpen, isDrawerOpen, commandPaletteOpen])
+  }, [showWelcome, isHelpOpen, isModsDrawerOpen, isDrawerOpen, commandPaletteOpen])
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent): void => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -1111,7 +1109,7 @@ export const App = (): React.JSX.Element => {
     setSaveProtection(enabled)
     window.localStorage.setItem('pz-vault-save-protection', String(enabled))
     window.localStorage.setItem('pz-vault-save-onboarding-seen', 'true')
-    setShowSaveOnboarding(false)
+    setShowWelcome(false)
   }
 
   const migrateVersion = async (): Promise<void> => {
@@ -1393,6 +1391,17 @@ export const App = (): React.JSX.Element => {
     navigateTo('maintenance')
     mainContentRef.current?.scrollTo({ top: 0, behavior: 'instant' })
   }
+  const finishWelcome = (route?: WelcomeRoute, protection?: boolean) => {
+    if (protection !== undefined) updateSaveProtection(protection)
+    else {
+      localStorage.setItem('pz-vault-save-onboarding-seen', 'true')
+      setShowWelcome(false)
+    }
+    if (route === 'copy') guideAction('version-control')
+    else if (route === 'restore') { navigateTo('console'); requestBackup(true) }
+    else if (route) navigateTo(route)
+  }
+
   const retryMigration = (job: VaultJob) => {
     if (!job.migration || migrationBusy) return
     const { request, managerRoot } = job.migration
@@ -1457,11 +1466,12 @@ export const App = (): React.JSX.Element => {
             <button data-nav="tasks" className={'nav-item ' + (activeView === 'tasks' ? 'active' : '')} aria-current={activeView === 'tasks' ? 'page' : undefined} onClick={() => navigateTo('tasks')}><ListChecks /><span>任务中心</span>{activeJobs.length > 0 && <b className="tc-count">{activeJobs.length}</b>}<i /></button>
             <button data-nav="downloads" className={'nav-item ' + (activeView === 'downloads' ? 'active' : '')} aria-current={activeView === 'downloads' ? 'page' : undefined} onClick={() => navigateTo('downloads')}><Download /><span>MOD 下载</span><i /></button>
             <button data-nav="sessions" className={'nav-item ' + (activeView === 'sessions' ? 'active' : '')} aria-current={activeView === 'sessions' ? 'page' : undefined} onClick={() => navigateTo('sessions')}><Activity /><span>会话诊断</span><i /></button>
-            <button className={`nav-item ${activeView === 'help' ? 'active' : ''}`} aria-current={activeView === 'help' ? 'page' : undefined} onClick={() => navigateTo('help')}><BookOpen /><span>帮助</span><i /></button>
+            <button data-nav="help" className={`nav-item ${activeView === 'help' ? 'active' : ''}`} aria-current={activeView === 'help' ? 'page' : undefined} onClick={() => navigateTo('help')}><BookOpen /><span>帮助</span><i /></button>
             <button className="nav-item" onClick={openEnvironment}><FolderCog /><span>版本详情</span></button>
           </nav>
           <div className="sidebar-foot">
-            <div className="engine-chip"><span className="pulse-dot" /><div><b>ENGINE ONLINE</b><span>{snapshot?.enginePath ? 'PowerShell + Native' : 'Native Vault Core'}</span></div></div>
+            <div className="engine-chip"><span className="pulse-dot" /><div><b>v{launcherVersion}</b><span>{environmentError ? '读取环境失败' : !snapshot ? '正在读取环境' :
+                snapshot.activeSource === 'Steam' ? (steam?.detected ? 'Steam 原版' : '未检测到原版') : snapshot.isHealthy ? '冻结版已连接' : '待配置环境'}</span></div></div>
             <button className={`icon-button ${activeView === 'settings' ? 'active' : ''}`} aria-label="设置" onClick={() => navigateTo('settings')}><Settings2 /></button>
           </div>
         </aside>
@@ -1471,11 +1481,13 @@ export const App = (): React.JSX.Element => {
           {activeView === 'console' ? (
             <>
               <section className="page-heading console-heading enter"><div><span className="eyebrow">PROJECT ZOMBOID / BUILD VAULT</span><h1>幸存者控制台</h1></div>{environmentButton}</section>
-              {snapshot && <WorldLibrary key={workspaceTarget} target={workspaceTarget} preferredPath={worldPath} preferredSaveId={activeWorld?.saveId}
+              {snapshot && <WorldLibrary key={workspaceTarget} requestedBackup={openBackup ? () => requestBackup(false) : undefined} target={workspaceTarget} preferredPath={worldPath} preferredSaveId={activeWorld?.saveId}
                 quickStart={quickStart} onOpen={openWorld} changed={refreshPreservation} />}
               {snapshot && <RuntimeGuide snapshot={snapshot} versions={versions} steam={steam} saveProtection={saveProtection} open={guideAction} />}
               {!snapshot ? (
-                <div className="loading-state"><LoaderCircle className="spin" />正在读取环境</div>
+                <div className="loading-state">{environmentError ? <><span role="alert">{environmentError}</span>
+                  <button className="secondary-button" onClick={() => void loadEnvironment()}><RefreshCw/>重新检测</button></> :
+                  <><LoaderCircle className="spin" />正在读取环境</>}</div>
               ) : snapshot.activeSource === 'Steam' ? steam?.detected ? (
                 <><section className="hero-panel enter delay-1"><div className="hero-glow" /><div className="hero-content"><div className="status-pill success"><span />当前版本 · STEAM</div><h2>Steam 原版</h2><div className="build-line"><span>版本 {steam.version}</span><i /><span>Build {steam.buildId}</span></div><p className="hero-description">用 Steam 原版进入游戏，在游戏内新建或选择世界。</p><div className="hero-actions"><button className="launch-button" disabled={isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>STEAM MANAGED</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div><ConsoleVersionRadar versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} /></section>{steamMetricGrid}{consoleVersionTools}</>
               ) : (
@@ -1624,7 +1636,8 @@ export const App = (): React.JSX.Element => {
             </>
           ) : activeView === 'help' ? (
             <>
-              <section className="page-heading enter"><div><span className="eyebrow">SURVIVOR GUIDE</span><h1>帮助中心</h1><p>选择一个主题打开完整教程，按步骤完成配置、迁移、检查或故障恢复。</p></div></section>
+              <section className="page-heading enter"><div><span className="eyebrow">SURVIVOR GUIDE</span><h1>帮助中心</h1><p>按任务查找配置、迁移、检查和恢复步骤。</p></div>
+                <button className="secondary-button" data-welcome-reopen onClick={() => setShowWelcome(true)}><BookOpen/>首次使用引导</button></section>
               <section className="help-grid enter delay-1">
                 {helpTutorials.map((topic, index) => <button className={`help-card ${index === 0 ? 'featured' : ''}`} key={topic.id} onClick={() => setActiveHelpTopic(topic.id)} aria-haspopup="dialog"><div className="help-number">{topic.number}</div><HelpTopicIcon id={topic.id} /><span className="help-card-eyebrow">{topic.eyebrow}</span><h2>{topic.title}</h2><p>{topic.summary}</p><span className="help-card-action">打开详细教程<ArrowRight /></span></button>)}
               </section>
@@ -1639,8 +1652,8 @@ export const App = (): React.JSX.Element => {
                 secondary={secondary} toggleSecondary={() => { localStorage.setItem('vault-overlay-secondary', String(!secondary)); setSecondary(!secondary) }}
                 toggleQuick={() => { localStorage.setItem('pz-quick-start', String(!quickStart)); setQuickStart(!quickStart) }}
                 toggleOverlay={() => { localStorage.setItem('vault-game-overlay', String(!overlay)); setOverlay(!overlay) }} />
-              <section className="settings-panel enter delay-1"><div className="settings-heading"><div className="settings-icon"><SlidersHorizontal /></div><div><h2>界面模块</h2><p>选择启动器中需要显示的附加信息。</p></div></div><button className={`setting-row ${showVersionRadar ? 'enabled' : ''}`} role="switch" aria-checked={showVersionRadar} onClick={toggleVersionRadar}><div><b>版本管理使用雷达</b><span>开启时显示相对版本雷达；关闭后改用单列版本清单。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><button className={`setting-row ${showTerminal ? 'enabled' : ''}`} role="switch" aria-checked={showTerminal} onClick={toggleTerminal}><div><b>启用“终端”抽屉</b><span>开启后，左侧会出现终端入口；点击入口打开或关闭，不会因鼠标经过而弹出。</span></div><span className="toggle" aria-hidden="true"><i /></span></button></section>
-              <section className="settings-panel enter delay-2"><div className="settings-heading"><div className="settings-icon amber"><Archive /></div><div><h2>存档保护</h2><p>控制版本迁移前是否额外保存可恢复的安全快照。</p></div></div><button className={`setting-row ${saveProtection ? 'enabled' : ''}`} role="switch" aria-checked={saveProtection} onClick={() => updateSaveProtection(!saveProtection)}><div><b>迁移前创建存档安全快照</b><span>开启后，在复制或复用开始前备份 Saves、数据库与根配置。无论是否开启，可变数据都不会参与硬链接或共享。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><div className="retention-note"><ShieldAlert /><span><b>不会在第三次启动后自动删除</b><small>“启动三次即删除”无法证明三次游戏均正常退出。当前版本保留快照，后续加入明确确认后再清理。</small></span></div></section>
+              <section className="settings-panel enter delay-1"><div className="settings-heading"><div className="settings-icon"><SlidersHorizontal /></div><div><h2>界面模块</h2><p>选择启动器中需要显示的附加信息。</p></div></div><button className={`setting-row ${showVersionRadar ? 'enabled' : ''}`} role="switch" aria-checked={showVersionRadar} onClick={toggleVersionRadar}><div><b>版本管理使用雷达</b><span>开启时显示相对版本雷达；关闭后改用单列版本清单。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><button className={`setting-row ${showTerminal ? 'enabled' : ''}`} role="switch" aria-checked={showTerminal} onClick={toggleTerminal}><div><b>启用“终端”抽屉</b><span>显示终端按钮，按需查看操作进度和输出。</span></div><span className="toggle" aria-hidden="true"><i /></span></button></section>
+              <section className="settings-panel enter delay-2"><div className="settings-heading"><div className="settings-icon amber"><Archive /></div><div><h2>存档保护</h2><p>控制版本迁移前是否额外保存可恢复的安全快照。</p></div></div><button className={`setting-row ${saveProtection ? 'enabled' : ''}`} role="switch" aria-checked={saveProtection} onClick={() => updateSaveProtection(!saveProtection)}><div><b>迁移前创建存档安全快照</b><span>开启后，在复制或复用开始前备份 Saves、数据库与根配置。无论是否开启，可变数据都不会参与硬链接或共享。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><div className="retention-note"><ShieldAlert /><span><b>快照不会自动清理</b><small>迁移前请确认版本库有足够空间。</small></span></div></section>
               <section className="settings-panel compact enter delay-3"><div className="settings-heading"><div className="settings-icon"><ScrollText /></div><div><h2>操作日志</h2><p>查看创建、校验、启动和备份的历史日志文件。</p></div></div><button className="secondary-button" onClick={() => void window.vault.openLogs()}><FolderOpen />打开日志目录</button></section>
               <section className="settings-panel compact enter delay-3"><div className="settings-heading"><div className="settings-icon neutral"><ShieldCheck /></div><div><h2>版本管理目录</h2><p>当前目录：{snapshot?.managerRoot ?? '尚未配置'}</p></div></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />重新选择管理器目录</button></section>
             </>
@@ -1700,8 +1713,15 @@ export const App = (): React.JSX.Element => {
           <footer className="drawer-footer mods-footer"><span>快速列表只显示名称与标识；完整关系请进入 MOD 中心。</span><button className="secondary-button" onClick={() => { setModsDrawerOpen(false); setActiveView('mods') }}><Database />MOD 中心</button><button className="secondary-button" onClick={() => void openMods()}><RefreshCw />重新扫描</button></footer>
         </aside>
       </div>
-      {showTerminal && <><button className={`terminal-float-button ${isTerminalOpen ? 'open' : ''}`} aria-hidden={hasBlockingModal} inert={hasBlockingModal} aria-expanded={isTerminalOpen} aria-controls="operation-terminal" onClick={() => setTerminalOpen((value) => !value)} aria-label={isTerminalOpen ? '关闭终端' : '打开终端'}><SquareTerminal /><span>终端</span></button><aside id="operation-terminal" className={`terminal-drawer ${isTerminalOpen ? 'open' : ''}`} aria-hidden={!isTerminalOpen || hasBlockingModal} inert={!isTerminalOpen || hasBlockingModal} aria-label="操作终端"><header><div><span className="eyebrow">VAULT TERMINAL</span><h2>操作终端</h2></div><div className="terminal-header-actions"><button className="icon-button" onClick={() => setTerminalOpen(false)} aria-label="关闭终端"><X /></button></div></header><div className="terminal-body"><div className="terminal-status"><span className={`terminal-dot ${isBusy ? 'running' : lastResult?.ok === false ? 'error' : ''}`} /><div><b>{isBusy ? '正在执行' : lastResult ? '操作已结束' : '终端待命'}</b><small>{terminalAction ?? '等待选择操作'}</small></div></div><div className="terminal-screen"><div className="terminal-command"><span className="prompt">pz-vault&gt;</span> {terminalAction ? terminalAction.toLowerCase() : 'idle'}</div>{terminalAction ? <>{terminalPlan.map((step, index) => <div className="terminal-plan" key={step}><span>[PLAN {String(index + 1).padStart(2, '0')}]</span>{step}</div>)}{isBusy && <div className="terminal-running"><span>[RUNNING]</span>PowerShell 引擎正在执行，请等待返回结果……</div>}{lastResult && <><div className={lastResult.ok ? 'terminal-complete' : 'terminal-error'}><span>[{lastResult.ok ? 'DONE' : 'ERROR'}]</span>{lastResult.message} · {formatDate(lastResult.finishedAt)}</div><pre>{lastResult.output || '操作完成，没有额外输出。'}</pre></>}</> : <div className="terminal-idle">[IDLE] 请选择启动、校验或备份操作。</div>}</div></div><footer><button className="secondary-button" onClick={() => void refresh()}><RefreshCw />刷新环境</button><button className="secondary-button" onClick={() => setActiveView('settings')}><Settings2 />终端设置</button></footer></aside></>}
-      {showSaveOnboarding && <div className="onboarding-backdrop"><section className="save-onboarding" ref={onboardingDialogRef} role="dialog" aria-modal="true" aria-label="存档保护设置" tabIndex={-1}><div className="onboarding-icon"><ShieldAlert /></div><span className="eyebrow">FIRST START / SAVE SAFETY</span><h2>迁移前是否创建存档安全快照？</h2><p>启用后，每次创建受管版本前，启动器会先备份来源的 <code>Saves</code>、数据库与根配置，再开始复制或快速复用。</p><div className="onboarding-warning"><CircleAlert /><span><b>存档属于不可共享的可变数据</b><small>无论是否启用额外快照，存档和运行时缓存都会保持独立，绝不参与硬链接或共享。</small></span></div><p className="onboarding-footnote">建议开启。启动器不会因为“成功启动三次”就自动删除旧文件；在无法确认游戏正常退出前，自动删除不是安全实践。</p><div className="onboarding-actions"><button className="secondary-button" onClick={() => updateSaveProtection(false)}>暂不开启</button><button className="primary-button" onClick={() => updateSaveProtection(true)}><ShieldCheck />开启安全快照</button></div></section></div>}
+      {showTerminal && <><button className={`terminal-float-button ${isTerminalOpen ? 'open' : ''}`} aria-hidden={hasBlockingModal} inert={hasBlockingModal} aria-expanded={isTerminalOpen} aria-controls="operation-terminal" onClick={() => setTerminalOpen((value) => !value)} aria-label={isTerminalOpen ? '关闭终端' : '打开终端'}><SquareTerminal /><span>终端</span></button><aside id="operation-terminal" className={`terminal-drawer ${isTerminalOpen ? 'open' : ''}`} aria-hidden={!isTerminalOpen || hasBlockingModal} inert={!isTerminalOpen || hasBlockingModal} aria-label="操作终端"><header><div><span className="eyebrow">VAULT TERMINAL</span><h2>操作终端</h2></div><div className="terminal-header-actions"><button className="icon-button" onClick={() => setTerminalOpen(false)} aria-label="关闭终端"><X /></button></div></header><div className="terminal-body"><div className="terminal-status"><span className={`terminal-dot ${isBusy ? 'running' : lastResult?.ok === false ? 'error' : ''}`} /><div><b>{isBusy ? '正在执行' : lastResult ? '操作已结束' : '终端待命'}</b><small>{terminalAction ?? '等待选择操作'}</small></div></div><div className="terminal-screen"><div className="terminal-command"><span className="prompt">pz-vault&gt;</span> {terminalAction ? terminalAction.toLowerCase() : 'idle'}</div>{terminalAction ? <>{terminalPlan.map((step, index) => <div className="terminal-plan" key={step}><span>[PLAN {String(index + 1).padStart(2, '0')}]</span>{step}</div>)}{isBusy && <div className="terminal-running"><span>[RUNNING]</span>正在执行，请稍候……</div>}{lastResult && <><div className={lastResult.ok ? 'terminal-complete' : 'terminal-error'}><span>[{lastResult.ok ? 'DONE' : 'ERROR'}]</span>{lastResult.message} · {formatDate(lastResult.finishedAt)}</div><pre>{lastResult.output || '操作完成，没有额外输出。'}</pre></>}</> : <div className="terminal-idle">[IDLE] 请选择启动、校验或备份操作。</div>}</div></div><footer><button className="secondary-button" onClick={() => void refresh()}><RefreshCw />刷新环境</button><button className="secondary-button" onClick={() => setActiveView('settings')}><Settings2 />终端设置</button></footer></aside></>}
+      {showWelcome && <WelcomeGuide dialogRef={onboardingDialogRef} snapshot={snapshot} steam={steam}
+        registered={versions.filter(v => v.origin === 'Managed').length}
+        initial={localStorage.getItem('pz-vault-save-protection') === null ? true : saveProtection}
+        locked={isBusy || !!activeJobs.length} failure={environmentError}
+        refresh={async pick => {
+          if (pick) setSnapshot(await window.vault.chooseManagerRoot())
+          await refresh()
+        }} finish={finishWelcome} />}
       {notice && <div className={`toast ${notice.kind}`}>{notice.kind === 'success' ? <CheckCircle2 /> : <CircleAlert />}<span>{notice.text}</span></div>}
     </div>
   )

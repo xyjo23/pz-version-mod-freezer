@@ -8,6 +8,7 @@ import { PersonalBackup } from './PersonalBackup'
 type Action = SnapshotRequest['action']
 type Props = {
   world?: WorldRow
+  requestedBackup?: () => void
   backupAction: ReactNode
   disabled: boolean
   lock(value: boolean): void
@@ -50,7 +51,7 @@ function Environment({ changes, modIds }: { changes: string[]; modIds: string[] 
   </>
 }
 
-export function WorldHistory({ world, backupAction, disabled, lock, onCopy }: Props) {
+export function WorldHistory({ world, requestedBackup, backupAction, disabled, lock, onCopy }: Props) {
   const [open, setOpen] = useState(false)
   const [all, setAll] = useState(!world)
   const [list, setList] = useState<SnapshotList>()
@@ -195,7 +196,7 @@ export function WorldHistory({ world, backupAction, disabled, lock, onCopy }: Pr
       </button>
       {!open && world && <button type="button" data-world-action="trial" disabled={locked}
         title="预览复制当前世界及其环境，确认后生成独立版本" onClick={() => void preview('trial')}><Copy />复制试运行</button>}
-      <PersonalBackup world={world} disabled={locked} lock={lock} onCopy={onCopy} onRepair={() => reload(true)} />
+      <PersonalBackup requestedBackup={requestedBackup} world={world} disabled={locked} lock={lock} onCopy={onCopy} onRepair={() => reload(true)} />
     </div>
     {open && <div className="wh-panel" data-snapshot-panel aria-busy={!!job}>
       <div className="wh-sidebar">
