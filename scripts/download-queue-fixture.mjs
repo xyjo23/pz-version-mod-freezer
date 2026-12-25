@@ -52,6 +52,28 @@ function installMocks() {
     return { ...row }
   }
   api.workshop = async all => { qa.scans.push(all); return structuredClone(projects) }
+  qa.protection = []
+  window.vault.updateSafety = async id => {
+    if (id !== 'row-0') throw Error('unknown project')
+    return { workshopId: '10000', manifest: '20000', latest: '20005', modIds: ['Lib'],
+      incomplete: ['未登记的版本'], versions: [{ target: 'QA-A', name: '测试版', version: '42', reasons: ['间接引用 Lib'] }] }
+  }
+  window.vault.worlds.list = async () => ({ worlds: [
+    { key: 'a', revision: 'r', target: 'QA-A', mode: 'Sandbox', name: '副本', versionName: '测试版', modCount: 2 },
+    { key: 'b', revision: 'r', target: 'QA-B', mode: 'Sandbox', name: '其他世界', versionName: '测试版', modCount: 1 }
+  ], warnings: [] })
+  window.vault.worldSnapshots.list = async () => ({ records: [
+    { id: 'saved', label: '旧环境', createdAt: '2025-09-01T00:00:00Z', modIds: ['Lib', 'Old'] }
+  ], warnings: [] })
+  window.vault.worldSnapshots.preview = async request => {
+    qa.protection.push(request)
+    return { ...request, token: request.action + '-qa', version: '42', sourcePath: '副本', targetPath: '新目录',
+      modIds: ['Lib', 'New'], warnings: [], changes: [], files: 4, bytes: 10240, available: 2000000 }
+  }
+  window.vault.worldSnapshots.apply = async token => {
+    qa.protection.push(token)
+    return { message: '已完成模拟', path: '新目录', snapshotId: token === 'capture-qa' ? 'next' : undefined }
+  }
   api.workshopUpdates = async ids => {
     qa.checks.push([...ids])
     if (qa.failOnce && ids.includes('row-20')) { qa.failOnce = false; throw Error('offline') }
@@ -162,6 +184,26 @@ async function run() {
   assert.deepEqual(await js('qa.scans'), [true])
   assert.deepEqual(await js('qa.checks'), [])
   await count('[data-update-state="changed"]', 1)
+  await click('[data-update-protect="10000"]')
+  await count('[data-protect-world] option', 1)
+  await count('[data-protect-history] option', 1)
+  await click('[data-protect-preview="capture"]')
+  await count('[data-protect-apply]:disabled', 1)
+  assert.match(await js("document.querySelector('[data-protect-plan]').textContent"), /新增 New，移除 Old/)
+  await capture('[data-protect]', 'updates-safety')
+  await click('[data-protect-confirm]')
+  await click('[data-protect-apply]')
+  await count('[data-protect-history] option', 1)
+  await click('[data-protect-preview="restore"]')
+  await count('[data-protect-apply]:disabled', 1)
+  await click('[data-protect-confirm]')
+  await click('[data-protect-apply]')
+  await until('qa.protection.length === 4')
+  assert.deepEqual(await js('qa.protection'), [
+    { action: 'capture', ref: { key: 'a', revision: 'r' }, label: '工坊 #10000 · 更新前 · 清单 20000' },
+    'capture-qa', { action: 'restore', id: 'saved', label: '工坊 #10000 · 回退副本' }, 'restore-qa'
+  ])
+  await click('[data-protect-close]')
   await press('updates-online')
   await count('.ws-updates [role=alert]', 1)
   const first = Array.from({ length: 20 }, (_, i) => 'row-' + i)

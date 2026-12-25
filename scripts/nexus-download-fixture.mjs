@@ -16,6 +16,14 @@ function installNexus() {
   api.list = async () => [{ ...paused, nexusRequired: paused.status !== 'paused' ? undefined
     : !qa.connected ? 'connect' : qa.reads.length < 2 ? 'confirm' : undefined }]
   qa.revoke = () => { qa.connected = false; paused.status = 'paused' }
+  qa.complete = () => { paused.status = 'completed'; paused.sha256 = 'D'.repeat(64); paused.received = paused.total }
+  qa.checks = []
+  api.nexusPackage = async (taskId, gameVersion) => {
+    qa.checks.push(taskId)
+    if (qa.checks.length === 1) throw Error('未发现 mod.info，请核对所选标准包。')
+    return { taskId, gameVersion: gameVersion ?? null, sha256: paused.sha256, roots: 1, luaFiles: 2,
+      candidates: gameVersion ? [{ modId: 'FixtureDemo', layer: '42', issue: null }] : [] }
+  }
   api.nexusStatus = async () => qa.connected ? 'standard' : 'unconfigured'
   api.nexusSsoStatus = async () => 'unavailable'
   api.connectNexus = async value => {
@@ -104,6 +112,18 @@ export async function exerciseNexus({ js, until, count, press, click, capture })
   await count('[data-download=nexus-file]', 0)
   await count('[data-download=nexus-read]', 0)
   await count('[data-download=start]', 0)
+  assert.equal(await js('nexusQA.connected'), false)
+  await js('nexusQA.complete()')
+  await press('refresh-queue')
+  await press('nexus-check-package')
+  await until("document.querySelector('.dl-target [role=alert]')?.textContent.includes('mod.info')")
+  await count('[data-download=nexus-report]', 0)
+  await press('nexus-check-package')
+  await until("document.querySelector('[data-download=nexus-report]')?.textContent.includes('2 个 Lua 文件')")
+  await capture('[data-download=nexus-report]', 'nexus-offline-check')
+  assert.deepEqual(await js('nexusQA.checks'), ['nexus-task', 'nexus-task'])
+  assert.deepEqual(await js('nexusQA.reads'), ['confirm', 'confirm', 'grant-2'])
+  assert.deepEqual(await js('nexusQA.controls'), [['nexus-task', 'resume']])
   assert.equal(await js('nexusQA.connected'), false)
   console.log('NEXUS_FILE_AUTHORIZATION_RENDERER_PASS')
 }

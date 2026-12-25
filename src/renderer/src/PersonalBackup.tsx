@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArchiveRestore, Archive, ArrowDownToLine, CheckCircle2, LoaderCircle, ShieldAlert, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import type { PersonalBackupPlan, PersonalBackupResult } from '../../shared/personal-backup'
+import type { PersonalBackupCheck, PersonalBackupPlan, PersonalBackupResult } from '../../shared/personal-backup'
+import type { SnapshotCheck, SnapshotInterruption } from '../../shared/world-snapshots'
 import type { VaultJob } from '../../shared/task-center'
 import type { WorldRow } from '../../shared/world-library'
 import './PersonalBackup.css'
@@ -13,8 +14,10 @@ type Props = {
   onCopy(copy: WorldRow, message: string): Promise<void>
 }
 type Action = PersonalBackupPlan['action']
-type Work = { action: Action; started: number; applying: boolean }
-const jobTitle = { export: '导出个人备份包', import: '导入个人备份包' }
+type Rescue = 'verify' | 'scan' | 'inspect' | 'repair'
+type Work = { action: Action | Rescue; started: number; applying: boolean }
+const jobTitle = { export: '导出个人备份包', import: '导入个人备份包', verify: '完整检查个人备份包',
+  scan: '检查当前版本库的中断记录', inspect: '完整检查环境快照', repair: '复核并补登记环境快照' }
 const message = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 const size = (bytes: number) => {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
@@ -81,13 +84,17 @@ function Preview({ plan }: { plan: PersonalBackupPlan }) {
   </div>
 }
 
-export function PersonalBackup({ world, disabled, lock, onCopy }: Props) {
+export function PersonalBackup({ world, disabled, lock, onCopy, onRepair }: Props & { onRepair(): void }) {
   const [open, setOpen] = useState(false)
   const [work, setWork] = useState<Work>()
   const [plan, setPlan] = useState<PersonalBackupPlan>()
   const [confirmed, setConfirmed] = useState(false)
   const [result, setResult] = useState<PersonalBackupResult>()
   const [error, setError] = useState('')
+  const [report, setReport] = useState<PersonalBackupCheck>()
+  const [leftovers, setLeftovers] = useState<SnapshotInterruption[]>()
+  const [snapshot, setSnapshot] = useState<SnapshotCheck & { path: string }>()
+  const [repaired, setRepaired] = useState('')
   const dialog = useRef<HTMLDialogElement>(null)
   const alive = useRef(false)
   const busy = disabled || !!work
@@ -104,6 +111,40 @@ export function PersonalBackup({ world, disabled, lock, onCopy }: Props) {
     setConfirmed(false)
     setError('')
     setResult(undefined)
+    setReport(undefined)
+    setLeftovers(undefined)
+    setSnapshot(undefined)
+    setRepaired('')
+  }
+  const rescue = async (action: Rescue, item?: SnapshotInterruption) => {
+    if (busy) return
+    setError('')
+    setReport(undefined)
+    setRepaired('')
+    setSnapshot(undefined)
+    setLeftovers(undefined)
+    lock(true)
+    setWork({ action, started: Date.now(), applying: true })
+    try {
+      const api = window.vault.worldSnapshots
+      if (action === 'verify') {
+        const result = await window.vault.personalBackup.verify()
+        if (result && alive.current) setReport(result)
+      } else if (action === 'scan') {
+        const rows = await api.interruptions()
+        if (alive.current) setLeftovers(rows)
+      } else if (action === 'inspect' && item?.pendingId) {
+        const checked = await api.verify(item.pendingId, true)
+        if (alive.current) setSnapshot({ ...checked, path: item.path })
+      } else if (action === 'repair' && snapshot?.token) {
+        const result = await api.repairIndex(snapshot.token, true)
+        if (alive.current) { setRepaired(result); onRepair() }
+      }
+    } catch (error) {
+      if (alive.current) setError(message(error))
+    } finally {
+      if (alive.current) { setWork(undefined); lock(false) }
+    }
   }
   const run = async (action: Action, preview?: PersonalBackupPlan) => {
     if (busy || (preview && !confirmed) || (action === 'export' && !world)) return
@@ -146,7 +187,34 @@ export function PersonalBackup({ world, disabled, lock, onCopy }: Props) {
           <strong><CheckCircle2 />{result.message}</strong>
           <p>备份包大小 {size(result.packageBytes)}。妥善保管文件，换电脑后可从首页的「个人备份包」导入。</p>
           <code>{result.path}</code>
-        </div> : plan ? <Preview plan={plan} /> : <>
+        </div> : plan ? <Preview plan={plan} /> : report || leftovers || snapshot || repaired ? <div className="pb-recovery">
+          {report && <>
+            <strong data-personal-verified><CheckCircle2 />完整性检查通过 · {report.name}</strong>
+            <p>{report.version} · {report.files.toLocaleString()} 个文件 · {size(report.bytes)}。已逐文件解压核验，尚未创建副本。</p>
+            <code>{report.path}</code>
+            {report.warnings.map(note => <p key={note}>{note}</p>)}
+            {report.blocked && <p role="alert">当前无法恢复。{report.blocked}</p>}
+            {report.plan && <button type="button" data-personal-restore-preview disabled={busy}
+              onClick={() => { setConfirmed(false); setPlan(report.plan) }}>预览恢复到新版本</button>}
+          </>}
+          {leftovers && <>
+            <strong>当前版本库 · {leftovers.length} 项待核对</strong>
+            <p>未改动任何文件。导出中断的 .partial 文件需另行选择检查。</p>
+            {leftovers.map(row => <div key={row.path}>
+              <code>{row.path}</code><p>{row.reason}</p>
+              {row.pendingId && <button type="button" disabled={busy} data-pending-check onClick={() => void rescue('inspect', row)}>完整检查快照</button>}
+            </div>)}
+          </>}
+          {snapshot && <>
+            <strong>快照校验通过 · {snapshot.label}</strong>
+            <code>{snapshot.path}</code>
+            <p>{snapshot.files.toLocaleString()} 个文件 · {size(snapshot.bytes)}。补登记只会重建缺失的快照索引，请核对来源。</p>
+            {snapshot.warnings.map(note => <p key={note}>{note}</p>)}
+            <button type="button" data-pending-repair disabled={busy || !snapshot.token} onClick={() => void rescue('repair')}>确认复核并补登记</button>
+          </>}
+          {repaired && <p role="status">{repaired}</p>}
+          <button type="button" disabled={busy} onClick={reset}>返回</button>
+        </div> : <>
           <strong>迁移一个单人世界和完整游戏环境</strong>
           <p>包含所选世界、完整游戏、全部本地 MOD、支持的配置、Java 内存设置和隔离组件。导入会新增独立版本，保留原世界和订阅，不继承组件信任，也不会自动启动游戏。</p>
           <div className="pb-choices">
@@ -156,6 +224,14 @@ export function PersonalBackup({ world, disabled, lock, onCopy }: Props) {
             </button>
             <button type="button" data-personal-import disabled={busy} onClick={() => void run('import')}>
               <ArchiveRestore /><b>导入备份包</b><span>选择文件，预览新版本和所需空间</span>
+            </button>
+          </div>
+          <div className="pb-choices">
+            <button type="button" data-personal-verify disabled={busy} onClick={() => void rescue('verify')}>
+              <CheckCircle2 /><b>完整检查备份包</b><span>只读校验 .pzbackup 或 .partial，确认后可恢复副本</span>
+            </button>
+            <button type="button" data-personal-scan disabled={busy} onClick={() => void rescue('scan')}>
+              <ShieldAlert /><b>排查中断记录</b><span>查找暂存目录、快照索引缺失和可补登记的快照</span>
             </button>
           </div>
           <div className="pb-caution"><ShieldAlert />文件未加密，包含可执行程序和个人数据。请勿公开分享，只导入自己的可信备份。</div>

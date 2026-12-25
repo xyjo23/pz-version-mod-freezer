@@ -23,6 +23,19 @@
 .mod-repair .mr-row input { margin: 0; }
 .mod-repair .pv-actions .pv-ack { margin: 0; }
 .mod-repair .pv-plan { scroll-margin-block: 16px; }
+.mod-repair .mr-advice {
+  margin: 12px 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--view-accent);
+  border-radius: 10px;
+  background: var(--field);
+  overflow-wrap: anywhere;
+}
+.mod-repair .mr-advice > .pv-link { margin-top: 8px; }
+.mod-repair :is(.mr-advice, .mr-row) summary { color: var(--view-accent); margin-top: 8px; cursor: pointer; }
+.mod-repair .mr-alternative { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.mod-repair .mr-alternative small { display: block; user-select: text; }
 @media (max-width: 1000px) {
   .mod-repair .mr-row { grid-template-columns: minmax(0, 1fr); }
 }

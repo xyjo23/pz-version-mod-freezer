@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -9,6 +9,8 @@ import type { SnapshotRecord } from '../shared/world-snapshots'
 import { installSnapshotHeap, snapshotHeap } from './runtime-settings'
 import { createWorldLibrary } from './world-library'
 import { createWorldSnapshots } from './world-snapshots'
+import { checkSnapshotPayload } from './backup-health'
+import { snapshotLayout, treeDigest } from './world-snapshot-files'
 import { createModRepair } from './mod-repair'
 
 const selected = 'cache/Saves/Sandbox/河畔'
@@ -105,6 +107,121 @@ async function setup(t: TestContext) {
   }
   return { api, library, managerRoot, base, home, config, versions, current, write, capture, checkCopy, files }
 }
+
+test('旧快照深检保留归档路径原样，按 Windows 文件名核对混合大小写的清单、JAR 和启动配置', async t => {
+  const { home, config, base, api, capture, write } = await setup(t)
+  const jar = hash('inert jar')
+  await write(home, 'metadata/freeze.json', JSON.stringify({ ...config, GameJarSHA256: jar }))
+  await write(home, 'game/PROJECTZOMBOID.JAR', 'inert jar')
+  await write(home, 'game/PROJECTZOMBOID64.JSON', '{}')
+  const { record } = await capture()
+  await fs.unlink(path.join(base, 'world-snapshot-index', record.id + '.proof'))
+  assert.deepEqual((await api.verify(record.id, false)).warnings, [])
+
+  // Construct the original digest for the exact spelling in a legacy payload.
+  const archive = payload(record)
+  await fs.rename(path.join(archive, modList), path.join(archive, selected, 'temp-name'))
+  await fs.rename(path.join(archive, selected, 'temp-name'), path.join(archive, selected, 'MODS.TXT'))
+  const verifyLegacy = async () => {
+    const { dirs, items } = await snapshotLayout({ archive })
+    const entries = await Promise.all(items.map(async item => ({ ...item, hash: hash(await fs.readFile(item.source, 'utf8')) })))
+    const expected = { mods: hash(await read(archive, 'manifests/mods.sha256.csv')), digest: treeDigest(dirs, entries) }
+    return checkSnapshotPayload(archive, record, expected, jar)
+  }
+  assert.deepEqual((await verifyLegacy()).warnings, [])
+  await write(archive, 'game/PROJECTZOMBOID64.JSON', JSON.stringify({ vmArgs: ['-javaagent:untrusted.jar'] }))
+  await assert.rejects(verifyLegacy(), /外部 Java/)
+})
+
+test('环境快照整树深检可脱离原库，识别校验期间变动、硬链接与同长度篡改', async t => {
+  const { home, managerRoot, api, capture, write } = await setup(t)
+  await write(home, 'game/projectzomboid.jar', 'inert jar')
+  const { record } = await capture()
+  await fs.rename(home, path.join(managerRoot, 'offline'))
+  const checked = await api.verify(record.id, false)
+  assert.equal(checked.files, record.files)
+  assert.deepEqual(checked.warnings, [])
+  assert.equal(checked.token, undefined)
+  const target = path.join(payload(record), player)
+  const alias = path.join(managerRoot, 'external-link')
+  await fs.link(target, alias)
+  await assert.rejects(api.verify(record.id, false), /链接/)
+  await fs.unlink(alias)
+  const original = await fs.readFile(target)
+  let changed = false
+  await assert.rejects(api.verify(record.id, false, () => {
+    if (!changed) { changed = true; writeFileSync(target, Buffer.alloc(original.length, 66)) }
+  }), /校验失败/)
+  await assert.rejects(api.verify(record.id, false), /摘要/)
+  assert.deepEqual(await fs.readdir(path.join(managerRoot, 'frozen')), [])
+})
+
+test('快照已落盘而索引写满时保留提交凭据，重建服务后只能确认补登记一次', async t => {
+  const { home, managerRoot, base, api, current, write } = await setup(t)
+  await write(home, 'game/projectzomboid.jar', 'inert jar')
+  const plan = await api.preview({ action: 'capture', ref: await current(), label: '断电前' })
+  const id = path.basename(plan.targetPath)
+  const anchor = path.join(base, 'world-snapshot-index', id + '.json')
+  const open = fs.open
+  const disk = t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args)
+    if (args[0] === anchor && args[1] === 'wx') {
+      t.mock.method(handle, 'writeFile', async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }) })
+    }
+    return handle
+  })
+  await assert.rejects(api.apply(plan.token), /索引/)
+  disk.mock.restore()
+  await absent(anchor)
+  const next = createWorldSnapshots({ base, managerRoot: async () => managerRoot, versions: async () => [], check: async () => {} })
+  assert.equal((await next.list()).records.length, 0)
+  const rows = await next.interruptions()
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].pendingId, id)
+  const cancelled = await next.verify(id, true)
+  await assert.rejects(next.repairIndex(cancelled.token!, false), /确认/)
+  await assert.rejects(next.repairIndex(cancelled.token!, true), /确认/)
+  await absent(anchor)
+  const verified = await next.verify(id, true)
+  assert.match(await next.repairIndex(verified.token!, true), /已补登记/)
+  await assert.rejects(next.repairIndex(verified.token!, true), /重新/)
+  assert.deepEqual(await next.interruptions(), [])
+  assert.equal((await next.list()).records[0].id, id)
+  const restore = await next.preview({ action: 'restore', id, label: '恢复' })
+  const result = await next.apply(restore.token)
+  assert.notEqual(result.path, home)
+  assert.equal(await read(result.path, player), await read(home, player))
+})
+
+test('中断排查只定位现场，无独立凭据、凭据损坏、索引抢占或内容被改时拒绝补登记', async t => {
+  const { api, base, home, managerRoot, capture, write } = await setup(t)
+  await write(home, 'game/projectzomboid.jar', 'inert jar')
+  const { record } = await capture()
+  const pin = path.join(base, 'world-snapshot-index', record.id)
+  const marker = pin + '.proof'
+  const anchor = pin + '.json'
+  const data = await fs.readFile(marker)
+  await fs.unlink(anchor)
+  await fs.unlink(marker)
+  const paths = ['.personal-staging-123', '.world-staging-456', 'save-backups/.pz-save-789']
+  for (const dir of paths) await write(managerRoot, dir + '/keep', 'still here')
+  assert.equal((await api.interruptions()).length, 4)
+  assert.ok((await api.interruptions()).every(row => !row.pendingId))
+  await assert.rejects(api.verify(record.id, true))
+  await fs.writeFile(marker, JSON.stringify({ manager: managerRoot, hash: 'bad' }))
+  await assert.rejects(api.verify(record.id, true), /摘要/)
+  await fs.writeFile(marker, data)
+  const before = await api.verify(record.id, true)
+  await fs.writeFile(anchor, 'keep', { flag: 'wx' })
+  await assert.rejects(api.repairIndex(before.token!, true), /覆盖/)
+  assert.equal(await fs.readFile(anchor, 'utf8'), 'keep')
+  await fs.unlink(anchor)
+  const latest = await api.verify(record.id, true)
+  await write(payload(record), modAsset, 'changed after audit')
+  await assert.rejects(api.repairIndex(latest.token!, true), /校验失败/)
+  await absent(anchor)
+  for (const dir of paths) assert.equal(await read(managerRoot, dir + '/keep'), 'still here')
+})
 
 test('同名世界替换后不会继承原绑定、最近备份、快照或环境差异，损坏的备份有提示', async t => {
   const { library, api, managerRoot, current, capture, home, write } = await setup(t)

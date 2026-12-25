@@ -50,7 +50,12 @@ export type SnapshotResult = {
   snapshotId?: string
 }
 export type WorldSnapshotApi = {
+  verify(id: string, pending: boolean): Promise<SnapshotCheck>
+  interruptions(): Promise<SnapshotInterruption[]>
+  repairIndex(token: string, confirmed: boolean): Promise<string>
   list(ref?: WorldRef): Promise<SnapshotList>
   preview(request: SnapshotRequest): Promise<SnapshotPlan>
   apply(token: string): Promise<SnapshotResult>
 }
+export type SnapshotCheck = { label: string; files: number; bytes: number; warnings: string[]; token?: string }
+export type SnapshotInterruption = { path: string; reason: string; pendingId?: string }

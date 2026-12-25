@@ -112,6 +112,132 @@ test('选择世界或默认清单、定向按 ID 查询，多级前置自动补�
   assert.deepEqual((await api.scan(home, settings)).issues, [])
 })
 
+async function alternatives(base: string, services: RepairServices, metadata: Record<string, string>) {
+  const root = path.join(base, 'world-snapshots', 'alt', 'payload')
+  for (const [id, extra] of Object.entries(metadata)) await write(info(root, id), 'id=' + id + '\n' + extra)
+  await baseline(root)
+  services.snapshots = async () => [{ root, label: '备用环境' }]
+  return root
+}
+
+test('推荐方案递归绕开缺失分支，显示实际前置链，用户确认后仍走既有事务与撤销', async t => {
+  const { base, services, donor, api, home, defaults, save, original } = await fixture(t)
+  await write(info(donor, 'BaseLib'), 'id=BaseLib\nrequire=Deep')
+  await write(info(donor, 'Deep'), 'id=Deep')
+  await baseline(donor)
+  await alternatives(base, services, { BaseLib: 'require=Unavailable' })
+  const options = { modId: 'Addon' }
+  const scan = await api.scan(home, options)
+  const lib = issue(scan, 'BaseLib')
+  assert.deepEqual(issue(scan, 'Deep').path, ['Addon', 'BaseLib', 'Deep'])
+  assert.equal(lib.recommended, null)
+  assert.equal(new Set(lib.choices.map(row => row.digest)).size, 2)
+  assert.ok(lib.choices.every(choice => choice.bytes && choice.files))
+  const requestData = request(scan, ['Addon'], options)
+  assert.equal((await api.preview(home, requestData)).token, null)
+  const advice = scan.advice!
+  assert.deepEqual(advice.selected, [issue(scan, 'Addon').id])
+  assert.equal(advice.choices[lib.id], lib.choices.find(row => row.label.startsWith('冻结版'))!.id)
+  assert.deepEqual(advice.items.map(item => item.chain), [['Addon'], ['Addon', 'BaseLib'], ['Addon', 'BaseLib', 'Deep']])
+  requestData.choices[lib.id] = lib.choices.find(row => row.label.includes('备用环境'))!.id
+  const unavailable = await api.preview(home, requestData)
+  assert.equal(unavailable.token, null)
+  assert.match(unavailable.blockers.join(), /Addon → BaseLib → Unavailable/)
+  const prior = await read(defaults)
+  const plan = await api.preview(home, { ...requestData, selected: advice.selected, choices: advice.choices })
+  assert.ok(plan.token)
+  assert.deepEqual(plan.items, advice.items)
+  await assert.rejects(read(info(home, 'Addon')), /ENOENT/)
+  const result = await api.apply(home, plan.token, true)
+  assert.equal(await read(info(home, 'Deep')), 'id=Deep')
+  await assert.rejects(read(info(home, 'Unavailable')), /ENOENT/)
+  await api.undo(home, result.receipt.id)
+  assert.equal(await read(defaults), prior)
+  assert.equal(await read(save), 'mod=OnlyHere,\n')
+  assert.deepEqual(await fs.readFile(manifest(home)), original)
+})
+
+test('从已安装上游追踪缺失前置，定向修复也排除与该上游冲突的候选', async t => {
+  const { api, home, donor, base, services } = await fixture(t)
+  await write(info(home, 'Parent'), 'id=Parent\nrequire=Bridge')
+  await write(info(home, 'Bridge'), 'id=Bridge\nrequire=BaseLib')
+  await write(info(donor, 'BaseLib'), 'id=BaseLib\nincompatible=Parent')
+  await baseline(donor)
+  const options = { modId: 'Parent' }
+  const blocked = await api.scan(home, options)
+  assert.deepEqual(blocked.advice!.selected, [])
+  assert.match(blocked.advice!.skipped.join(), /不兼容/)
+  await alternatives(base, services, { BaseLib: 'name=compatible' })
+  const scan = await api.scan(home, options)
+  assert.deepEqual(scan.advice!.items.map(item => item.chain), [['Parent', 'Bridge', 'BaseLib']])
+  assert.match(scan.advice!.items[0].source, /备用环境/)
+})
+
+test('同优先级但内容不同的候选保留手动选择，独立项目仍可推荐', async t => {
+  const { api, home, base, services } = await fixture(t)
+  await alternatives(base, services, { Addon: 'require=BaseLib\nname=other' })
+  const scan = await api.scan(home, {})
+  assert.deepEqual(scan.advice!.selected, [issue(scan, 'Damaged').id])
+  assert.match(scan.advice!.skipped.join(), /Addon.*手动选择/)
+  const pick = request(scan, ['Addon'])
+  const addon = issue(scan, 'Addon')
+  pick.choices[addon.id] = addon.choices.find(row => row.label.includes('备用环境'))!.id
+  const manual = await api.preview(home, pick)
+  assert.ok(manual.token)
+  assert.deepEqual(manual.items.map(row => row.modId), ['Addon', 'BaseLib'])
+})
+
+test('推荐避开循环和不必要的附加分支，改源后不沿用旧建议', async t => {
+  const { donor, base, services, api, home } = await fixture(t)
+  await write(info(donor, 'BaseLib'), 'id=BaseLib\nrequire=Addon')
+  await baseline(donor)
+  const options = { modId: 'Addon' }
+  const broken = await api.scan(home, options)
+  assert.match(broken.advice!.skipped.join(), /循环.*Addon → BaseLib → Addon/)
+  const root = await alternatives(base, services, { Addon: 'name=standalone' })
+  const scan = await api.scan(home, options)
+  const advice = scan.advice!
+  assert.deepEqual(advice.items.map(row => row.modId), ['Addon'])
+  await write(info(root, 'Addon'), 'id=Addon\nname=changed')
+  await baseline(root)
+  await assert.rejects(api.preview(home, { ...request(scan, ['Addon'], options), choices: advice.choices }), /过期/)
+})
+
+test('同版来源优先减少额外目录，避免把另一候选的本机前置分支加入推荐', async t => {
+  const { base, services, api, home } = await fixture(t)
+  await write(info(home, 'BaseLib'), 'id=BaseLib\nrequire=OnlyHere')
+  await alternatives(base, services, { Addon: 'name=standalone' })
+  const result = await api.scan(home, { modId: 'Addon' })
+  assert.deepEqual(issue(result, 'OnlyHere').path, ['Addon', 'BaseLib', 'OnlyHere'])
+  assert.deepEqual(result.advice!.items.map(item => item.modId), ['Addon'])
+  assert.match(result.advice!.items[0].source, /备用环境/)
+  assert.equal(result.advice!.limited, false)
+})
+
+test('候选组合过多时保留手动选择，未比较的分支不会被自动推荐', async t => {
+  const { home, donor, base, services, api } = await fixture(t)
+  const names = Array.from({ length: 7 }, (_, i) => 'Shared' + i)
+  const variants: Record<string, string> = {}
+  await write(info(donor, 'Addon'), 'id=Addon\nrequire=' + names.join(','))
+  for (const id of names) {
+    await write(info(donor, id), 'id=' + id)
+    variants[id] = 'name=alternate ' + id
+  }
+  await baseline(donor)
+  await alternatives(base, services, variants)
+  const options = { modId: 'Addon' }
+  const scan = await api.scan(home, options)
+  assert.equal(scan.advice!.limited, true)
+  assert.deepEqual(scan.advice!.selected, [])
+  assert.deepEqual(scan.advice!.choices, {})
+  const explicit = request(scan, ['Addon'], options)
+  for (const name of names) {
+    const item = issue(scan, name)
+    explicit.choices[item.id] = item.choices[0].id
+  }
+  assert.ok((await api.preview(home, explicit)).token)
+})
+
 test('批量修复保留原基线，重开后撤销整批，未选目录不变', async t => {
   const { home, api, services, apply, original } = await fixture(t)
   const result = await apply()
@@ -139,6 +265,8 @@ test('来源歧义须明确选择，历史快照可作为同版来源，拒绝�
   const addon = issue(scan, 'Addon')
   assert.equal(addon.choices.length, 2)
   assert.equal(addon.recommended, null)
+  assert.equal(new Set(addon.choices.map(row => row.digest)).size, 1)
+  assert.ok(scan.advice?.choices[addon.id])
   const pick = request(scan, ['Addon'])
   assert.equal((await api.preview(home, pick)).token, null)
   pick.choices[addon.id] = '../bad'

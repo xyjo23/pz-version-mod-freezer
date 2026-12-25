@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { constants, promises as fs } from 'node:fs'
+import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import type { PersonalBackupApi, PersonalBackupPlan, PersonalBackupRequest, PersonalBackupResult } from '../shared/personal-backup'
+import type { PersonalBackupApi, PersonalBackupCheck, PersonalBackupPlan, PersonalBackupRequest, PersonalBackupResult } from '../shared/personal-backup'
+import { checkBackupPayload, checkLauncherContent } from './backup-health'
+import { copyExclusive, removeOwned } from './backup-output'
 import type { FreezeConfig, FreezeVersionSummary } from '../shared/types'
 import { directory, fileInfo, identity, optional, same, stamp } from './dedup-files'
 import { assertSegment, baselineRoots, checkedDirectory, inspectPath, readRegularFile, sha } from './incremental-files'
@@ -21,10 +23,10 @@ type Options = {
   managerRoot(): Promise<string>
   versions(): Promise<FreezeVersionSummary[]>
   check(): Promise<void>
-  pick(action: 'export' | 'import'): Promise<string | null>
+  pick(action: 'export' | 'import' | 'verify'): Promise<string | null>
 }
 type Ticket = {
-  request: PersonalBackupRequest; id: string; file: string; manager: string; revision: string; expires: number
+  request: PersonalBackupRequest; id: string; file: string; manager: string; revision: string; expires: number; audited?: boolean
 }
 const drift = () => new Error('文件、版本库或备份来源已变化，请重新预览。')
 const exists = () => new Error('目标已存在，不能覆盖。请使用新文件名或重新预览。')
@@ -51,12 +53,17 @@ async function checkLauncher(game: string) {
   const info = await inspectPath(file)
   if (!info) return
   if (!info.isFile() || info.size > 1048576n) throw new Error('游戏启动配置异常。')
-  const text = (await readRegularFile(file)).toString('utf8').replace(/^\uFEFF/, '')
-  let settings: unknown
-  try { settings = JSON.parse(text) } catch { throw new Error('游戏启动配置无法解析。') }
-  if (/-(?:javaagent|agentlib|agentpath):/i.test(JSON.stringify(settings))) {
-    throw new Error('游戏启动配置包含外部 Java 或原生 Agent，请在原环境核对后再迁移。')
+  checkLauncherContent(await readRegularFile(file))
+}
+
+function checkFile(file: string, allowPartial: boolean) {
+  if (typeof file !== 'string' || !path.isAbsolute(file) || path.resolve(file) !== file || /^\\\\/.test(file)) {
+    throw new Error('请选择本地 .pzbackup 文件。')
   }
+  assertSegment(path.basename(file))
+  const partial = /^\.pzb-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.partial$/i.test(path.basename(file))
+  if (!/\.pzbackup$/i.test(file) && !(allowPartial && partial)) throw new Error('请选择本地 .pzbackup 文件或启动器导出中断留下的 .pzb-编号.partial。')
+  return partial
 }
 
 function exportData(source: Source) {
@@ -100,6 +107,9 @@ function summary(meta: BackupMeta) {
 
 async function inspectPackage(file: string) {
   const info = await fileInfo(file)
+  // A crash between link-based publication and cleanup can leave both names
+  // alive. Two links alone never prove ownership of the other path.
+  if (info.links === 2) throw new Error('备份文件有两个硬链接，不能直接读取。导出中断可能同时留下 .pzbackup 和 .partial。请保留原件，将自己确认可信的一份复制为新文件（不要创建硬链接），用 .pzbackup 扩展名重新做完整检查。')
   if (info.links !== 1) throw new Error('不能从硬链接读取备份包。')
   const handle = await fs.open(file, 'r')
   try {
@@ -120,7 +130,7 @@ async function verifyPackage(file: string, digest: string, progress?: Progress) 
   return read.size
 }
 
-async function publishFile(temp: string, file: string, digest: string, progress?: Progress) {
+async function publishFile(temp: string, file: string, written: Awaited<ReturnType<typeof fileInfo>>, digest: string, progress?: Progress) {
   if (await inspectPath(file)) throw exists()
   try {
     // Publish without replacing even a file created after the last stat.
@@ -128,29 +138,31 @@ async function publishFile(temp: string, file: string, digest: string, progress?
   } catch (error) {
     if (!['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS', 'EINVAL'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
     // Removable drives such as exFAT can lack hard links.
-    await free(path.dirname(file), (await fileInfo(temp)).bytes)
-    await fs.copyFile(temp, file, constants.COPYFILE_EXCL)
-    const id = (await fileInfo(file)).id
-    try { await verifyPackage(file, digest, progress) }
-    catch (e) {
-      if ((await fileInfo(file)).id === id) await fs.unlink(file)
-      throw e
-    }
+    await free(path.dirname(file), written.bytes)
+    return await copyExclusive(temp, written, file, async () => {
+      await verifyPackage(file, digest, progress)
+      return fileInfo(file)
+    })
+  }
+  try {
+    if (stamp(await fileInfo(file)) !== stamp({ ...written, links: 2 })) throw drift()
+  } catch (error) {
+    await removeOwned(file, written.id)
+    throw error
   }
 }
 
 export function createPersonalBackup(options: Options): Pick<PersonalBackupApi, 'preview'> & {
   action(token: string): 'export' | 'import' | undefined
+  verify(progress?: Progress): Promise<PersonalBackupCheck | null>
   apply(token: string, confirmed: boolean, progress?: Progress): Promise<PersonalBackupResult>
 } {
   const tickets = new Map<string, Ticket>()
   const { snapshots, check, base } = options
 
-  async function inspect(request: PersonalBackupRequest, file: string, id: string, written = false) {
+  async function inspect(request: PersonalBackupRequest, file: string, id: string, written = false, audited = false) {
     await check()
-    if (typeof file !== 'string' || !path.isAbsolute(file) || path.resolve(file) !== file ||
-        /^\\\\/.test(file) || !/\.pzbackup$/i.test(file)) throw new Error('请选择本地 .pzbackup 文件。')
-    assertSegment(path.basename(file))
+    checkFile(file, request.action === 'import' && audited)
     const manager = await options.managerRoot()
     await directory(manager)
     const roots = [base]
@@ -186,7 +198,8 @@ export function createPersonalBackup(options: Options): Pick<PersonalBackupApi, 
     await directory(path.dirname(target), true)
     if (await inspectPath(target)) throw exists()
     const { digest, info, index, size } = await inspectPackage(file)
-    warnings.push('目录摘要已核对。确认后将校验全部数据。摘要无法验证来源，请只导入自己保存的可信文件。')
+    warnings.push(audited ? '已核对全部文件摘要。导入时将再次校验，仍需确认备份来自可信来源。' :
+      '目录摘要已核对。确认后将校验全部数据。摘要无法验证来源，请只导入自己保存的可信文件。')
     const plan: PersonalBackupPlan = {
       ...summary(index.meta), action: 'import', token: '', sourcePath: file, targetPath: target,
       available: await free(manager, index.bytes + (index.dirs.length + index.files.length) * 4096 + 1048576),
@@ -198,7 +211,7 @@ export function createPersonalBackup(options: Options): Pick<PersonalBackupApi, 
 
   async function apply(ticket: Ticket, progress?: Progress): Promise<PersonalBackupResult> {
     const { id, request, file, manager, revision } = ticket
-    const data = await inspect(request, file, id)
+    const data = await inspect(request, file, id, false, ticket.audited)
     if (revision !== data.revision) throw drift()
     const target = data.plan.targetPath
     if (data.action === 'export') {
@@ -221,10 +234,10 @@ export function createPersonalBackup(options: Options): Pick<PersonalBackupApi, 
         if ((await inspect(request, file, id, true)).revision !== revision) throw drift()
         await check()
         if (stamp(written) !== stamp(await fileInfo(temp))) throw drift()
-        await publishFile(temp, file, digest, progress)
+        await publishFile(temp, file, written, digest, progress)
         return { path: file, packageBytes, message: '已导出并复核个人备份包。' }
       } finally {
-        if (await inspectPath(temp) && (await fileInfo(temp)).id === owner) await fs.unlink(temp)
+        await removeOwned(temp, owner)
       }
     }
     const stage = path.join(manager, '.personal-staging-' + id)
@@ -293,6 +306,39 @@ export function createPersonalBackup(options: Options): Pick<PersonalBackupApi, 
     }
   }
   return {
+    async verify(progress) {
+      await check()
+      tickets.clear()
+      const file = await options.pick('verify')
+      if (file === null) return null
+      const partial = checkFile(file, true)
+      const parent = await parentId(file)
+      const { info, index, digest } = await inspectPackage(file)
+      const h = await fs.open(file, 'r')
+      let warnings: string[]
+      try {
+        if (identity(await h.stat({ bigint: true })) !== info.id) throw drift()
+        warnings = await checkBackupPayload(h, index, progress)
+        if ((await readIndex(h)).digest !== digest) throw drift()
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code?.startsWith('Z_')) throw new Error('备份包压缩数据已损坏，请换用其他副本。')
+        throw error
+      } finally { await h.close() }
+      if (stamp(info) !== stamp(await fileInfo(file)) || parent !== await parentId(file)) throw drift()
+      if (partial) warnings.unshift('中断导出的文件内容完整。可将其直接恢复到独立版本。原临时文件将保留，请另行导出正式备份。')
+      const result = { path: file, name: index.meta.name, version: index.meta.version, files: index.files.length, bytes: index.bytes, warnings }
+      const request = { action: 'import' as const }
+      const id = randomUUID()
+      let data: Awaited<ReturnType<typeof inspect>>
+      try { data = await inspect(request, file, id, false, true) }
+      catch (error) {
+        return { ...result, blocked: error instanceof Error ? error.message : String(error) }
+      }
+      if (data.action !== 'import' || data.digest !== digest || stamp(data.info) !== stamp(info)) throw drift()
+      const token = randomUUID()
+      tickets.set(token, { request, id, file, manager: data.manager, revision: data.revision, audited: true, expires: Date.now() + 30 * 60_000 })
+      return { ...result, plan: { ...data.plan, token, warnings: [...warnings, ...data.plan.warnings] } }
+    },
     async preview(input) {
       if (!input || !['import', 'export'].includes(input.action)) throw new Error('未知的备份操作。')
       const request = structuredClone(input)

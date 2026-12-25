@@ -23,7 +23,9 @@ const encode = (target: Destination, rows: Ownership[]) => {
 export function summary({ current, previous }: Ownership): ManagedMod {
   const { id, directory, name, modId, files, bytes, installedAt, task } = current
   return { id, directory, name, modId, files, bytes, installedAt, task,
-    previous: previous && { version: previous.task.version ?? previous.task.name, name: previous.name } }
+    previous: previous && { version: previous.task.version ?? previous.task.name, name: previous.name,
+      ...(previous.task.source === 'Nexus' && previous.task.repositoryId && previous.task.assetId && previous.task.sha256
+        ? { nexus: { project: previous.task.repositoryId, file: previous.task.assetId, sha256: previous.task.sha256 } } : {}) } }
 }
 
 export async function readStore(target: Destination) {

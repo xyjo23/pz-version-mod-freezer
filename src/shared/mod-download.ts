@@ -100,7 +100,16 @@ export type DownloadTask = {
   error: string | null
   createdAt: string
 }
+export type NexusPackageReport = {
+  taskId: string
+  sha256: string
+  gameVersion: string | null
+  roots: number
+  luaFiles: number
+  candidates: { modId: string | null; layer: string | null; issue: string | null }[]
+}
 export type DownloadApi = {
+  nexusPackage(taskId: string, gameVersion?: string): Promise<NexusPackageReport>
   workshopUpdates(entryIds: string[]): Promise<WorkshopUpdate[]>
   workshopBrowse(options: WorkshopBrowseOptions): Promise<WorkshopBrowsePage>
   workshopCover(entryId: string): Promise<string | null>

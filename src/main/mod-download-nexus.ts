@@ -328,13 +328,16 @@ async function binary(request: Request, url: URL, signal: AbortSignal, bytes: nu
   throw new DownloadError('Nexus 下载地址已过期或超出受支持的官方镜像范围。')
 }
 
-export async function openNexusAsset(request: Request, asset: Asset, signal: AbortSignal, offset: number, apiKey?: string): Promise<Response> {
+export async function openNexusAsset(request: Request, asset: Asset, signal: AbortSignal, offset: number, apiKey?: string,
+  noteAccess?: (access: Account['access']) => void): Promise<Response> {
   if (!apiKey || asset.source !== 'Nexus' || asset.repository !== domain || typeof asset.repositoryId !== 'string' ||
       typeof asset.assetId !== 'string' || !positive(asset.repositoryId) || !positive(asset.assetId) || offset !== 0 || asset.expected !== null) {
     throw new DownloadError('Nexus 任务来源或授权无效，请重新检索并从头下载。')
   }
   const token = generation
   const account = await accountFor(request, apiKey, signal)
+  assertCurrent(token)
+  noteAccess?.(account.access)
   const id = grantId(asset, apiKey)
   const grant = activeGrant(id)
   if (account.access !== 'premium' && grant?.account !== accountTag(account, apiKey)) {

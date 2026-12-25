@@ -12,6 +12,11 @@ export type ModRepairChoice = {
   modId: string
   requires: string[]
   workshopId: string | null
+  incompatible: string[]
+  digest: string
+  bytes: number
+  files: number
+  luaFiles: number
 }
 export type ModRepairIssue = {
   id: string
@@ -20,6 +25,8 @@ export type ModRepairIssue = {
   directory: string | null
   reason: string
   requiredBy: string[]
+  // Shortest discovery path, which may depend on an unselected candidate.
+  path: string[]
   choices: ModRepairChoice[]
   // No default when multiple candidate sources exist.
   recommended: string | null
@@ -38,6 +45,14 @@ export type ModRepairScan = {
   issues: ModRepairIssue[]
   warnings: string[]
   last: ModRepairReceipt | null
+  advice?: ModRepairAdvice
+}
+export type ModRepairAdvice = {
+  selected: string[]
+  choices: Record<string, string>
+  items: ModRepairPreview['items']
+  skipped: string[]
+  limited: boolean
 }
 export type ModRepairRequest = {
   options: ModRepairOptions
@@ -54,6 +69,7 @@ export type ModRepairPreview = {
     source: string
     action: 'add' | 'restore'
     dependency: boolean
+    chain: string[]
     bytes: number
     files: number
     luaFiles: number

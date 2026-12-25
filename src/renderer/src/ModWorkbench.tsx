@@ -4,6 +4,8 @@ import type { CompatibilityContext, ModCenterSnapshot, ModLoadoutPlan } from '..
 import type { DownloadEntry } from '../../shared/mod-download'
 import type { LoadoutIssue } from '../../shared/mod-loadout-planner'
 import { contextLabel, WorldOrder } from './WorldOrder'
+import { ConflictReview } from './ConflictReview'
+import { trialIdentity } from './conflict-review'
 import { checkDraft, diffOrder, draftKey, editHistory, indexMods, initialDraft, readDraft, serializeDraft, type ModDraft } from './mod-workbench'
 import './mod-workbench.css'
 
@@ -99,7 +101,7 @@ export function ModWorkbench({ snapshot, context, search, exit, applied }: Props
   const [history, edit] = useReducer(editHistory, { past: [], current: initial.draft, future: [] })
   const draft = history.current
   const [storageError, setStorageError] = useState('')
-  const [busy, setBusy] = useState<'preview' | 'apply' | null>(null)
+  const [busy, setBusy] = useState<'trial' | 'preview' | 'apply' | null>(null)
   const [preview, setPreview] = useState<ModLoadoutPlan | null>(null)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
@@ -141,7 +143,7 @@ export function ModWorkbench({ snapshot, context, search, exit, applied }: Props
     const choices = new Map(draft.choices)
     if (catalogId && (index.byId.get(id)?.length ?? 0) > 1) choices.set(id, catalogId)
     else choices.delete(id)
-    change({ ids, choices })
+    change({ ...draft, ids, choices })
   }
   const remove = (id: string) => updateSources(id, '', draft.ids.filter(value => value !== id))
   const inspectIssue = (id: string) => {
@@ -149,12 +151,25 @@ export function ModWorkbench({ snapshot, context, search, exit, applied }: Props
     setPanel('issues')
     requestAnimationFrame(() => issuePanel.current?.scrollIntoView({ block: 'nearest' }))
   }
+  const checkTrial = async (expected?: string) =>
+    trialIdentity((await window.vault.worlds.list()).worlds, snapshot, context, expected)
+  const stageTrial = async (ids: string[], expected: string | undefined, remember: (id: string) => void) => {
+    if (busy) return
+    setBusy('trial')
+    try {
+      const trialId = await checkTrial(expected)
+      remember(trialId)
+      change({ ids: [...ids], choices: new Map(), trialId })
+      setPanel('diff')
+    } finally { setBusy(null) }
+  }
   const requestPreview = async () => {
     if (busy) return
     setBusy('preview')
     setError('')
     setPreview(null)
     try {
+      if (draft.trialId) await checkTrial(draft.trialId)
       const next = await window.vault.previewModLoadout(context.path, draft.ids)
       if (next.canApply && next.target?.path !== context.path) throw new Error('预览目标不一致，请退出并刷新。')
       if (next.canApply && check.issues.some(item => item.kind === 'duplicate')) {
@@ -168,6 +183,7 @@ export function ModWorkbench({ snapshot, context, search, exit, applied }: Props
     if (busy || !preview?.previewToken || preview.status !== 'different' || !preview.canApply || preview.target?.path !== context.path) return
     setBusy('apply')
     try {
+      if (draft.trialId) await checkTrial(draft.trialId)
       const result = await window.vault.applyModLoadout(context.path, preview.requestedModIds, preview.previewToken)
       if (!result.ok) throw new Error(result.message)
       try { localStorage.removeItem(key) } catch { /* A stale draft is rejected by its baseline. */ }
@@ -211,6 +227,8 @@ export function ModWorkbench({ snapshot, context, search, exit, applied }: Props
         <button title="重做" aria-label="重做" disabled={!!busy || !history.future.length} onClick={() => change('redo')}><Redo2 /></button>
       </div>
     </div>
+    {context.kind === 'save' && <ConflictReview snapshot={snapshot} context={context} index={index}
+      busy={!!busy} dirty={!!dirty} stage={stageTrial} />}
     {panel === 'diff' && <OrderDiff before={context.modIds} after={draft.ids} />}
     {panel === 'issues' && <div className="mw-findings" ref={issuePanel}>
       {!check.issues.length && <p>当前草稿未发现缺失前置、声明互斥或顺序问题。应用前仍需重新扫描并核对预览。</p>}

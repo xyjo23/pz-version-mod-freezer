@@ -81,7 +81,9 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   await verifyRows(twoLoads)
   assert.match(await js("document.querySelector('[data-vram=tight]').textContent"), /最低余量 182 MiB.*40 次采样/)
   assert.match(await js("document.querySelector('[data-session-loads] small').textContent"), /保存日志仅说明开始写入.*重载确认/)
-  assert.match(await js("document.querySelector('.la-history article summary').textContent"), /存档清单.*246 个 MOD/)
+  assert.match(await js("document.querySelector('[data-session-verification] summary').textContent"), /入场 1 次.*重载待确认/)
+  const checklistSelector = panel + ' .la-history article:first-child > details:has(> code)'
+  assert.match(await js("document.querySelector('" + checklistSelector + " > summary').textContent"), /存档清单.*246 个 MOD/)
   await capture('sessions-two-loads')
   assert.match(await js("document.querySelector('[data-source-counts=菜单]').textContent"), /共 246 项.*本版缓存 246.*外部 0/)
   assert.match(await js("document.querySelector('[data-source-counts=入场]').textContent"), /首次入场采样.*本版缓存 239.*外部 6.*未知 1/)
@@ -107,9 +109,27 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   await until("document.querySelectorAll('.la-storage-list li').length === 2")
   await js("document.querySelector('[data-storage-warnings]').scrollIntoView({ block: 'center' })")
   await capture('sessions-storage-warnings')
+  await click('[data-field-open]')
+  await until("document.querySelector('[data-field-progress]')?.textContent.includes('已观察 0 /')")
+  const step = '[data-review-step=reference]'
+  await click(step + ' summary')
+  await js('(() => {const row = document.querySelector("[data-review-step=reference]");' +
+    'const input = row.querySelector("input"), select = row.querySelector("select");' +
+    'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"合成核查记录");' +
+    'input.dispatchEvent(new Event("input",{bubbles:true}));select.value="issue";' +
+    'select.dispatchEvent(new Event("change",{bubbles:true}))})()')
+  await click(step + ' [data-field-note]')
+  await until("document.querySelector('[data-field-progress]')?.textContent.includes('已观察 1 /')")
+  await click('[data-field-tab=motion]')
+  await until("!!document.querySelector('[data-review-step=other]')")
+  await click('[data-field-tab=settings]')
+  await until("!!document.querySelector('[data-field-storage]')")
+  assert.equal(await js("document.querySelector('[data-field-id]').value"), modIds[0])
+  await js("document.querySelector('[data-field-review]').scrollIntoView({block:'center'})")
+  await capture('sessions-field-review')
   await js("document.querySelector('.la-history').scrollIntoView({ block: 'start' })")
-  await click(panel + ' .la-history article:first-child summary')
-  assert.equal(await js("document.querySelector('.la-history article details[open] code').textContent"), modIds.join(' → '))
+  await click(checklistSelector + ' > summary')
+  assert.equal(await js("document.querySelector('" + checklistSelector + "[open] > code').textContent"), modIds.join(' → '))
   await click(panel + ' aside button:nth-of-type(2)')
   await until("!!document.querySelector('[data-vram=unknown]')")
   assert.match(await js("document.querySelector('[data-source-stop]').textContent"), /已停止自动继续/)
@@ -129,7 +149,9 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   await capture('sessions-legacy')
   await click(panel + ' aside button:first-of-type')
   await verifyRows(twoLoads)
+  await click('[data-field-open]')
+  await until("document.querySelector('[data-review-step=reference]')?.textContent.includes('合成核查记录')")
   for (const [filename, contents] of records) assert.equal(fs.readFileSync(filename, 'utf8'), contents)
   assert.equal(fs.readdirSync(directory).length, records.size)
-  return { loads: 2, orderMismatch: true, saveWarning: true, modSources: true, unconfirmed: true, legacy: true, malformedSkipped: true }
+  return { loads: 2, orderMismatch: true, saveWarning: true, modSources: true, fieldReview: true, unconfirmed: true, legacy: true, malformedSkipped: true }
 }

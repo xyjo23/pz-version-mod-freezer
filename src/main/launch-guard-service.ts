@@ -116,6 +116,7 @@ async function resumeIntent(ref: WorldRef, snapshot: LauncherSnapshot, context: 
 
 type Progress = (stage: GuardStage) => void
 const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef, progress?: Progress) => {
+  const began = performance.now()
   const phase = (stage: 'identity' | 'integrity' | 'compatibility' | 'review') => {
     assertScanActive()
     scanProgress(stage)
@@ -166,12 +167,15 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
     return block('无法读取游戏程序', executable, '请核对目标路径及文件权限。')
   }
 
+  const integrityStart = performance.now()
   phase('integrity')
   // Fresh for every pass, including the check after a delayed Steam start.
   const scan = new ScanDigests()
   const integrity = await runtime.integrity({ submitSteamValidation: false }, scan)
+  const catalogStart = performance.now()
   phase('compatibility')
   const { report, contexts } = await runtime.compatibility(contextPath, scan)
+  const reviewStart = performance.now()
   phase('review')
   if (integrity.source !== source || report.source !== source) throw new Error('分析期间当前版本已切换，请重新检查。')
   const context = report.analysisContext
@@ -241,6 +245,10 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
     game: report.identity, plan: repair?.previewToken ?? null
   })
   assertScanActive()
+  review.timing = {
+    total: Math.round(performance.now() - began), integrity: Math.round(catalogStart - integrityStart),
+    compatibility: Math.round(reviewStart - catalogStart)
+  }
   return { report: review, target, fingerprint: key }
 }
 

@@ -8,7 +8,7 @@ import type { ResolvedMod } from './mod-resolver'
 import { atomicWriteJsonIfChanged } from './safe-write'
 import { sameVersion, type ScanDigests } from './scan-digests'
 import { ScanPool } from './scan-pool'
-import { assertScanActive, scanProgress } from './scan-activity'
+import { assertScanActive, finishScanReads, scanProgress } from './scan-activity'
 import type { AnimationIndex } from './animation-diagnostics'
 
 type CatalogOptions = {
@@ -204,7 +204,7 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buff
 
   const candidates = [...effective.values()].sort((left, right) => left.relativePath.localeCompare(right.relativePath, 'en'))
   const inspected = new Array<ModCatalogFile | null>(candidates.length)
-  const threaded = scan && workers && candidates.length >= 64
+  const threaded = scan && workers && candidates.length > 0
   if (threaded) {
     // Partition once, before take() consumes the proofs. Each path is opened
     // exactly once here. Untracked files always require their actual bytes.
@@ -367,10 +367,28 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
   const pool = scan && scan.pending >= scan.workerThreshold ? await ScanPool.open(scan) : undefined
   const workers = pool && { pool, hashed: 0 }
   try {
-    for (const mod of [...options.mods].sort((left, right) => left.record.rootPath.localeCompare(right.record.rootPath, 'en'))) {
-      assertScanActive()
-      scanProgress('catalog')
-      mods.push(await buildEntry(mod, options.game.version, buffers, scan, workers, !scan && mod.record.active ? options.animations : undefined))
+    const ordered = [...options.mods].sort((left, right) => left.record.rootPath.localeCompare(right.record.rootPath, 'en'))
+    // Overlap directory walks, metadata and verification without multiplying
+    // the thread pool. Index order and each reader's scratch buffer are stable.
+    if (workers && scan) {
+      let next = 0, stopped = false
+      const consume = async (buffer: Buffer) => {
+        try {
+          while (!stopped && next < ordered.length) {
+            assertScanActive()
+            scanProgress('catalog')
+            const index = next++
+            mods[index] = await buildEntry(ordered[index], options.game.version, [buffer], scan, workers)
+          }
+        } catch (error) { stopped = true; throw error }
+      }
+      await finishScanReads(buffers.slice(0, Math.min(4, ordered.length)).map(consume))
+    } else {
+      for (const mod of ordered) {
+        assertScanActive()
+        scanProgress('catalog')
+        mods.push(await buildEntry(mod, options.game.version, buffers, scan, undefined, !scan && mod.record.active ? options.animations : undefined))
+      }
     }
   } finally { await pool?.close() }
   assertScanActive()

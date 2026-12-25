@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ModRepairApi, ModRepairRequest } from '../shared/mod-repair'
 import { resolveTarget } from './incremental-service'
 import { inspectMods, planChanges } from './mod-repair-scan'
+import { suggestRepair } from './mod-repair-advice'
 import type { RepairServices } from './mod-repair-sources'
 import { commitRepair, lastRepair, reverseRepair } from './mod-repair-transaction'
 
@@ -42,8 +43,8 @@ export function createModRepair(services: RepairServices): ModRepairApi {
       if (last?.status === 'pending') return {
         revision: '', contexts: [], issues: [], last, warnings: ['检测到未完成的修复，请先恢复。']
       }
-      const { scan } = await inspectMods(services, input, target, options)
-      return { ...scan, last }
+      const state = await inspectMods(services, input, target, options)
+      return { ...state.scan, last, advice: suggestRepair(state, options) }
     },
     async preview(expected, request) {
       preview = undefined

@@ -48,7 +48,7 @@ function problem(kind: ModRepairIssue['kind'], modId: string | null, directory: 
   sources: Candidate[], blocker?: string, old?: Tree): Problem {
   const choices = sources.map(row => row.choice)
   const issue: ModRepairIssue = {
-    id: sha(JSON.stringify([kind, modId, directory])), modId, kind, directory, reason, choices, requiredBy: [],
+    id: sha(JSON.stringify([kind, modId, directory])), modId, kind, directory, reason, choices, requiredBy: [], path: [],
     recommended: choices.length === 1 ? choices[0].id : null,
     blocker: blocker || (!choices.length ? (directory ? '找不到与原始基线完全一致的副本。' : '无可用来源，请前往下载管理器补充。') : null)
   }
@@ -144,15 +144,27 @@ export async function inspectMods(services: RepairServices, input: IncrementalTa
       parents.get(dependency)!.add(id)
     }
   }
-  for (const [id, row] of byProblem) row.issue.requiredBy = [...(parents.get(id) ?? [])]
+  for (const [id, row] of byProblem) {
+    row.issue.requiredBy = [...(parents.get(id) ?? [])]
+    // The first BFS parent always leads toward a root. Other parents may be cycles.
+    const chain = [id]
+    let current = id
+    while (!roots.has(current) && chain.length < 128) {
+      const parent = parents.get(current)?.values().next().value
+      if (!parent) break
+      chain.push(parent)
+      current = parent
+    }
+    row.issue.path = chain.reverse()
+  }
   const issues = problems.map(entry => entry.issue)
   const revision = sha(JSON.stringify([target.key, options, hash, sha(before), store.hash, local, issues,
     problems.map(row => [row.old?.identity, row.old?.digest, row.sources.map(source =>
       [source.tree.digest, source.archive ? undefined : source.tree.identity])])]))
-  return { scan: { contexts, warnings, revision, issues }, byId, problems, byProblem, before, occupied, ids, ledger: store.hash }
+  return { scan: { contexts, warnings, revision, issues }, byId, problems, byProblem, before, occupied, ids, roots, ledger: store.hash }
 }
 
-function destination(source: Candidate) {
+export function destination(source: Candidate) {
   const { name, choice } = source
   if (choice.kind === 'workshop') return 'WS' + choice.workshopId + '__' + name
   if (choice.kind === 'archive' || /^PV_/i.test(name)) return 'Repair_' + sha(choice.modId).slice(0, 20)
@@ -175,15 +187,21 @@ export function planChanges(state: Awaited<ReturnType<typeof inspectMods>>, requ
   const directories = new Set(state.occupied)
   const visited = new Set<string>()
   const visiting = new Set<string>()
+  const unresolved = new Set<string>()
   const enabled = new Map<string, CompatibilityModRecord>()
   for (const id of state.ids) {
     const records = state.byId.get(id)
     if (records?.length === 1) enabled.set(id, records[0])
   }
-  function include(id: string) {
+  function include(id: string, prefix: string[] = []) {
     if (visited.has(id)) return
+    const chain = [...prefix, id]
     if (visiting.has(id)) {
-      blockers.add('前置依赖循环涉及 ' + id)
+      blockers.add('前置依赖循环 · ' + chain.join(' → '))
+      return
+    }
+    if (visiting.size >= 128) {
+      blockers.add('前置链超过 128 层，请先分段核对。' + id)
       return
     }
     visiting.add(id)
@@ -193,8 +211,10 @@ export function planChanges(state: Awaited<ReturnType<typeof inspectMods>>, requ
     else {
       const { issue, sources, old } = row
       const source = sources.find(item => item.choice.id === (choices[issue.id] ?? issue.recommended))
-      if (issue.blocker || !source) blockers.add(id + ' · ' + (issue.blocker ?? '有多个来源，请明确选择。'))
-      else {
+      if (issue.blocker || !source) {
+        if (!issue.blocker && !source) unresolved.add(issue.id)
+        blockers.add(chain.join(' → ') + ' · ' + (issue.blocker ?? '有多个来源，请明确选择。'))
+      } else {
         record = source.record
         const name = issue.directory ?? destination(source)
         assertSegment(name)
@@ -204,25 +224,33 @@ export function planChanges(state: Awaited<ReturnType<typeof inspectMods>>, requ
         const { tree, choice } = source
         items.push({ modId: id, directory: name, source: choice.label, action: issue.directory ? 'restore' : 'add',
           dependency: !selected.includes(issue.id), bytes: tree.bytes, files: tree.entries.length,
-          luaFiles: tree.entries.filter(file => /\.lua$/i.test(file.relative)).length })
+          luaFiles: choice.luaFiles, chain })
         if (source.archive) warnings.add('下载包将复制为独立本地 MOD，不纳入包管理器的更新记录。')
       }
     }
     if (record) {
       enabled.set(id, record)
-      for (const dependency of record.require) include(dependency)
+      for (const dependency of record.require) include(dependency, chain)
     }
     visiting.delete(id)
     visited.add(id)
   }
   for (const key of selected) {
     const { issue } = lookup.get(key)!
-    if (issue.modId) include(issue.modId)
+    if (issue.modId) {
+      const via = issue.path.slice(0, -1)
+      const ancestors = via.every(id => !state.byProblem.has(id)) ? via : []
+      for (const parent of ancestors) {
+        const records = state.byId.get(parent)
+        if (records?.length === 1) enabled.set(parent, records[0])
+      }
+      include(issue.modId, ancestors)
+    }
     else blockers.add((issue.directory ?? '未知目录') + ' · ' + issue.blocker)
   }
   for (const [id, row] of enabled) for (const other of row.incompatible) {
     if (enabled.has(other) && (visited.has(id) || visited.has(other))) blockers.add(id + ' 声明与 ' + other + ' 不兼容。')
   }
   if (!changes.length && !blockers.size) blockers.add('没有可执行的修复。')
-  return { changes, preview: { items, warnings: [...warnings], blockers: [...blockers] } }
+  return { changes, unresolved, preview: { items, warnings: [...warnings], blockers: [...blockers] } }
 }

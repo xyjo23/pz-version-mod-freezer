@@ -6,6 +6,9 @@ import { buffer } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ZipFile } from 'yazl'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { NexusPackageReview, NexusUpgradeReview, NexusRollbackReview } from '../renderer/src/NexusPackageReview'
 import { nexusApplicationForBuild } from './nexus-application'
 import { createModDownloads } from './mod-download-service'
 import { createPackageManager } from './mod-package-service'
@@ -53,7 +56,7 @@ async function fixture(t: TestContext) {
       detectedFileExtension: 'zip', scannedV2: 'VERIFIED', sizeInBytes: bytes.length }
     return { bytes, meta }
   }))
-  const state = { account: 200, clipboard: '', validations: 0, links: 0, hold: undefined as Promise<void> | undefined }
+  const state = { account: 200, premium: false, clipboard: '', validations: 0, links: 0, hold: undefined as Promise<void> | undefined }
   const unexpected = async (): Promise<never> => { throw new Error('Unexpected external action') }
   const { api, packageFor } = createModDownloads({
     root: base, readNxm: () => state.clipboard, steam: unexpected, pickZip: unexpected, openExternal: unexpected,
@@ -73,7 +76,7 @@ async function fixture(t: TestContext) {
       if (url.pathname === '/v1/users/validate.json') {
         state.validations++
         await state.hold
-        return state.account === 200 ? Response.json({ user_id: user, is_premium: false })
+        return state.account === 200 ? Response.json({ user_id: user, is_premium: state.premium })
           : new Response(secret, { status: state.account })
       }
       const match = /^\/v1\/games\/projectzomboid\/mods\/77\/files\/(10[01])\/download_link.json$/.exec(url.pathname)
@@ -98,8 +101,81 @@ async function fixture(t: TestContext) {
     assert.fail('任务未进入 ' + status)
   }
   assert.equal(await api.connectNexus(secret), 'standard')
-  return { api, packageFor, state, base, authorize, until }
+  return { api, packageFor, state, base, files, authorize, until }
 }
+
+test('文件复核时账号权限变化会刷新队列，失去 Premium 时不请求未授权文件', async t => {
+  const { api, state, until } = await fixture(t)
+  assert.equal(await api.nexusSsoStatus(), 'unavailable')
+  await assert.rejects(api.connectNexusSso(), /应用标识/)
+  state.premium = true
+  const [premium] = await api.search('Nexus', '77')
+  assert.equal(premium.nexusDownload, 'premium')
+  assert.equal(await api.nexusStatus(), 'premium')
+  state.premium = false
+  const failed = await until((await api.start(premium.id)).id, 'failed')
+  assert.equal(await api.nexusStatus(), 'standard')
+  assert.equal(failed.nexusRequired, 'confirm')
+  assert.equal(state.links, 0)
+  await assert.rejects(api.start(premium.id), /NXM/)
+  await api.disconnectNexus()
+  assert.equal((await api.search('Nexus', '77'))[0].nexusDownload, 'connect')
+  assert.equal((await api.list())[0].nexusRequired, 'connect')
+  assert.equal(state.links, 0)
+})
+
+test('下载后断开账号，仍可离线核对版本层、Lua 和清单，且不创建安装许可', async t => {
+  const { api, state, base, authorize, until, files, packageFor } = await fixture(t)
+  const zip = new ZipFile()
+  zip.addBuffer(Buffer.from('id=Demo\n'), 'Demo/42.23/mod.info')
+  zip.addBuffer(Buffer.from('-- fixture'), 'Demo/42.23/media/lua/example.lua')
+  zip.end()
+  files[0].bytes = new Uint8Array(await buffer(zip.outputStream))
+  files[0].meta.sizeInBytes = files[0].bytes.length
+  const task = await until((await api.start((await authorize(100)).id)).id, 'completed')
+  await api.disconnectNexus()
+  const calls = { ...state }
+  const offline = await api.nexusPackage(task.id)
+  assert.equal(offline.gameVersion, null)
+  assert.deepEqual(offline.candidates, [])
+  assert.equal(offline.roots, 1)
+  assert.equal(offline.luaFiles, 1)
+  const props = { task, busy: false, preview: () => {}, dismiss: () => {} }
+  const noTarget = renderToStaticMarkup(createElement(NexusPackageReview, { ...props, canInstall: false, report: offline }))
+  assert.doesNotMatch(noTarget, /nexus-preview/)
+  assert.match(noTarget, /请切换到受管游戏版本/)
+  const valid = await api.nexusPackage(task.id, '42.23.0')
+  assert.deepEqual(valid.candidates, [{ modId: 'Demo', layer: '42.23', issue: null }])
+  assert.equal(valid.sha256, task.sha256)
+  assert.ok(!('token' in valid))
+  const html = renderToStaticMarkup(createElement(NexusPackageReview, { ...props, canInstall: true, report: valid }))
+  assert.match(html, /nexus-preview/)
+  assert.match(html, /42\.23/)
+  assert.doesNotMatch(html, forbidden)
+  const other = await api.nexusPackage(task.id, '42.20')
+  assert.ok(other.candidates[0].issue)
+  await assert.rejects(api.nexusPackage(task.id, '../bad'), /目标版本/)
+  await assert.rejects(api.nexusPackage('unknown'), /找不到/)
+  await fs.appendFile((await packageFor(task.id)).path, 'changed')
+  await assert.rejects(api.nexusPackage(task.id), /本地 ZIP/)
+  assert.deepEqual(await fs.readdir(base), ['mod-downloads'])
+  assert.deepEqual(state, calls)
+})
+
+test('非标准 Nexus 包保留下载缓存，明确区分 Java 内容和缺少 mod.info', async t => {
+  const { api, base, files, authorize, until } = await fixture(t)
+  for (const [index, name, issue] of [[0, 'ItemContainer.class', /Java/], [1, 'readme.txt', /mod\.info/]] as const) {
+    const zip = new ZipFile()
+    zip.addBuffer(Buffer.from('fixture only'), name)
+    zip.end()
+    files[index].bytes = new Uint8Array(await buffer(zip.outputStream))
+    files[index].meta.sizeInBytes = files[index].bytes.length
+    const row = await until((await api.start((await authorize(100 + index)).id)).id, 'completed')
+    await assert.rejects(api.nexusPackage(row.id, '42.23'), issue)
+    assert.deepEqual(await fs.readdir(base), ['mod-downloads'])
+    assert.equal((await api.list()).find(task => task.id === row.id)?.status, 'completed')
+  }
+})
 
 test('账号拒绝暂停正在下载和排队任务，重连后逐文件授权，恢复复用原任务', async t => {
   const { api, state, authorize, until } = await fixture(t)
@@ -170,7 +246,20 @@ test('普通账号逐文件授权 → 真实本地 ZIP 缓存、安装、更新�
   for (const id of [100, 101]) {
     const file = await authorize(id)
     const row = await until((await api.start(file.id)).id, 'completed')
+    const report = await api.nexusPackage(row.id, '42.23.0')
     const plan = await packages.inspect(root, row.id)
+    assert.equal(report.candidates[0].modId, plan.items[0].modId)
+    const preview = renderToStaticMarkup(createElement(NexusUpgradeReview, { plan }))
+    assert.match(preview, /项目 77/)
+    if (id === 101) {
+      assert.match(preview, /文件 100 → 101/)
+      assert.match(preview, /版本号较高/)
+      const downgrade = renderToStaticMarkup(createElement(NexusUpgradeReview, {
+        plan: { ...plan, task: { ...plan.task, version: '0.1' } }
+      }))
+      assert.match(downgrade, /降级风险/)
+    }
+    assert.doesNotMatch(preview, forbidden)
     assert.equal(plan.items[0].modId, 'Demo')
     assert.equal(!!plan.items[0].update, id === 101)
     const installed = await packages.install(root, plan.token, [plan.items[0].id], false)
@@ -185,9 +274,14 @@ test('普通账号逐文件授权 → 真实本地 ZIP 缓存、安装、更新�
   await api.disconnectNexus()
   const reopened = manager()
   const [last] = await reopened.installed(root)
+  assert.equal(last.previous?.nexus?.file, '100')
+  const rollback = renderToStaticMarkup(createElement(NexusRollbackReview, { mod: last }))
+  assert.match(rollback, /文件 101 → 100/)
+  assert.doesNotMatch(rollback, forbidden)
   await reopened.change(root, last.id, 'rollback')
   const [restored] = await reopened.installed(root)
   assert.equal(restored.task.assetId, '100')
+  assert.equal(restored.task.sha256, last.previous?.nexus?.sha256)
   assert.equal(await fs.readFile(path.join(mods, restored.directory, '42', 'revision.txt'), 'utf8'), 'v1')
   const manifest = await fs.readFile(baseline, 'utf8')
   assert.ok(manifest.includes(sha('v1')) && !manifest.includes(sha('v2')) && manifest.includes(sha('id=base')))

@@ -4,6 +4,7 @@ import type { ActionResult } from '../../shared/types'
 import type { GuardStage, ScanStatus, LaunchGuardFinding, LaunchGuardReport } from '../../shared/launch-guard'
 import type { GameSession, SessionEvidence, SessionStatus } from '../../shared/game-session'
 import { storageReview } from '../../shared/storage-review'
+import { FieldReview } from './FieldReview'
 import { vramHistoryText, vramPressure, type VramReading, type SessionVram } from '../../shared/vram'
 import { SessionEvidencePanel } from './SessionEvidencePanel'
 import './launch-workspace.css'
@@ -263,6 +264,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
             <p>{report.sourceLabel} · {report.version} · Build {report.buildId}</p></div></div>
           <button className="secondary-button" onClick={() => void inspect(scope)}><RefreshCw />重新检查</button>
         </div>
+        {report.timing && <p data-guard-timing>本轮检查 {(report.timing.total / 1000).toFixed(1)} 秒 · 文件完整性 {(report.timing.integrity / 1000).toFixed(1)} 秒 · 兼容性 {(report.timing.compatibility / 1000).toFixed(1)} 秒，不含启动复检与游戏载入。</p>}
         <div className="la-context"><div><small>检查范围</small>{report.contexts.length ? <select aria-label="检查范围" value={scope ?? ''} onChange={event => void inspect(event.target.value || undefined)}>
           {!scope && <option value="">{report.scopeLabel}</option>}{report.contexts.map(c => <option key={c.path} value={c.path}>{c.kind === 'save' ? '存档 · ' + c.path.split(/[\\/]/).at(-3) : '服务器'} · {c.name}</option>)}
         </select> : <b>{report.scopeLabel}</b>}</div>
@@ -370,6 +372,7 @@ export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
               <code>{session.modIds.join(' → ') || '未确定启用清单'}</code></details>
             <ModSources session={session} key={session.id} />
           </article>
+          <FieldReview session={session} />
           <article className="la-card"><h2>日志证据 · {session.evidence.length} 组</h2>
             {!session.evidence.length && !session.storageWarnings && <p>暂未捕获可分类的错误。</p>}
             {session.evidence.map((e, i) => <details key={i} open={!i}><summary>{logLabels[e.kind]} · {e.count} 次 {e.modId && ' · 相关 MOD ' + e.modId}</summary><code>{e.message}</code></details>)}

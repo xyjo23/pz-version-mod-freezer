@@ -2,7 +2,7 @@ import type { CompatibilityContext, CompatibilityModRecord, ModCenterEntry, ModC
 import { planModLoadout, type LoadoutIssue } from '../../shared/mod-loadout-planner'
 import { groupModCandidates } from '../../shared/mod-sources'
 
-export type ModDraft = { ids: string[]; choices: Map<string, string> }
+export type ModDraft = { ids: string[]; choices: Map<string, string>; trialId?: string }
 export type DraftHistory = { past: ModDraft[]; current: ModDraft; future: ModDraft[] }
 export const initialDraft = (context: CompatibilityContext): ModDraft => ({ ids: [...context.modIds], choices: new Map() })
 
@@ -38,7 +38,7 @@ export function readDraft(storage: Pick<Storage, 'getItem'>, snapshot: ModCenter
 // Store only the editing intent. Neither the safety preview nor its token survives navigation.
 export function serializeDraft(context: CompatibilityContext, draft: ModDraft): string | null {
   if (!draft.choices.size && JSON.stringify(context.modIds) === JSON.stringify(draft.ids)) return null
-  return JSON.stringify({ base: baseline(context), ids: draft.ids, choices: [...draft.choices] })
+  return JSON.stringify({ base: baseline(context), ids: draft.ids, choices: [...draft.choices], trialId: draft.trialId })
 }
 
 export function parseDraft(context: CompatibilityContext, value: string | null): ModDraft | null {
@@ -50,7 +50,10 @@ export function parseDraft(context: CompatibilityContext, value: string | null):
     throw new Error('本地草稿格式无效，已重新读取原清单。')
   }
   if (data.base !== baseline(context)) throw new Error('原清单已变更，已跳过旧草稿。请按最新清单编辑。')
-  return { ids: data.ids, choices: new Map(data.choices) }
+  if (data.trialId !== undefined && (context.kind !== 'save' || typeof data.trialId !== 'string' || !/^[0-9a-f]{64}$/i.test(data.trialId))) {
+    throw new Error('试运行副本标识无效，已跳过排查草稿。')
+  }
+  return { ids: data.ids, choices: new Map(data.choices), ...(data.trialId ? { trialId: data.trialId } : {}) }
 }
 
 export function diffOrder(before: string[], after: string[]) {

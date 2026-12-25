@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
-import { promises as fs, writeFileSync } from 'node:fs'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { promises as fs, renameSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -169,6 +169,157 @@ test('restore from an offline source into a fresh library and profile, across vo
   assert.equal((await read(result.path, modFile)).toString(), 'original')
   assert.equal(result.world?.modCount, 2)
   await missing(s.home)
+})
+
+test('deep check spans block boundaries and can inspect a valid backup even with no space for a restored version', async t => {
+  const s = await setup(t)
+  await s.write('game/large.bin', randomBytes(BLOCK + 137))
+  await s.pack()
+  const { index } = await examine(s.file)
+  const disk = t.mock.method(fs, 'statfs', async () => ({ bavail: 0, bsize: 4096 }))
+  let progress = 0
+  const report = await s.importer.verify(event => { progress = event.completedBytes })
+  assert.equal(progress, index.bytes)
+  assert.equal(report?.files, index.files.length)
+  assert.match(report?.blocked ?? '', /空间不足/)
+  assert.equal(report?.plan, undefined)
+  assert.deepEqual(await fs.readdir(s.target), [])
+  disk.mock.restore()
+  const result = await s.importer.verify()
+  assert.deepEqual(result?.warnings, [])
+  assert.ok(result?.plan)
+  await missing(result.plan.targetPath)
+  await assert.rejects(s.importer.apply(result.plan.token, false), /确认/)
+  await assert.rejects(s.importer.apply(result.plan.token, true), /失效/)
+})
+
+test('硬链接发布后清理前中断，两条路径都拒绝读取且不清理，独立副本重新验证后可恢复', async t => {
+  const s = await setup(t)
+  await s.pack()
+  const partial = path.join(s.root, '.pzb-' + randomUUID() + '.partial')
+  const fresh = path.join(s.root, '独立副本.pzbackup')
+  await fs.link(s.file, partial)
+  const before = await fs.readFile(s.file)
+  let selected = partial
+  const api = createPersonalBackup({ ...s.dest, snapshots: createWorldSnapshots(s.dest), pick: async () => selected })
+  await assert.rejects(api.verify(), /两个硬链接.*保留原件.*完整检查/)
+  selected = s.file
+  await assert.rejects(api.verify(), /两个硬链接/)
+  await assert.rejects(api.preview({ action: 'import' }), /两个硬链接/)
+  assert.deepEqual(await fs.readdir(s.target), [])
+  await fs.copyFile(partial, fresh)
+  selected = fresh
+  const report = await api.verify()
+  assert.ok(report?.plan)
+  const result = await api.apply(report.plan.token, true)
+  assert.equal((await read(result.path, player)).toString(), 'player')
+  for (const original of [partial, s.file]) {
+    assert.equal((await fs.lstat(original)).nlink, 2)
+    assert.deepEqual(await fs.readFile(original), before)
+  }
+})
+
+test('interrupted exports require a complete independently verified partial before explicit recovery into a new version', async t => {
+  const s = await setup(t)
+  await s.pack()
+  const partial = path.join(s.root, '.pzb-' + randomUUID() + '.partial')
+  const data = await fs.readFile(s.file)
+  const api = createPersonalBackup({ ...s.dest, snapshots: createWorldSnapshots(s.dest), pick: async () => partial })
+  await fs.writeFile(partial, data.subarray(0, -39))
+  await assert.rejects(api.verify())
+  await assert.rejects(api.preview({ action: 'import' }), /pzbackup/)
+  assert.deepEqual(await fs.readdir(s.target), [])
+  await fs.writeFile(partial, data)
+  const report = await api.verify()
+  assert.match(report!.warnings.join(''), /中断/)
+  const result = await api.apply(report!.plan!.token, true)
+  assert.equal((await read(result.path, player)).toString(), 'player')
+  assert.deepEqual(await fs.readFile(partial), data)
+  assert.deepEqual(await read(s.home, player), await read(result.path, player))
+})
+
+test('damaged payload, mismatched individual file hash or world metadata cannot earn a restore ticket', async t => {
+  const s = await setup(t)
+  await s.pack()
+  const data = await fs.readFile(s.file)
+  const { index } = await examine(s.file)
+  const corrupt = Buffer.from(data)
+  corrupt[10] ^= 0xff
+  await fs.writeFile(s.file, corrupt)
+  await assert.rejects(s.importer.verify())
+  const footer = data.subarray(-45)
+  const body = data.subarray(0, data.length - footer.length - footer.readUInt32LE(32))
+  const altered = async (copy: BackupIndex) => {
+    const bytes = Buffer.from(JSON.stringify(copy))
+    const end = Buffer.from(footer)
+    end.write(sha(bytes), 'hex')
+    end.writeUInt32LE(bytes.length, 32)
+    await fs.writeFile(s.file, Buffer.concat([body, bytes, end]))
+  }
+  const wrong = structuredClone(index)
+  wrong.files.find(([name]) => name === player)![2] = sha('wrong digest')
+  await altered(wrong)
+  await assert.rejects(s.importer.verify(), /players.db/)
+  index.meta.modIds.reverse()
+  await altered(index)
+  await assert.rejects(s.importer.verify(), /MOD 清单/)
+  assert.deepEqual(await fs.readdir(s.target), [])
+})
+
+test('a package replaced during audit or changed after verification cannot publish a recovery', async t => {
+  const s = await setup(t)
+  await s.pack()
+  const bytes = await fs.readFile(s.file)
+  let replaced = false
+  await assert.rejects(s.importer.verify(() => {
+    if (replaced) return
+    replaced = true
+    renameSync(s.file, s.file + '.old')
+    writeFileSync(s.file, bytes)
+  }), /变化/)
+  const checked = await s.importer.verify()
+  await fs.truncate(s.file, 15)
+  await assert.rejects(s.importer.apply(checked!.plan!.token, true))
+  assert.deepEqual(await fs.readdir(s.target), [])
+})
+
+test('write failure during personal recovery preserves the archive and never publishes a partial world', async t => {
+  const s = await setup(t)
+  await s.pack()
+  const archive = await fs.readFile(s.file)
+  const report = await s.importer.verify()
+  const write = fs.writeFile
+  t.mock.method(fs, 'writeFile', async (...args: Parameters<typeof write>) => {
+    if (String(args[0]).includes('.personal-staging-') && String(args[0]).endsWith('players.db')) {
+      throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    }
+    return write(...args)
+  })
+  await assert.rejects(s.importer.apply(report!.plan!.token, true), { code: 'ENOSPC' })
+  assert.deepEqual(await fs.readdir(s.target), [])
+  assert.deepEqual(await fs.readFile(s.file), archive)
+  assert.equal((await read(s.home, player)).toString(), 'player')
+})
+
+test('removable volume fallback publishes a verifiable personal package and preserves unexpected replacement files', async t => {
+  const s = await setup(t)
+  t.mock.method(fs, 'link', async () => { throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' }) })
+  const lstat = fs.lstat
+  let swapped = false
+  const replace = t.mock.method(fs, 'lstat', async (file: string, options: { bigint: true }) => {
+    if (file === s.file && !swapped && (await lstat(file).catch(() => null))?.isFile()) {
+      swapped = true
+      await fs.rename(file, file + '.moved')
+      await fs.writeFile(file, 'other files', { flag: 'wx' })
+    }
+    return lstat(file, options)
+  })
+  await assert.rejects(s.pack(), /变化/)
+  assert.equal(await fs.readFile(s.file, 'utf8'), 'other files')
+  replace.mock.restore()
+  await fs.rename(s.file, s.file + '.foreign')
+  await s.pack()
+  assert.ok((await s.importer.verify())?.plan)
 })
 
 test('export requires confirmation, a fresh preview and a new external destination', async t => {

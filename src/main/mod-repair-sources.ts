@@ -82,7 +82,10 @@ export function useSource<T>(services: RepairServices, source: Pick<Candidate, '
 // its own baseline before offering a candidate, and again before committing.
 export async function sourceIndex(services: RepairServices, input: IncrementalTarget, target: Destination,
   options: ModRepairOptions, warnings: string[]) {
-  type Source = Omit<Candidate, 'tree'> & { baseline?: ManifestRoot; metadataHash?: string }
+  type Source = Omit<Candidate, 'tree' | 'choice'> & {
+    choice: Omit<ModRepairChoice, 'digest' | 'bytes' | 'files' | 'luaFiles'>
+    baseline?: ManifestRoot; metadataHash?: string
+  }
   const sources: Source[] = []
   const attempted = new Map<string, Promise<Candidate | null>>()
   async function attempt(label: string, work: () => Promise<void>) {
@@ -101,7 +104,8 @@ export async function sourceIndex(services: RepairServices, input: IncrementalTa
       if (baseline && !root) continue
       const id = sha(JSON.stringify([kind, identity, name, modId]))
       if (sources.some(source => source.choice.id === id)) continue
-      const choice = { id, kind, label: label + ' · ' + (archive ? modId : name), modId, workshopId, requires: record.require }
+      const choice = { id, kind, label: label + ' · ' + (archive ? modId : name), modId, workshopId,
+        requires: record.require, incompatible: record.incompatible }
       const metadataHash = root ? root.files.get(entryKey(path.relative(rootPath, metadataPath)))?.split(':')[1]
         : sha(await readRegularFile(metadataPath))
       sources.push({ choice, record, name, archive, baseline: root, metadataHash })
@@ -166,7 +170,9 @@ export async function sourceIndex(services: RepairServices, input: IncrementalTa
       if (tree.entries.some(row => /\.(exe|dll|com|bat|cmd|ps1|vbs|js|mjs|msi|scr|reg|sh|so|dylib|jar|class|lnk|url|sys|node|wasm|luac)$/i.test(row.relative))) {
         throw new Error('含可执行文件或插件，请单独核实。')
       }
-      verified = { ...source, tree }
+      const choice = { ...source.choice, digest: tree.digest, bytes: tree.bytes, files: tree.entries.length,
+        luaFiles: tree.entries.filter(file => /\.lua$/i.test(file.relative)).length }
+      verified = { ...source, tree, choice }
     })
     return verified
   }

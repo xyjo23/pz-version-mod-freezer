@@ -30,6 +30,7 @@ import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, 
 
 import { createLaunchGuard } from './launch-guard-service'
 import { isSessionRunning, listGameSessions } from './game-session'
+import { createFieldReview } from './field-review'
 import { analyzeCompatibility } from './compatibility-service'
 import { analyzeIntegrity } from './integrity-service'
 import { executeMigration, previewMigration } from './migration-service'
@@ -187,7 +188,9 @@ app.whenReady().then(() => {
   const personalBackup = createPersonalBackup({
     base, managerRoot, snapshots, versions: listVersionsReadOnly, check: checkGameStopped,
     pick: async action => {
-      const filters = [{ name: 'PZ Vault 个人备份包', extensions: ['pzbackup'] }]
+      const filters = action === 'verify'
+        ? [{ name: '个人备份包或中断的导出', extensions: ['pzbackup', 'partial'] }]
+        : [{ name: 'PZ Vault 个人备份包', extensions: ['pzbackup'] }]
       if (action === 'export') {
         const chosen = await dialog.showSaveDialog({ filters, defaultPath: 'PZ-' + new Date().toISOString().slice(0, 10) + '.pzbackup' })
         return chosen.canceled ? null : chosen.filePath ?? null
@@ -196,12 +199,19 @@ app.whenReady().then(() => {
       return chosen.canceled ? null : chosen.filePaths[0] ?? null
     }
   })
+  ipcMain.handle('personal:verify', () => exclusiveTask(() =>
+    tasks.run('preservation', '完整检查个人备份包', control => personalBackup.verify(control.progress))))
   ipcMain.handle('personal:preview', (_, request) => exclusiveTask(() =>
     tasks.run('preservation', '核对个人备份包', () => personalBackup.preview(request))))
   ipcMain.handle('personal:apply', (_, token, confirmed) => exclusiveTask(() =>
     tasks.run('preservation', personalBackup.action(token) === 'export' ? '导出个人备份包' : '导入个人备份包',
       control => personalBackup.apply(token, confirmed === true, control.progress))))
   ipcMain.handle('snapshots:list', (_, ref) => snapshots.list(ref))
+  ipcMain.handle('snapshots:interruptions', () => exclusiveTask(() => snapshots.interruptions()))
+  ipcMain.handle('snapshots:verify', (_, id, pending) => exclusiveTask(() =>
+    tasks.run('preservation', '完整检查环境快照', control => snapshots.verify(id, pending === true, control.progress))))
+  ipcMain.handle('snapshots:repair-index', (_, token, confirmed) => exclusiveTask(() =>
+    tasks.run('preservation', '复核并补登记环境快照', control => snapshots.repairIndex(token, confirmed === true, control.progress))))
   ipcMain.handle('snapshots:preview', (_, action) => exclusiveTask(() =>
     tasks.run('preservation', '预览世界环境', () => snapshots.preview(action))))
   ipcMain.handle('snapshots:apply', (_, token) => exclusiveTask(() =>
@@ -278,6 +288,23 @@ app.whenReady().then(() => {
     steam: detectSteamInstallation, downloads: downloads.list,
     base, packageFor, target: fullTarget, check: checkGameStopped, checkThin: assertNoThinReferences, after: refreshModCount
   })
+  ipcMain.handle('downloads:updateSafety', (_, id) => exclusiveTask(async () => {
+    const workshopId = lookupWorkshopId(id)
+    if (!workshopId) throw new Error('请选择当前工坊列表中的项目。')
+    const known = lookupWorkshopModIds(id)
+    const [versions, local] = await Promise.all([
+      listVersionsReadOnly(), downloads.workshopRefresh(id).catch(() => null)
+    ])
+    const impact = await workshopImpact(versions, workshopId, [...known, ...(local?.modIds ?? [])], local?.workshopState ?? null)
+    return {
+      workshopId, localState: local?.workshopState, manifest: local?.workshopManifest, latest: local?.workshopLatest,
+      modIds: impact.modIds, incomplete: impact.incomplete,
+      versions: impact.versions.map(hit => {
+        const version = versions.find(v => v.freezeRoot === hit.target)
+        return { ...hit, name: version?.name || hit.target, version: version?.version || '' }
+      })
+    } satisfies import('../shared/update-safety').UpdateSafety
+  }))
   ipcMain.handle('downloads:workshop', (_, all) => downloads.workshop(all === true))
   ipcMain.handle('downloads:workshopUpdates', (_, ids) => downloads.workshopUpdates(ids))
   ipcMain.handle('downloads:workshopRefresh', (_, id) => downloads.workshopRefresh(id))
@@ -291,6 +318,7 @@ app.whenReady().then(() => {
   ipcMain.handle('downloads:connectNexus', (_, key) => downloads.connectNexus(key))
   ipcMain.handle('downloads:disconnectNexus', () => downloads.disconnectNexus())
   ipcMain.handle('downloads:nexusLink', (_, expectedEntryId) => downloads.nexusLink(expectedEntryId))
+  ipcMain.handle('downloads:nexusPackage', (_, id, gameVersion) => exclusiveTask(() => downloads.nexusPackage(id, gameVersion)))
   ipcMain.handle('downloads:search', (_, source, query) => downloads.search(source, query))
   ipcMain.handle('downloads:open', async (_, id) => {
     const workshopId = lookupWorkshopId(id)
@@ -300,7 +328,7 @@ app.whenReady().then(() => {
         listVersionsReadOnly().catch(() => []),
         downloads.workshopRefresh(id).catch(() => null)
       ])
-      const impact = await workshopImpact(versions, workshopId, [...known, ...(local?.modIds ?? [])])
+      const impact = await workshopImpact(versions, workshopId, [...known, ...(local?.modIds ?? [])], local?.workshopState ?? null)
       if (!mainWindow || mainWindow.isDestroyed()) return false
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: impact.warn ? 'warning' : 'info', title: '工坊订阅影响检查',
@@ -359,6 +387,8 @@ app.whenReady().then(() => {
     return result
   }))
   ipcMain.handle('vault:list-sessions', () => listGameSessions(join(app.getPath('userData'), 'game-sessions')))
+  const fieldReview = createFieldReview({ base, versions: listVersionsReadOnly, check: checkGameStopped })
+  ipcMain.handle('vault:field-review', (_, id, command) => exclusiveTask(() => fieldReview(id, command)))
   ipcMain.handle('vault:validate-steam', () => exclusiveTask(async () => { await checkGameStopped(); return validateSteamGame() }))
   ipcMain.handle('vault:open-path', async (_event, targetPath: string) => {
     if (typeof targetPath !== 'string' || !/^[A-Za-z]:[\\/]/.test(targetPath)) return false

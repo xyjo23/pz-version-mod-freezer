@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { workshopUpdateBatch, type DownloadEntry, type WorkshopUpdate } from '../../shared/mod-download'
+import { WorkshopProtection } from './WorkshopProtection'
 import './workshop-updates.css'
 
 const labels = { changed: '有变化', unknown: '待核对', same: '清单一致' }
@@ -13,6 +14,8 @@ export function WorkshopUpdates({ disabled, inspect }: { disabled: boolean; insp
   const [filter, setFilter] = useState<Status | 'all'>('all')
   const [stage, setStage] = useState<'local' | 'remote' | ''>('')
   const [message, setMessage] = useState('')
+  const [protect, setProtect] = useState<DownloadEntry>()
+  const [protecting, setProtecting] = useState(false)
   const generation = useRef(0)
   const panel = useRef<HTMLDetailsElement>(null)
   const stop = () => { generation.current++; setStage('') }
@@ -20,7 +23,7 @@ export function WorkshopUpdates({ disabled, inspect }: { disabled: boolean; insp
 
   const scan = async () => {
     const run = ++generation.current
-    setRows(undefined); setChecks([]); setMessage(''); setFilter('all'); setStage('local')
+    setProtect(undefined); setRows(undefined); setChecks([]); setMessage(''); setFilter('all'); setStage('local')
     try {
       const items = await window.vault.downloads.workshop(true)
       if (run === generation.current) setRows(items)
@@ -61,7 +64,7 @@ export function WorkshopUpdates({ disabled, inspect }: { disabled: boolean; insp
     groups[status].push({ row, status, detail })
   }
   const shown = filter === 'all' ? Object.values(groups).flat() : groups[filter]
-  const blocked = disabled || !!stage
+  const blocked = disabled || !!stage || protecting
   return <details className="ws-updates" ref={panel} data-download="updates"
     onToggle={event => {
       if (!event.currentTarget.open) stop()
@@ -86,6 +89,7 @@ export function WorkshopUpdates({ disabled, inspect }: { disabled: boolean; insp
           <button className="la-filter" key={key} aria-pressed={filter === key} data-update-filter={key} onClick={() => setFilter(key)}>
             {key === 'all' ? '全部 ' + rows.length : labels[key] + ' ' + groups[key].length}</button>)}
       </div>
+      {protect && <WorkshopProtection row={protect} key={protect.id} disabled={blocked} busy={setProtecting} close={() => setProtect(undefined)}/>}
       <div className="dl-scroll" aria-label="工坊更新结果">
         {!shown.length && <p>没有符合此筛选条件的项目。</p>}
         {shown.map(({ row, status, detail }) => <div className="dl-item dl-record" key={row.id} data-update-state={status}>
@@ -94,6 +98,8 @@ export function WorkshopUpdates({ disabled, inspect }: { disabled: boolean; insp
             if (panel.current) panel.current.open = false
             inspect(row.workshopId!)
           }}>核对详情</button>
+          {row.workshopId && <button className="la-filter" disabled={blocked} data-update-protect={row.workshopId}
+            onClick={() => setProtect(row)}>更新保护</button>}
         </div>)}
       </div>
     </>}

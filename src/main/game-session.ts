@@ -181,11 +181,22 @@ function describe(session: GameSession, log: SessionLog, outcome?: Completion, j
   else session.suggestion = '对照本次日志和最近的版本、MOD 变化，使用存档副本复现。'
 }
 
+// Only the main process may use the opaque session scope to bind a copy.
+export async function fieldSession(directory: string, id: string) {
+  const records = await history(directory)
+  const row = records.find(record => record.session.id === id)
+  if (!row) throw new Error('会话已过期或无法验证，请重新选择。')
+  return { ...row, latest: records.find(record => record.scope === row.scope) === row }
+}
+
+export const sessionScope = (source: GameSession['source'], cachePath: string,
+  context: Pick<GameSessionContext, 'context' | 'contextPath'>) => createHash('sha256').update(JSON.stringify([
+  source, path.resolve(cachePath).toLowerCase(), context.context, context.contextPath?.toLowerCase()
+])).digest('hex')
+
 const initial = (options: SessionStart): Stored => {
   const { session: context, cachePath, source } = options
-  const scope = createHash('sha256').update(JSON.stringify([
-    source, path.resolve(cachePath).toLowerCase(), context.context, context.contextPath?.toLowerCase()
-  ])).digest('hex')
+  const scope = sessionScope(source, cachePath, context)
   const startedAt = now()
   const modIds = context.context === 'installed' || !context.context ? [] : context.modIds.filter(id =>
     id && id.length <= 160 && !/[\\/\x00-\x1F]|[0-9]{16,}/.test(id))

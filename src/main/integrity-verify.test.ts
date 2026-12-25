@@ -327,6 +327,36 @@ test('实际文件进度延长等待，关闭线程长时间未完成时检查�
   } finally { await pool.close() }
 })
 
+test('并发目录中一组拒绝后不再交付迟到行，另一组继续且不重复', async t => {
+  const { base } = await setup(t)
+  const worker = path.join(base, 'timed.cjs')
+  await fs.writeFile(worker, [
+    "const { parentPort } = require('node:worker_threads')",
+    'parentPort.on("message", ({files}) => {',
+    '  const send = () => parentPort.postMessage(files.map(() => "missing"))',
+    '  if (!files.length || files.includes("first")) send()',
+    '  else setTimeout(send, 80)',
+    '})'
+  ].join('\n'))
+  const pool = await ScanPool.open(new ScanDigests(1), worker)
+  assert(pool)
+  try {
+    const valid = new Set<number>()
+    let late = false, rejected = false
+    const failure = assert.rejects(pool.run(['first', ...Array(29).fill('slow')], true, index => {
+      if (!index) throw new Error('discard')
+      if (rejected) late = true
+    }), /discard/).then(() => { rejected = true })
+    const other = pool.run(Array(24).fill('slow'), false, index => {
+      assert(!valid.has(index))
+      valid.add(index)
+    })
+    await Promise.all([failure, other])
+    assert.equal(valid.size, 24)
+    assert.equal(late, false)
+  } finally { await pool.close() }
+})
+
 test('即使枚举完成后路径变成目录联接，线程也拒绝读取目标内容', async t => {
   const { base, root } = await setup(t)
   const outside = path.join(base, 'other')

@@ -9,7 +9,7 @@ export type ManagedMod = {
   bytes: number
   installedAt: string
   task: DownloadTask
-  previous: { version: string; name: string } | null
+  previous: { version: string; name: string; nexus?: { project: string; file: string; sha256: string } } | null
 }
 export type PackageItem = {
   id: string

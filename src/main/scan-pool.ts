@@ -40,6 +40,15 @@ function validResult(row: Result, hashBytes: boolean) {
 class Reader {
   readonly stats = { openMs: 0, readMs: 0, hashMs: 0, bytesRead: 0 }
   private readonly touch = bindScanProgress()
+  // Multiple catalog entries can be ready while another is waiting on I/O.
+  // Admit one batch at a time per reader and give other entries a turn
+  // before claiming the next batch. Never start two reads on a worker.
+  private tail: Promise<void> = Promise.resolve()
+  enqueue(batch: () => Promise<void>) {
+    const work = this.tail.then(batch)
+    this.tail = work.catch(() => undefined)
+    return work
+  }
   private readonly thread: Worker
   private failure?: Error
   private pending?: { resolve: (rows: Result[]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout; progress: number }
@@ -132,17 +141,26 @@ export class ScanPool {
 
   async run(files: string[], hashBytes: boolean, accept: (index: number, row: Result) => void, sizes?: readonly number[]) {
     if (sizes && files.length !== sizes.length) throw new Error('文件校验长度列表不完整。')
-    let next = 0
-    await Promise.all(this.readers.map(async reader => {
-      while (next < files.length) {
+    let next = 0, ended = false
+    const consume = async (reader: Reader) => {
+      while (!ended && next < files.length) {
         assertScanActive()
-        const start = next
-        next = batchEnd(start, files.length, sizes, this.readers.length)
-        const rows = await reader.read(files.slice(start, next), hashBytes)
-        assertScanActive()
-        for (let i = 0; i < rows.length; i++) accept(start + i, rows[i])
+        await reader.enqueue(async () => {
+          if (ended || next >= files.length) return
+          assertScanActive()
+          const start = next
+          next = batchEnd(start, files.length, sizes, this.readers.length)
+          const rows = await reader.read(files.slice(start, next), hashBytes)
+          if (ended) return
+          assertScanActive()
+          for (let i = 0; i < rows.length; i++) accept(start + i, rows[i])
+        })
       }
-    }))
+    }
+    // On rejection outstanding native reads can finish after the caller has
+    // discarded this run. Never deliver late rows to that caller.
+    try { await Promise.all(this.readers.map(consume)) }
+    finally { ended = true }
   }
 
   async close() {

@@ -8,6 +8,8 @@ import type { ManagedMod, PackagePlan, PackageDependencies } from '../../shared/
 import type { FreezeVersionSummary } from '../../shared/types'
 import './download-workspace.css'
 import { WorkshopUpdates } from './WorkshopUpdates'
+import type { NexusPackageReport } from '../../shared/mod-download'
+import { NexusPackageReview, NexusRollbackReview, NexusUpgradeReview } from './NexusPackageReview'
 
 type Props = {
   missingMod: string
@@ -49,7 +51,8 @@ const secondsNow = () => Math.floor(Date.now() / 1000)
 const expiredNxm = (row: DownloadEntry, now: number) => row.nexusDownload === 'granted' && (row.nexusExpiresAt ?? 0) <= now
 const countdown = (seconds: number) => Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒'
 
-function DownloadRow({ task, disabled, installable, inspect, control, recover, rate }: {
+function DownloadRow({ task, disabled, installable, inspect, control, recover, rate, checkNexus }: {
+  checkNexus(): void
   task: DownloadTask; disabled: boolean; installable: boolean; inspect: () => void; control: (command: DownloadCommand) => void
   recover(): void; rate?: number | null
 }) {
@@ -67,6 +70,8 @@ function DownloadRow({ task, disabled, installable, inspect, control, recover, r
       </div>
       <span className={'dl-status ' + status}>{finished && <CheckCircle2 />}{queueStates[status]}{pending && ' · ' + progress}</span>
       <div className="dl-actions">
+        {finished && task.source === 'Nexus' && <button className="la-link" disabled={disabled}
+          data-download="nexus-check-package" onClick={checkNexus}>核对标准包</button>}
         {finished && <button className="la-filter" disabled={disabled || !installable} data-download="preview" onClick={inspect}><PackageCheck />预览安装</button>}
         {task.source === 'Local' && status === 'failed' && <button className="la-link" disabled={disabled} onClick={recover}><FolderOpen />重新选择 ZIP</button>}
         {task.source === 'Nexus' && (status === 'failed' || status === 'paused') &&
@@ -108,6 +113,7 @@ function InstallPreview({ plan, label, busy, dismiss, install, dependencies, loo
       <div><small>写入目标</small><b>{label}</b></div>
       <div><small>已选内容</small><b>{choices.length} 项 · {size(choices.reduce((sum, choice) => sum + choice.bytes, 0))}</b></div></div>
     {plan.task.sha256 && <details><summary>核对 SHA-256 和目标目录</summary><code>{plan.task.sha256}</code><code>{plan.target}</code></details>}
+    <NexusUpgradeReview plan={plan} />
     {plan.warnings.map((warning, index) => <p className="caution" key={index}>{warning}</p>)}
     {plan.items.some(item => item.bundled.length) && <p>勾选 MOD 时一并选中包内必需的新增依赖。请核对后确认安装。</p>}
     <div className="dl-scroll">
@@ -280,6 +286,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   const filterTasks = (next: QueueFilter) => { setQueueFilter(next); setRetryPreview(undefined) }
   const [installed, setInstalled] = useState<ManagedMod[]>([])
   const [plan, setPlan] = useState<PackagePlan>()
+  const [reviewed, setReviewed] = useState<{ task: DownloadTask; report: NexusPackageReport }>()
   const [dependencies, setDependencies] = useState<PackageDependencies>()
   const [checks, setChecks] = useState<Awaited<ReturnType<typeof reviewBatch>>>()
   const [change, setChange] = useState<Change>()
@@ -329,8 +336,17 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     let disposed = false
     const revision = accountRevision.current
     void window.vault.downloads.nexusStatus().then(status => {
-      if (disposed || accountRevision.current !== revision || status !== 'unconfigured') return
+      if (disposed || accountRevision.current !== revision || status === access) return
       setAccess(status)
+      if (status !== 'unconfigured') {
+        if (status === 'standard') {
+          setResults(rows => rows?.map(row => row.nexusDownload === 'premium'
+            ? { ...row, nexusDownload: 'confirm', canDownload: false, detail: '请在官网重新确认下载。' }
+            : row))
+        }
+        void readTasks()
+        return
+      }
       setResults(undefined)
       setSelectedNexus(undefined)
       setNxmError('')
@@ -361,7 +377,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     catch (e) { setError(errorText(e)); reveal(actions.current) }
     finally { setBusy(''); lease.current = false }
   }
-  const reset = () => { setChange(undefined); setPlan(undefined); setDependencies(undefined); setRetryPreview(undefined) }
+  const reset = () => { setChange(undefined); setPlan(undefined); setReviewed(undefined); setDependencies(undefined); setRetryPreview(undefined) }
   const search = (text: string, previous?: DownloadTask) => run('正在检索来源…', async () => {
     reset()
     const platform = previous && previous.source !== 'Local' ? previous.source : source
@@ -557,6 +573,15 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       if (task.nexusRequired === 'connect' && nexusForm.current) nexusForm.current.open = true
     })
   }
+  const checkNexus = (task: DownloadTask) => run('正在核对本地 Nexus 包和清单…', async () => {
+    reset()
+    const active = canInstall ? versions.find(v => v.isActive && rootKey(v.freezeRoot) === rootKey(target)) : undefined
+    const version = [active?.fullVersion, active?.version].find(v => v && /^\d{2}(?:\.\d{1,3}){0,2}$/.test(v))
+    const report = await window.vault.downloads.nexusPackage(task.id, version)
+    if (report.taskId !== task.id || report.sha256 !== task.sha256) throw new Error('下载任务已变化，请刷新队列。')
+    setReviewed({ task, report })
+    reveal(actions.current)
+  })
   const inspect = (task: DownloadTask) => run('正在检查 ZIP 结构、内容与目标版本…', async () => {
     reset()
     setPlan(await window.vault.packages.inspect(target, task.id))
@@ -715,6 +740,8 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       {error && <div className="la-message bad" role="alert">{error}</div>}
       {notice && <div className="la-message ok" role="status">{notice}</div>}
       {!canInstall && <div className="la-message caution">可检索、下载和导入 ZIP。安装前请切换到本库受管的完整冻结版。</div>}
+      {reviewed && <NexusPackageReview {...reviewed} busy={!!busy} canInstall={canInstall}
+        dismiss={reset} preview={() => void inspect(reviewed.task)} />}
       {canInstall && plan && <InstallPreview key={plan.token} plan={plan} label={label} busy={!!busy} dismiss={reset} install={install}
         dependencies={dependencies} lookup={() => void run('正在核对已完成的 ZIP 和本机工坊…', async () => {
           setDependencies(await window.vault.packages.dependencies(target, plan.token))
@@ -728,6 +755,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       {canInstall && change && <article className="la-card dl-plan" data-download="change">
         <h2>{change.action === 'rollback' ? '确认回滚' : '确认卸载'} · {change.mod.name}</h2>
         <p>目标版本 · {label}</p><code>{change.mod.directory}</code>
+        {change.action === 'rollback' && <NexusRollbackReview mod={change.mod} />}
         <p className="caution">{change.action === 'rollback'
           ? '将当前文件归档，恢复到 ' + (change.mod.previous?.version || change.mod.previous?.name) + '。'
           : '将当前目录移至归档，并从受管安装列表移除。'}请先退出游戏，确认关联存档、服务器与其他 MOD 不依赖当前内容。</p>
@@ -810,7 +838,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
           {!queue.rows.length && <p className="dl-empty">没有匹配的任务，请调整筛选条件。</p>}
         </>}
         {queue.rows.map(task => <DownloadRow key={task.id} task={task} disabled={!!busy || !!retryPreview} installable={canInstall}
-          recover={() => recover(task)} rate={transfer?.id === task.id ? transfer.rate : null}
+          recover={() => recover(task)} checkNexus={() => void checkNexus(task)} rate={transfer?.id === task.id ? transfer.rate : null}
           control={command => void control(task.id, command)} inspect={() => void inspect(task)} />)}
       </>}
     </article>

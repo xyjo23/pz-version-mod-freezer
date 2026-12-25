@@ -7,6 +7,7 @@ import { finished, pipeline } from 'node:stream/promises'
 import { crc32 } from 'node:zlib'
 import { openPromise } from 'yauzl'
 import { ZipFile } from 'yazl'
+import { copyExclusive, removeOwned } from './backup-output'
 import { batches, fileInfo, identity, same, stamp, type FileInfo } from './dedup-files'
 import { meter, portablePath, type Progress } from './personal-backup-files'
 import type { Inventory } from './save-center'
@@ -105,14 +106,6 @@ async function verify(file: string, tree: Inventory, prefix: string, progress?: 
   return before
 }
 
-// Only remove files we created. If another program replaced a path, leave it alone.
-async function removeOwned(file: string, owner: string) {
-  const info = await fs.lstat(file, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error
-  })
-  if (info?.isFile() && identity(info) === owner) await fs.unlink(file)
-}
-
 async function directoryState(world: World, tree: Inventory) {
   const keys = await batches(['', ...tree.directories], async name => {
     const dir = path.join(world.folder, name)
@@ -121,29 +114,6 @@ async function directoryState(world: World, tree: Inventory) {
     return [identity(info), info.mtimeNs.toString(), info.ctimeNs.toString()]
   })
   return stamp(keys)
-}
-
-// A removable volume may lack hard links. Pin ownership from the exclusive
-// handle before writing. An lstat after a path-based copy can identify a
-// completely different file and must never authorize its deletion.
-async function copyExclusive(temp: string, expected: FileInfo, file: string, verifyCopy: () => Promise<FileInfo>) {
-  const input = await fs.open(temp, 'r')
-  try {
-    const source = await input.stat({ bigint: true })
-    if (identity(source) !== expected.id || source.nlink !== 1n || Number(source.size) !== expected.bytes) throw changed()
-    const output = await fs.open(file, 'wx', 0o600)
-    let owner: string | undefined
-    try {
-      try {
-        owner = identity(await output.stat({ bigint: true }))
-        await pipeline(input.createReadStream(), output.createWriteStream({ autoClose: true, flush: true }))
-      } finally { await output.close() }
-      if ((await fileInfo(file)).id !== owner || (await verifyCopy()).id !== owner) throw changed()
-    } catch (error) {
-      if (owner) await removeOwned(file, owner)
-      throw error
-    }
-  } finally { await input.close() }
 }
 
 export async function writeSaveZip(world: World, tree: Inventory, file: string, destination: () => Promise<void>,

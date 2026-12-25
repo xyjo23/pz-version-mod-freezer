@@ -27,6 +27,17 @@ export type PersonalBackupResult = {
   world?: WorldRow
 }
 export type PersonalBackupApi = {
+  verify(): Promise<PersonalBackupCheck | null>
   preview(request: PersonalBackupRequest): Promise<PersonalBackupPlan | null>
   apply(token: string, confirmed: boolean): Promise<PersonalBackupResult>
+}
+export type PersonalBackupCheck = {
+  path: string
+  name: string
+  version: string
+  files: number
+  bytes: number
+  warnings: string[]
+  plan?: PersonalBackupPlan
+  blocked?: string
 }

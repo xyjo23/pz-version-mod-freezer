@@ -66,6 +66,10 @@
 .pb-dialog [data-personal-apply]:enabled:hover { background: var(--lime-bright); }
 .pb-progress progress { width: 100%; display: block; margin: 10px 0 6px; accent-color: var(--view-accent); }
 .pb-body [data-personal-success] strong { color: var(--tone-ok); }
+.pb-recovery { display: grid; gap: 12px; }
+.pb-recovery code { display: block; padding: 8px; border-radius: 7px; background: var(--field); }
+.pb-recovery button { margin-top: 6px; width: fit-content; }
+.pb-recovery [data-personal-verified] { color: var(--tone-ok); }
 .pb-body [data-personal-success] code { display: block; margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--field); }
 @media (max-width: 550px) {
   .pb-choices { grid-template-columns: minmax(0, 1fr); }

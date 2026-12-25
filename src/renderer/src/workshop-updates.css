@@ -1,4 +1,8 @@
 .dl-workspace .ws-updates { border-top: 1px solid var(--border); margin: 12px 0 0; padding: 12px 0 0; }
+.ws-protect { margin-top: 12px; padding: 14px; border: 1px solid var(--border); border-inline-start: 3px solid var(--view-accent); border-radius: 10px; overflow-wrap: anywhere; font-size: 13px; }
+.ws-protect select { display: block; width: 100%; min-width: 0; margin: 6px 0 12px; font: inherit; }
+.ws-protect p { margin: 8px 0; line-height: 1.55; }
+.ws-protect [data-protect-plan] { margin-top: 10px; border-top: 1px solid var(--border); }
 .ws-updates summary { cursor: pointer; font-size: 13px; font-weight: 650; }
 .ws-updates .dl-actions { margin-top: 10px; }
 .ws-updates .dl-record small { display: block; }

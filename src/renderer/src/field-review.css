@@ -1,0 +1,14 @@
+.fr-card .fr-tabs { margin: 14px 0; gap: 6px; }
+.fr-card .fr-tabs [aria-pressed=true] { color: var(--text); border-color: var(--view-accent); box-shadow: inset 0 -2px var(--view-accent); }
+.fr-card .fr-error, .fr-step [data-result=issue] { color: var(--tone-warning); }
+.fr-step [data-result=ok], .fr-step strong, .fr-storage strong { color: var(--text); }
+.fr-step summary span:last-child { margin-inline-start: 8px; font-weight: 500; color: var(--muted); }
+.fr-card .fr-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0; }
+.fr-card .fr-inline input { flex: 2 1 180px; }
+.fr-card .fr-inline select { flex: 1 1 136px; }
+.fr-card .fr-inline input, .fr-card select { min-width: 0; font-size: 13px; background: transparent; color: var(--text); }
+.fr-card select option { background: Canvas; color: CanvasText; }
+.fr-card .fr-inline input::placeholder { color: var(--muted); }
+.fr-storage label { display: block; margin-top: 12px; font-size: 13px; }
+.fr-storage select { margin-top: 6px; }
+.fr-storage ol, .fr-storage ul { padding-left: 20px; font-size: 13px; line-height: 1.75; color: var(--muted); }

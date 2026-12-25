@@ -800,6 +800,7 @@ export type CompatibilityReport = {
 
 export type VaultApi = {
   worlds: import('./world-library').WorldApi
+  updateSafety(entryId: string): Promise<import('./update-safety').UpdateSafety>
   worldSnapshots: import('./world-snapshots').WorldSnapshotApi
   personalBackup: import('./personal-backup').PersonalBackupApi
   modRepair: import('./mod-repair').ModRepairApi
@@ -826,6 +827,7 @@ export type VaultApi = {
   packages: import('./mod-package').PackageApi
   guard: import('./launch-guard').LaunchGuardApi
   sessions: () => Promise<import('./game-session').GameSession[]>
+  fieldReview?: import('./field-review').FieldReviewApi
   validateSteam: () => Promise<boolean>
   openPath: (targetPath: string) => Promise<boolean>
   listCurrentMods: () => Promise<ModSummary[]>

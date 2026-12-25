@@ -6,8 +6,9 @@ import type { HeapSettings } from '../shared/runtime-settings'
 import type { JobProgress } from '../shared/task-center'
 import type { FreezeConfig, FreezeVersionSummary } from '../shared/types'
 import type { WorldRef } from '../shared/world-library'
-import type { SnapshotList, SnapshotPlan, SnapshotRecord, SnapshotRequest, WorldSnapshotApi } from '../shared/world-snapshots'
-import { optional, parse, same, stamp } from './dedup-files'
+import type { SnapshotCheck, SnapshotInterruption, SnapshotList, SnapshotPlan, SnapshotRecord, SnapshotRequest, WorldSnapshotApi } from '../shared/world-snapshots'
+import { identity, optional, parse, same, stamp } from './dedup-files'
+import { checkSnapshotPayload } from './backup-health'
 import { assertDedupSettled } from './dedup-service'
 import { assertPackagesSettled, assertSegment, baselineRoots, checkedDirectory, inspectPath, readRegularFile, sha } from './incremental-files'
 import { frozenLaunchArguments } from './launch-arguments'
@@ -73,7 +74,26 @@ async function freeBytes(manager: string) {
   return volume.bavail * volume.bsize
 }
 
-export function createWorldSnapshots({ base, managerRoot, versions, check }: SnapshotOptions): Omit<WorldSnapshotApi, 'apply'> & {
+async function createIndexFile(file: string, data: string) {
+  const handle = await fs.open(file, 'wx', 0o600)
+  let owner: string | undefined
+  try {
+    try {
+      owner = identity(await handle.stat({ bigint: true }))
+      await handle.writeFile(data)
+      await handle.sync()
+    } finally { await handle.close() }
+  } catch (error) {
+    const current = await inspectPath(file)
+    if (owner && current?.isFile() && identity(current) === owner) await fs.unlink(file)
+    throw error
+  }
+}
+
+type Progress = (update: JobProgress) => void
+export function createWorldSnapshots({ base, managerRoot, versions, check }: SnapshotOptions): Omit<WorldSnapshotApi, 'apply' | 'verify' | 'repairIndex'> & {
+  verify(id: string, pending: boolean, progress?: Progress): Promise<SnapshotCheck>
+  repairIndex(token: string, confirmed: boolean, progress?: Progress): Promise<string>
   exportSource(ref: WorldRef): Promise<{ meta: Meta; layout: Awaited<ReturnType<typeof snapshotLayout>>; baselines: (Buffer | null)[]; warnings: string[]; revision: string; manager: string }>
   apply(token: string, progress?: (update: JobProgress) => void): ReturnType<WorldSnapshotApi['apply']>
   sources(input: IncrementalTarget): Promise<{ label: string; root: string }[]>
@@ -81,10 +101,15 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Sna
   const index = path.join(base, 'world-snapshot-index')
   const tickets = new Map<string, Ticket>()
   const anchor = (id: string) => path.join(index, id + '.json')
+  const proof = (id: string) => path.join(index, id + '.proof')
+  const repairs = new Map<string, { id: string; revision: string; expires: number }>()
 
-  async function read(id: string) {
+  async function read(id: string, pending = false) {
     if (typeof id !== 'string' || !uuid.test(id)) throw new Error('快照编号无效。')
-    const pin = parse<{ manager: string; hash: string }>(await readRegularFile(anchor(id)))
+    const pin = parse<{ manager: string; hash: string }>(await readRegularFile(pending ? proof(id) : anchor(id)))
+    if (pending && (!same(pin.manager, await managerRoot()) || await inspectPath(anchor(id)))) {
+      throw new Error('快照归属已变化或索引已存在，不能覆盖。')
+    }
     const folder = rootFor(pin.manager, id)
     const bytes = await readRegularFile(path.join(folder, 'snapshot.json'))
     if (sha(bytes) !== pin.hash) throw new Error('快照记录摘要不符。')
@@ -95,6 +120,45 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Sna
     assertSegment(record.name)
     assertSegment(record.mode)
     return meta
+  }
+
+  async function verify(id: string, pending: boolean, progress?: Progress) {
+    await check()
+    const meta = await read(id, pending)
+    const result = await checkSnapshotPayload(payloadFor(meta), meta.record, meta, meta.environment.GameJarSHA256, progress)
+    if (stamp(meta) !== stamp(await read(id, pending))) throw new Error('校验期间快照信息已变化。')
+    return { ...result, revision: stamp([meta, result.revision]), label: meta.record.label }
+  }
+
+  async function interruptions() {
+    const manager = await managerRoot()
+    await checkedDirectory(manager)
+    const result: SnapshotInterruption[] = []
+    for (const item of await fs.readdir(manager, { withFileTypes: true })) {
+      if (!/^\.(personal|world)-staging-/.test(item.name)) continue
+      result.push({ path: path.join(manager, item.name), reason: item.name.startsWith('.personal-')
+        ? '导入暂存目录。请保留现场，重新校验原备份包后恢复到新版本。'
+        : '快照或试运行尚未提交。请保留现场，核对原世界或上一次已完成的快照。' })
+    }
+    const saves = path.join(manager, 'save-backups')
+    if (await checkedDirectory(saves, true)) for (const name of await fs.readdir(saves)) {
+      if (name.startsWith('.pz-save-')) result.push({ path: path.join(saves, name),
+        reason: '存档切换可能中断。请保留目录，优先核对存档中心的恢复前备份，避免整档替换。' })
+    }
+    const root = path.join(manager, 'world-snapshots')
+    if (await checkedDirectory(root, true)) for (const item of await fs.readdir(root, { withFileTypes: true })) {
+      const id = item.name
+      if (!uuid.test(id)) continue
+      const folder = rootFor(manager, id)
+      try {
+        if (!item.isDirectory()) throw new Error('快照目录类型异常或存在链接。')
+        if (await checkedDirectory(index, true) && await inspectPath(anchor(id))) { await read(id); continue }
+        if (!(await inspectPath(proof(id)))) throw new Error('缺少索引和独立校验凭据，请保留目录并核对其他备份。')
+        await read(id, true)
+        result.push({ path: folder, reason: '快照缺少索引，已找到提交凭据。可在完整检查通过后重新登记。', pendingId: id })
+      } catch (error) { result.push({ path: folder, reason: '不能自动修复。' + message(error) }) }
+    }
+    return result
   }
 
   async function history() {
@@ -236,6 +300,35 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Sna
 
   return {
     list,
+    interruptions,
+    async verify(id, pending, progress) {
+      repairs.clear()
+      const { revision, ...report } = await verify(id, pending === true, progress)
+      if (pending !== true) return report
+      const token = randomUUID()
+      repairs.set(token, { id, revision, expires: Date.now() + 15 * 60_000 })
+      return { ...report, token }
+    },
+    async repairIndex(token, confirmed, progress) {
+      const ticket = repairs.get(token)
+      repairs.delete(token)
+      if (!ticket || ticket.expires < Date.now() || confirmed !== true) throw new Error('请先重新检查快照并确认补登记。')
+      const { id } = ticket
+      const fresh = await verify(id, true, progress)
+      if (fresh.revision !== ticket.revision) throw new Error('快照在确认前发生变化，请重新检查。')
+      await check()
+      const meta = await read(id, true)
+      if (stamp([meta, (await snapshotLayout({ archive: payloadFor(meta) })).revision]) !== ticket.revision) {
+        throw new Error('补登记前快照发生变化，请重新检查。')
+      }
+      const data = await readRegularFile(proof(id))
+      const pin = parse<{hash: string; manager: string}>(data)
+      if (!same(pin.manager, await managerRoot()) || pin.hash !== sha(await readRegularFile(path.join(meta.record.folder, 'snapshot.json')))) {
+        throw new Error('快照校验凭据已变化。')
+      }
+      await createIndexFile(anchor(id), data.toString('utf8'))
+      return '已补登记快照。可在环境快照的“查看全部”中预览恢复副本，原世界未变。'
+    },
     // Only main-process callers can access the source files. Portable exports
     // never require room for an intermediate snapshot in the source library.
     async exportSource(ref) {
@@ -278,6 +371,7 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Sna
       const capture = action.action === 'capture'
       const stage = path.join(manager, '.world-staging-' + id)
       await fs.mkdir(stage)
+      const owner = identity(await fs.lstat(stage, { bigint: true }))
       let published = false
       try {
         const payload = capture ? path.join(stage, 'payload') : stage
@@ -296,7 +390,7 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Sna
         const config = versionConfig(meta, targetPath, label)
         const record = Buffer.from(JSON.stringify(meta))
         if (capture) {
-          await fs.writeFile(path.join(stage, 'snapshot.json'), record, { flag: 'wx' })
+          await fs.writeFile(path.join(stage, 'snapshot.json'), record, { flag: 'wx', flush: true })
           await checkedDirectory(index, true)
           await fs.mkdir(index, { recursive: true })
           await checkedDirectory(index)
@@ -316,13 +410,19 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Sna
         await fs.mkdir(path.dirname(targetPath), { recursive: true })
         await checkedDirectory(path.dirname(targetPath))
         await checkedDirectory(stage)
+        if (identity(await fs.lstat(stage, { bigint: true })) !== owner) throw new Error('快照暂存目录已替换。')
         if (await inspectPath(targetPath)) throw new Error('目标已被占用。')
+        // Keep a second, flushed pin outside the archive. A crash between the
+        // archive rename and index creation must never require trusting an
+        // unanchored snapshot.json or silently adopting an arbitrary folder.
+        const pin = JSON.stringify({ manager, hash: sha(record) })
+        if (capture) await createIndexFile(proof(id), pin)
         if (!capture && meta.heap) await installSnapshotHeap(base, config, meta.heap)
         await fs.rename(stage, targetPath)
         published = true
         if (capture) {
           try {
-            await fs.writeFile(anchor(id), JSON.stringify({ manager, hash: sha(record) }), { flag: 'wx' })
+            await createIndexFile(anchor(id), pin)
           } catch {
             throw new Error('归档已保留，但未能写入快照索引。' + targetPath)
           }
@@ -336,7 +436,9 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Sna
         return { message: '已创建独立世界副本，原世界保持不变。', path: targetPath, world }
       } finally {
         if (!published && same(path.dirname(stage), manager) && path.basename(stage) === '.world-staging-' + id &&
-            await checkedDirectory(stage, true)) await fs.rm(stage, { recursive: true, force: true })
+            await checkedDirectory(stage, true) && identity(await fs.lstat(stage, { bigint: true })) === owner) {
+          await fs.rm(stage, { recursive: true, force: true })
+        }
       }
     }
   }

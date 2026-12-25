@@ -24,14 +24,16 @@ const formatBytes = (value: number) => {
   return (value / 1024 ** index).toFixed(index ? 2 : 0) + ' ' + units[index]
 }
 
-function Activity({ task, start }: { task: 'preview' | 'apply'; start: number }) {
+type Job = { task: 'preview' | 'apply' | 'verify'; start: number }
+function Activity({ task, start }: Job) {
   const [duration, setDuration] = useState(() => elapsed(start))
   useEffect(() => {
     const timer = window.setInterval(() => setDuration(elapsed(start)), 1000)
     return () => window.clearInterval(timer)
   }, [start])
   return <div className="wh-activity" role="status">
-    <LoaderCircle className="spin" />{task === 'preview' ? '正在核对环境、文件和可用空间' : '正在复制并校验文件，可在任务中心查看进度'} · {duration}
+    <LoaderCircle className="spin" />{task === 'preview' ? '正在核对环境、文件和可用空间' :
+      task === 'verify' ? '正在逐文件核验快照，可在任务中心查看进度' : '正在复制并校验文件，可在任务中心查看进度'} · {duration}
   </div>
 }
 
@@ -61,7 +63,7 @@ export function WorldHistory({ world, backupAction, disabled, lock, onCopy }: Pr
   const [confirmed, confirm] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
-  const [job, setJob] = useState<{ task: 'preview' | 'apply'; start: number }>()
+  const [job, setJob] = useState<Job>()
   const alive = useRef(false)
   const locked = disabled || !!job
   const selected = list?.records.find(record => record.id === selectedId)
@@ -108,6 +110,24 @@ export function WorldHistory({ world, backupAction, disabled, lock, onCopy }: Pr
     if (all) reload(!world)
     else reset()
     setOpen(!open)
+  }
+  const verify = async () => {
+    if (locked || !selected) return
+    setMessage('')
+    setError('')
+    lock(true)
+    setJob({ task: 'verify', start: performance.now() })
+    try {
+      const result = await window.vault.worldSnapshots.verify(selected.id, false)
+      if (alive.current) {
+        setMessage('快照已逐文件核验 · ' + result.files.toLocaleString() + ' 个文件 · ' + formatBytes(result.bytes))
+        setError(result.warnings.join(' '))
+      }
+    } catch (e) {
+      if (alive.current) setError(displayError(e))
+    } finally {
+      if (alive.current) { lock(false); setJob(undefined) }
+    }
   }
   const preview = async (action: Action) => {
     if (locked) return
@@ -175,7 +195,7 @@ export function WorldHistory({ world, backupAction, disabled, lock, onCopy }: Pr
       </button>
       {!open && world && <button type="button" data-world-action="trial" disabled={locked}
         title="预览复制当前世界及其环境，确认后生成独立版本" onClick={() => void preview('trial')}><Copy />复制试运行</button>}
-      <PersonalBackup world={world} disabled={locked} lock={lock} onCopy={onCopy} />
+      <PersonalBackup world={world} disabled={locked} lock={lock} onCopy={onCopy} onRepair={() => reload(true)} />
     </div>
     {open && <div className="wh-panel" data-snapshot-panel aria-busy={!!job}>
       <div className="wh-sidebar">
@@ -238,8 +258,11 @@ export function WorldHistory({ world, backupAction, disabled, lock, onCopy }: Pr
               <input data-snapshot-label value={label} maxLength={90} disabled={locked} placeholder="留空自动命名" onChange={event => setLabel(event.target.value)} />
             </label>
             <div className="wh-row">
-              {selected ? <button type="button" className="wh-primary" data-snapshot-preview="restore" disabled={locked}
-                onClick={() => void preview('restore')}>预览恢复副本</button> : <>
+              {selected ? <>
+                <button type="button" className="wh-primary" data-snapshot-preview="restore" disabled={locked}
+                  onClick={() => void preview('restore')}>预览恢复副本</button>
+                <button type="button" data-snapshot-verify disabled={locked} onClick={() => void verify()}>完整检查快照</button>
+              </> : <>
                 <button type="button" className="wh-primary" data-snapshot-preview="capture" disabled={locked} onClick={() => void preview('capture')}>预览创建快照</button>
                 <button type="button" data-snapshot-preview="trial" disabled={locked} onClick={() => void preview('trial')}><Copy />预览复制试运行</button>
               </>}

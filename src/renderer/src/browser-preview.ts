@@ -75,8 +75,10 @@ export const installBrowserPreviewApi = (): void => {
       }),
       preview: previewOnly, apply: previewOnly
     },
-    personalBackup: { preview: previewOnly, apply: previewOnly },
+    personalBackup: { preview: previewOnly, apply: previewOnly, verify: previewOnly },
+    updateSafety: previewOnly,
     worldSnapshots: {
+      verify: previewOnly, interruptions: async () => [], repairIndex: previewOnly,
       list: async () => ({ records: [], warnings: [] }),
       preview: previewOnly, apply: previewOnly
     },
@@ -150,6 +152,7 @@ export const installBrowserPreviewApi = (): void => {
       workshop: async () => [{ id: 'demoWorkshop', title: '河畔镇工具包', source: 'Steam', detail: '本机清单和 MOD 目录匹配', page: '', canDownload: false, workshopId: '1234567', workshopState: 'installed', modIds: ['RiversideTools'] }],
       nexusSsoStatus: async () => 'unavailable', connectNexusSso: previewOnly, cancelNexusSso: previewOnly,
       nexusStatus: async () => 'unconfigured', connectNexus: previewOnly, disconnectNexus: previewOnly, nexusLink: previewOnly,
+      nexusPackage: previewOnly,
       search: async () => [], open: previewOnly, start: previewOnly, importZip: previewOnly, control: previewOnly, list: async () => [task]
     },
     packages: {

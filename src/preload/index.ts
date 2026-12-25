@@ -8,10 +8,15 @@ const api: VaultApi = {
     set: software => ipcRenderer.invoke('rendering:set', software)
   },
   personalBackup: {
+    verify: () => ipcRenderer.invoke('personal:verify'),
     preview: request => ipcRenderer.invoke('personal:preview', request),
     apply: (token, confirmed) => ipcRenderer.invoke('personal:apply', token, confirmed)
   },
+  updateSafety: id => ipcRenderer.invoke('downloads:updateSafety', id),
   worldSnapshots: {
+    verify: (id, pending) => ipcRenderer.invoke('snapshots:verify', id, pending),
+    interruptions: () => ipcRenderer.invoke('snapshots:interruptions'),
+    repairIndex: (token, confirmed) => ipcRenderer.invoke('snapshots:repair-index', token, confirmed),
     list: ref => ipcRenderer.invoke('snapshots:list', ref),
     preview: request => ipcRenderer.invoke('snapshots:preview', request),
     apply: token => ipcRenderer.invoke('snapshots:apply', token)
@@ -120,6 +125,7 @@ const api: VaultApi = {
     connectNexus: key => ipcRenderer.invoke('downloads:connectNexus', key),
     disconnectNexus: () => ipcRenderer.invoke('downloads:disconnectNexus'),
     nexusLink: expectedEntryId => ipcRenderer.invoke('downloads:nexusLink', expectedEntryId),
+    nexusPackage: (id, gameVersion) => ipcRenderer.invoke('downloads:nexusPackage', id, gameVersion),
     search: (...args) => ipcRenderer.invoke('downloads:search', ...args),
     open: (...args) => ipcRenderer.invoke('downloads:open', ...args),
     start: (...args) => ipcRenderer.invoke('downloads:start', ...args),
@@ -151,6 +157,7 @@ const api: VaultApi = {
     launch: (token, accepted) => ipcRenderer.invoke('guard:launch', token, accepted)
   },
   sessions: () => ipcRenderer.invoke('vault:list-sessions'),
+  fieldReview: (id, command) => ipcRenderer.invoke('vault:field-review', id, command),
   validateSteam: () => ipcRenderer.invoke('vault:validate-steam'),
   openPath: (targetPath: string) => ipcRenderer.invoke('vault:open-path', targetPath),
   listCurrentMods: () => ipcRenderer.invoke('vault:list-current-mods'),

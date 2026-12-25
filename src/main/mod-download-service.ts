@@ -5,6 +5,7 @@ import { installedWorkshop, refreshSteamEntry } from './mod-download-steam'
 import { checkWorkshopUpdates } from './workshop-updates'
 import { browseWorkshop, workshopCover, workshopRequired, type WorkshopResult } from './workshop-browse'
 import { authorizeNexus, hasNexusApplication, type SocketFactory } from './mod-download-sso'
+import { reviewNexusPackage } from './nexus-package'
 import { assertNexusReady, clearNexusAuthorizations, findNexusDownloads, NexusAccountRejected,
   nexusAccess, nexusRequirement, openNexusAsset } from './mod-download-nexus'
 import type { DownloadApi, DownloadCommand, DownloadTask, NexusAccess } from '../shared/mod-download'
@@ -249,7 +250,7 @@ export function createModDownloads(options: Options) {
     if (space.bsize * space.bavail < BigInt(asset.bytes - offset + 1_048_576)) throw new DownloadError('下载目录可用空间不足。')
     if (offset === asset.bytes) return
     const response = asset.source === 'Nexus'
-      ? await openNexusAsset(request, asset, signal, offset, nexusKey)
+      ? await openNexusAsset(request, asset, signal, offset, nexusKey, tier => { access = tier })
       : await openAsset(request, asset, signal, offset)
     const reader = response.body?.getReader()
     if (!reader) throw new DownloadError('没有收到下载内容。')
@@ -361,6 +362,14 @@ export function createModDownloads(options: Options) {
   }
 
   function remember(rows: WorkshopResult[]) {
+    // Only verified file responses contain these account-dependent states.
+    // The user's tier can change between connection and the next file lookup.
+    if (nexusKey) {
+      const file = rows.find(row => row.item.source === 'Nexus' && row.item.nexusDownload)
+      const state = file?.item.nexusDownload
+      if (state === 'premium') access = 'premium'
+      else if (state === 'granted' || state === 'confirm') access = 'standard'
+    }
     for (const row of rows) {
       if (row.metadata) row.item.workshopPreview = row.metadata.preview
       results.set(row.item.id, row)
@@ -432,6 +441,11 @@ export function createModDownloads(options: Options) {
     async workshop(includeIncomplete) { return remember(await installedWorkshop(options.steam, includeIncomplete === true)) },
     async workshopRefresh(entryId) { return refreshSteamEntry(lookup(entryId).item, options.steam) },
     async nexusStatus() { return access },
+    async nexusPackage(id, gameVersion) {
+      await ready()
+      const job = findJob(id)
+      return reviewNexusPackage(options.root, finished(job), job.task, gameVersion)
+    },
     async nexusSsoStatus() {
       return !hasNexusApplication(options.nexusApplication) ? 'unavailable' : sso ? 'waiting' : 'ready'
     },

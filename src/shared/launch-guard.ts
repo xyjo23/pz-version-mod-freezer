@@ -11,6 +11,7 @@ export type LaunchGuardFinding = {
 }
 
 export type LaunchGuardReport = {
+  timing?: { total: number; integrity: number; compatibility: number }
   localModsOnly?: boolean
   vram?: import('./vram').VramReading | null
   resume?: string

@@ -120,6 +120,35 @@ test('线程复核只采用本轮有效摘要，未登记文件逐个读取，�
   assert.equal(next.threaded.fallbacks, 0)
 })
 
+test('多个小 MOD 共享线程池时顺序、摘要和未登记文件与逐项扫描相同', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-many-small-'))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const modsRoot = path.join(root, 'mods')
+  const manifest = path.join(root, 'mods.csv')
+  const lines = ['"RelativePath","Length","SHA256"']
+  for (let i = 0; i < 12; i++) {
+    const dir = 'Small-' + i + '/42/'
+    await write(path.join(modsRoot, dir, 'mod.info'), 'id=Small' + i + '\n')
+    const data = 'value-' + i
+    await write(path.join(modsRoot, dir, 'script.txt'), data)
+    lines.push('"' + dir + 'script.txt","' + data.length + '","' + createHash('sha256').update(data).digest('hex') + '"')
+  }
+  await write(manifest, lines.join('\n') + '\n')
+  const mods = await discoverLocalMods(modsRoot, identity.version)
+  const build = (scan?: ScanDigests) => buildModCatalog({
+    game: identity, mods, catalogPath: path.join(root, 'catalog.json'), source: 'Frozen', sourceLabel: 'test', scan
+  })
+  const scan = new ScanDigests(2)
+  assert.equal((await verifyRoot(modsRoot, manifest, scan)).checked, 12)
+  const result = await build(scan)
+  const fresh = await build()
+  assert.deepEqual(result.mods, fresh.mods)
+  assert.equal(result.catalogDigest, fresh.catalogDigest)
+  assert.deepEqual(scan.threaded, { verified: 12, catalog: 12, fallbacks: 0 })
+  assert.equal(scan.summary().reused, 12)
+  assert.equal(scan.pending, 0)
+})
+
 test('清单按原始字节核对，发现后被替换的未登记 mod.info 不能沿用旧 ID', async t => {
   const { verify, build, content } = await scanFixture(t)
   const scan = new ScanDigests()

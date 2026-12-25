@@ -15,7 +15,7 @@ export function updateQuery(task: DownloadTask): { source: Exclude<DownloadSourc
 export type UpdateReview = { state: 'same' | 'candidate' | 'check' | 'unknown'; note: string }
 const comparable = (name?: string) => name && /^v?\d{1,8}(?:\.\d{1,8}){0,3}$/i.test(name)
   ? name.replace(/^v/i, '').split('.').map(Number) : null
-const newer = (current?: string, next?: string) => {
+export const newerModVersion = (current?: string, next?: string) => {
   const a = comparable(current)
   const b = comparable(next)
   if (!a || !b) return false
@@ -36,7 +36,7 @@ export function reviewUpdate(task: DownloadTask, results: DownloadEntry[]): Upda
       (existing.upstreamSha256 && existing.upstreamSha256 !== task.sha256))) {
     return { state: 'check', note: '同一附件的版本、大小或上游摘要有变化，请复核来源。' }
   }
-  const newerFiles = rows.filter(row => row.assetId !== task.assetId && row.candidate && newer(task.version, row.version))
+  const newerFiles = rows.filter(row => row.assetId !== task.assetId && row.candidate && newerModVersion(task.version, row.version))
   if (newerFiles.length) {
     return { state: 'candidate', note: '发现 ' + newerFiles.length + ' 个较高版本的候选文件，请核对文件用途和 Mod ID。' }
   }
