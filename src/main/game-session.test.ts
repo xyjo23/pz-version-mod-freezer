@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import type { GameSession, GameSessionContext } from '../shared/game-session'
+import { storageReview } from '../shared/storage-review'
 import { GameSessionTracker, isSessionRunning, listGameSessions, recordLaunchFailure } from './game-session'
 import { consoleDelta } from './game-session-log'
 import { monitorExternalLaunch, monitorSpawnedLaunch, snapshotConsole } from './launch-monitor'
@@ -321,6 +322,36 @@ test('translation warnings stay distinct from JVM errors and map, model and stor
 
 const storageLine = (id: string) => 'WARN : Mod          f:0 at ChooseGameInfo.readModInfoAux       > broken modid "' +
   id + '" in C:\\Users\\private\\mods\\[Tool]\\42\\mod.info: remove " "; only A-Z, a-z, 0-9 and the separators _ . - are allowed. Until then this mod cannot use mod storage'
+
+test('storage review only links repeated selected IDs and save/re-entry observations with matching worlds, builds and ordered loads', async t => {
+  const { cache, session, root, options, log, history } = await fixture(t)
+  session.modIds = ['Tool+', '地图 A']
+  session.installedIds = [...session.modIds, 'Inventory Only']
+  const round = async (pid: number, save: boolean) => {
+    const tracker = new GameSessionTracker(options, await snapshotConsole(cache), pid)
+    await fs.appendFile(log, [...session.installedIds!.map(storageLine).reverse(), ...session.modIds.map(loadMod), departMenu,
+      general('Loading WorldDictionary:' + path.join(root, 'personal-world', 'WorldDictionary.bin')),
+      loadDone, general('    1 players found'), ...(save ? [saveStart] : []), ''].join('\n'))
+    await tracker.finish('exit', 0)
+    return (await history()).find(row => row.pid === pid)!
+  }
+  const before = await round(443, true)
+  const after = await round(444, false)
+  assert.match(storageReview(before).steps, /尚未确认/)
+  const linked = storageReview(after, before)
+  assert.equal(linked.repeats, 2)
+  assert.deepEqual(linked.rows.map(row => [row.order, row.reason, row.repeated]),
+    [[1, '符号', true], [2, '空格、非 ASCII 字符', true], [undefined, '空格', false]])
+  assert.match(linked.steps, /再次入场/)
+  for (const other of [{ ...before, buildId: 'other' }, { ...before, id: 'other' }, { ...before, modIds: [...before.modIds].reverse() },
+    { ...before, loads: [{ ...before.loads![0], target: 'different' as const }] }]) {
+    const review = storageReview(after, other)
+    assert.equal(review.repeats, 0)
+    assert.doesNotMatch(review.steps, /再次入场/)
+  }
+  const reload = { ...before, loads: [...before.loads!, ...after.loads!] }
+  assert.match(storageReview(reload).steps, /再次入场/)
+})
 
 test('storage warnings group exact inventory IDs across rescans, independently of the active list and path tags', async t => {
   const { options, cache, log, session, history } = await fixture(t)

@@ -421,7 +421,7 @@ const FindingCard = ({ entry, index }: { entry: ReadableFinding; index: number }
       <span className={`issue-state-icon ${entry.severity}`}>{entry.severity === 'pass' ? <CheckCircle2 /> : entry.severity === 'blocker' ? <ShieldAlert /> : entry.severity === 'warning' ? <CircleAlert /> : <Search />}</span>
       <span className="issue-severity">{compatibilityLabels[entry.severity]}</span>
       <span className={`confidence-label ${entry.confidence}`}>{confidenceLabels[entry.confidence]}</span>
-      {entry.appliesToScope === false && <span className="scope-label">{entry.rule.startsWith('MAP-LOG-') ? '运行日志' : entry.rule === 'B42-COMPATIBLE-LAYER' ? '仅安装' : '其他配置'}</span>}
+      {entry.appliesToScope === false && <span className="scope-label">{entry.rule.startsWith('MAP-LOG-') || entry.rule === 'ANIMATION-LOG-TARGETS' ? '运行日志' : entry.rule === 'B42-COMPATIBLE-LAYER' ? '仅安装' : '其他配置'}</span>}
     </div>
     <div className="issue-content">
       <b>{entry.title}</b>
@@ -457,7 +457,8 @@ const ReportMethod = ({ methodology, limitations }: { methodology: string[]; lim
 const CompatibilityResults = ({ report }: { report: CompatibilityReport }): React.JSX.Element => {
   const mapLogs = report.issues.filter((entry) => entry.rule.startsWith('MAP-LOG-'))
   const mapSources = mapLogs.find(entry => entry.rule === 'MAP-LOG-CELL-SOURCES')
-  const checks = report.issues.filter((entry) => !entry.rule.startsWith('MAP-LOG-'))
+  const animationLog = report.issues.find(entry => entry.rule === 'ANIMATION-LOG-TARGETS')
+  const checks = report.issues.filter((entry) => !entry.rule.startsWith('MAP-LOG-') && entry !== animationLog)
   return (
   <section className="compatibility-report enter">
     <div className="compatibility-report-header">
@@ -490,6 +491,10 @@ const CompatibilityResults = ({ report }: { report: CompatibilityReport }): Reac
       <p>来自此游戏缓存的最近一次读档，可能与当前分析的存档不同。展开各项证据可查看地块、坐标或日志位置。</p>
       {(mapSources ? [mapSources, ...mapLogs.filter(entry => entry !== mapSources)] : mapLogs)
         .map((entry, index) => <FindingCard entry={entry} index={index} key={entry.id} />)}
+    </details>}
+    {animationLog && <details className="map-log-report" data-animation-log>
+      <summary>骨骼索引与动画来源<span>仅作参考，不计入当前配置结论</span></summary>
+      <FindingCard entry={animationLog} index={0} />
     </details>}
     <div className="compatibility-columns">
       <div className="compatibility-issues">

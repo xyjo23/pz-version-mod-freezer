@@ -113,7 +113,7 @@ const identify = (line: string): Finding | undefined => {
     return { kind: 'warning', message: '工坊库存或本地 MOD 的 ID 不符合存储要求，可能无法保存 MOD 设置。请勿直接改动存档内的 ID。', storageWarning: true }
   }
   if (/^ERROR:\s*General\b.*ImportedSkeleton\.collectBoneFrames\s*>\s*Could not find bone index/.test(line)) {
-    return { kind: 'error', message: '模型动画缺少骨骼索引。若外观或动作异常，请在副本检查模型和服装兼容性。' }
+    return { kind: 'error', message: '模型动画缺少骨骼索引。若外观或动作异常，请在下次启动前选择同一存档运行兼容性分析，查看骨骼节点和 GLB 动画候选。' }
   }
   if (/^LOG\s*:\s*General\s+f:\d+>\s*ERROR: template ".+" not found B\s*$/.test(line)) {
     return { kind: 'error', message: '游戏脚本缺少引用的模板，请在副本检查前置和加载顺序。' }

@@ -9,6 +9,7 @@ import { atomicWriteJsonIfChanged } from './safe-write'
 import { sameVersion, type ScanDigests } from './scan-digests'
 import { ScanPool } from './scan-pool'
 import { assertScanActive, scanProgress } from './scan-activity'
+import type { AnimationIndex } from './animation-diagnostics'
 
 type CatalogOptions = {
   source: ModCatalog['source']
@@ -18,6 +19,7 @@ type CatalogOptions = {
   gamePath?: string
   mods: ResolvedMod[]
   scan?: ScanDigests
+  animations?: AnimationIndex
 }
 
 type CandidateFile = { relativePath: string; sourcePath: string; layerPath: string }
@@ -31,7 +33,7 @@ const catalogTimestamp = (ns: bigint): string => {
   return new Date(Math.round(ms)).toISOString()
 }
 
-const inspectStableFile = async (candidate: CandidateFile, buffer: Buffer, scan?: ScanDigests): Promise<ModCatalogFile> => {
+const inspectStableFile = async (candidate: CandidateFile, buffer: Buffer, scan?: ScanDigests, animations?: AnimationIndex): Promise<ModCatalogFile> => {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const name = candidate.sourcePath
     const handle = await fs.open(name, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
@@ -39,12 +41,14 @@ const inspectStableFile = async (candidate: CandidateFile, buffer: Buffer, scan?
       const before = await handle.stat({ bigint: true })
       if (!before.isFile() || path.relative(name, await fs.realpath(name))) throw new Error('文件不是普通文件或路径含链接。')
       let sha256 = scan?.take(name, before)
+      let recordTargets: ((digest: string) => void) | undefined
       if (!sha256) {
         const hash = createHash('sha256')
         let bytes = 0
         while (bytes < before.size) {
           const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
           if (!bytesRead) break
+          if (animations && !bytes) recordTargets = animations.inspect(candidate.relativePath, buffer.subarray(0, bytesRead), before.size)
           bytes += bytesRead
           scanProgress()
           assertScanActive()
@@ -58,6 +62,7 @@ const inspectStableFile = async (candidate: CandidateFile, buffer: Buffer, scan?
         if (scan) throw new Error('复核时文件已变化。')
         continue
       }
+      recordTargets?.(sha256)
       return {
         ...candidate,
         bytes: Number(after.size),
@@ -182,7 +187,7 @@ const logicalCatalogDigest = (game: GameIdentity, javaRuntime: ModCatalog['javaR
 
 type CatalogWorkers = { pool: ScanPool; hashed: number }
 
-const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buffer[], scan?: ScanDigests, workers?: CatalogWorkers): Promise<ModCatalogEntry> => {
+const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buffer[], scan?: ScanDigests, workers?: CatalogWorkers, animations?: AnimationIndex): Promise<ModCatalogEntry> => {
   const catalogId = `mod-${createHash('sha256').update(path.resolve(mod.record.rootPath).toLowerCase(), 'utf8').digest('hex').slice(0, 20)}`
   const skippedLinks: string[] = []
   const unreadable: Array<{ path: string; error: string }> = []
@@ -233,7 +238,7 @@ const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buff
       const candidate = candidates[index]
       const verified = scan?.has(candidate.sourcePath)
       try {
-        inspected[index] = await inspectStableFile(candidate, buffer, verified ? scan : undefined)
+        inspected[index] = await inspectStableFile(candidate, buffer, verified ? scan : undefined, animations)
       } catch (error) {
         if (verified) scan?.invalidate()
         unreadable.push({ path: candidate.sourcePath, error: error instanceof Error ? error.message : String(error) })
@@ -365,7 +370,7 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
     for (const mod of [...options.mods].sort((left, right) => left.record.rootPath.localeCompare(right.record.rootPath, 'en'))) {
       assertScanActive()
       scanProgress('catalog')
-      mods.push(await buildEntry(mod, options.game.version, buffers, scan, workers))
+      mods.push(await buildEntry(mod, options.game.version, buffers, scan, workers, !scan && mod.record.active ? options.animations : undefined))
     }
   } finally { await pool?.close() }
   assertScanActive()

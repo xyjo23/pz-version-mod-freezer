@@ -99,7 +99,12 @@ export async function exerciseSessionLoads({ js, click, until, capture, root, us
   await until("!!document.querySelector('[data-storage-warnings][open]')")
   assert.match(await js("document.querySelector('[data-storage-warnings]').textContent"), /58 行.*2 个 ID.*2 行无法唯一匹配/)
   assert.deepEqual(await js("Array.from(document.querySelectorAll('.la-storage-list li'), row => Array.from(row.children, cell => cell.textContent))"),
-    [[modIds[0], '清单内', '49 行'], ['[QA] Sample+Addon', '仅库存', '7 行']])
+    [[modIds[0] + '请核对版本要求', '清单内 #1', '49 行'], ['[QA] Sample+Addon空格、符号', '仅库存', '7 行']])
+  assert.match(await js("document.querySelector('[data-storage-review]').textContent"), /已见保存日志，尚未确认按同一清单再次入场/)
+  await click('[data-storage-warnings] input')
+  await until("document.querySelectorAll('.la-storage-list li').length === 1")
+  await click('[data-storage-warnings] input')
+  await until("document.querySelectorAll('.la-storage-list li').length === 2")
   await js("document.querySelector('[data-storage-warnings]').scrollIntoView({ block: 'center' })")
   await capture('sessions-storage-warnings')
   await js("document.querySelector('.la-history').scrollIntoView({ block: 'start' })")

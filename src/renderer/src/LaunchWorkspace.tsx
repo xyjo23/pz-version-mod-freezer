@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import type { ActionResult } from '../../shared/types'
 import type { GuardStage, ScanStatus, LaunchGuardFinding, LaunchGuardReport } from '../../shared/launch-guard'
 import type { GameSession, SessionEvidence, SessionStatus } from '../../shared/game-session'
+import { storageReview } from '../../shared/storage-review'
 import { vramHistoryText, vramPressure, type VramReading, type SessionVram } from '../../shared/vram'
 import './launch-workspace.css'
 
@@ -59,17 +60,26 @@ function ModSources({ session }: { session: GameSession }) {
   </section>
 }
 
-function StorageWarnings({ report }: { report: NonNullable<GameSession['storageWarnings']> }) {
-  const { mods, total, unmatched, omitted } = report
+function StorageWarnings({ session, previous }: { session: GameSession; previous?: GameSession }) {
+  const [selectedOnly, setSelectedOnly] = useState(false)
+  const { mods, total, unmatched, omitted } = session.storageWarnings!
+  const { rows, steps, repeats } = storageReview(session, previous)
   const selected = mods.filter(m => m.selected).length
   return <details data-storage-warnings>
     <summary>MOD 存储 ID 警告 · {total} 行 · {omitted ? '已列出 ' : '已匹配 '}{mods.length} 个 ID</summary>
     <p>游戏提示这些 ID 无法使用 MOD 存储。扫描或返回菜单时可能重复记录，无法据此判断闪退原因。</p>
     {!!mods.length && <>
-      <small>所列 ID 中有 {selected} 项在启动前清单内，其余仅在库存中找到。请结合实际加载顺序核对。</small>
+      <small>所列 ID 中有 {selected} 项在启动前清单内，按清单顺序列出。B42 存储 ID 只允许英文字母、数字、下划线、点和短横线。</small>
+      {session.context === 'save' && selected > 0 && <p data-storage-review>{steps}
+        {repeats > 0 && <>其中 {repeats} 项在上次同世界、同版本同清单的正常会话里也有警告。</>}
+        保存日志只代表开始写入。请在副本逐个调整可恢复的 MOD 设置，正常退出后重新读档核对。请保留原 ID。
+      </p>}
+      {selected > 0 && selected < mods.length && <label><input type="checkbox" checked={selectedOnly}
+        onChange={e => setSelectedOnly(e.target.checked)} /> 仅查看清单内的 ID</label>}
       <ul className="la-storage-list">
-        {mods.map(m => <li key={m.modId}>
-          <bdi>{m.modId}</bdi><span>{m.selected ? '清单内' : '仅库存'}</span><span>{m.count} 行</span>
+        {rows.filter(m => !selectedOnly || m.selected).map(m => <li key={m.modId}>
+          <div><bdi>{m.modId}</bdi><small>{m.reason}{m.repeated && ' · 上次也有警告'}</small></div>
+          <span>{m.selected ? '清单内 #' + m.order : '仅库存'}</span><span>{m.count} 行</span>
         </li>)}
       </ul>
     </>}
@@ -361,7 +371,7 @@ export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
           <article className="la-card"><h2>日志证据 · {session.evidence.length} 组</h2>
             {!session.evidence.length && !session.storageWarnings && <p>暂未捕获可分类的错误。</p>}
             {session.evidence.map((e, i) => <details key={i} open={!i}><summary>{logLabels[e.kind]} · {e.count} 次 {e.modId && ' · 相关 MOD ' + e.modId}</summary><code>{e.message}</code></details>)}
-            {session.storageWarnings && <StorageWarnings report={session.storageWarnings} />}
+            {session.storageWarnings && <StorageWarnings session={session} previous={sessions.find(s => s.id === diff?.sessionId)} />}
             {session.limitations.map((note, i) => <p key={i}>{note}</p>)}
           </article>
           <article className="la-card"><h2>与上次正常退出的会话比较</h2>

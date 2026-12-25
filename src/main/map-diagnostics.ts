@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
 import type { CompatibilityIssue } from '../shared/types'
+import { BoneMessages } from './animation-diagnostics'
 import { mapCellSources, type MapLogScope } from './map-log-sources'
 import { gameVersionKey } from './mod-resolver'
 
@@ -94,7 +95,8 @@ const readError = (load: Load, method: string, message: string, line: string): v
 
 const pathKey = (value: string) => value.replaceAll('\\', '/').toLowerCase()
 
-const parseLog = (text: string, truncated: boolean, expected: readonly string[]) => {
+const parseLog = (text: string, truncated: boolean, expected: readonly string[], inspectAnimations: boolean) => {
+  let bones = inspectAnimations ? new BoneMessages() : undefined
   let version = ''
   let revision = ''
   let previous: Load | null = null
@@ -128,6 +130,7 @@ const parseLog = (text: string, truncated: boolean, expected: readonly string[])
     const info = line.match(/^LOG\s*:\s*General\s[^>]*>\s*(.*)$/)?.[1]
     if (info) {
       if (info.startsWith('version=')) {
+        if (bones) bones = new BoneMessages()
         version = info.match(/^version=(\d{1,3}\.\d{1,3}(?:\.\d{1,3})?)(?:\s|$)/)?.[1] ?? ''
         revision = info.match(/^version=\S+\s+([a-f0-9]{7,40})(?:\s|$)/i)?.[1].toLowerCase() ?? ''
         previous = null
@@ -142,6 +145,9 @@ const parseLog = (text: string, truncated: boolean, expected: readonly string[])
         count = 0
         matches = true
       } else if (info === 'IsoMetaGrid.Create: begin loading') {
+        // B42 can load animations before leaving the menu. Keep those lines
+        // for the first load only. Never carry them into a subsequent load.
+        if (bones && load.number) bones = new BoneMessages()
         previous = load.number && load.finished ? load : null
         load = newLoad(load.number + 1)
         load.order = count || !matches ? 'unknown' : pending
@@ -159,10 +165,11 @@ const parseLog = (text: string, truncated: boolean, expected: readonly string[])
     } else if (!load.finished) {
       const error = line.match(/^ERROR\s*:\s*General\s[^>]*\bat ([\w.$]+)\s*>\s*(.*)$/)
       if (error) readError(load, error[1], error[2], truncated ? '日志片段' : `第 ${lineNumber} 行`)
+      if (bones && error?.[1] === 'ImportedSkeleton.collectBoneFrames') bones.record(error[2])
     }
   }
   const previousLoad = previous?.save && !previous.ambiguousSave && !load.ambiguousSave && previous.save === load.save ? previous : null
-  return { load, previousLoad, version, revision }
+  return { load, previousLoad, version, revision, bones }
 }
 
 const readConsole = async (file: string) => {
@@ -187,7 +194,7 @@ export const analyzeMapDiagnostics = async (cachePath: string, gameVersion: stri
   const log = await readConsole(file).catch(() => null)
   if (!log) return []
   const context = scope?.context
-  const { load, previousLoad, version, revision } = parseLog(log.text, log.truncated, context?.modIds ?? [])
+  const { load, previousLoad, version, revision, bones } = parseLog(log.text, log.truncated, context?.modIds ?? [], !!scope?.animations)
   const notes: string[] = []
   if (log.truncated) notes.push('仅查看日志末尾 8 MiB')
   if (!version) notes.push('缺少日志版本')
@@ -244,6 +251,10 @@ export const analyzeMapDiagnostics = async (cachePath: string, gameVersion: stri
   }
   if (scope && match && (load.directCells.size || load.cells.size)) {
     issues.push(mapCellSources(load.directCells, load.cells, scope, source))
+  }
+  if (scope && match && bones) {
+    const targets = bones.report(scope, source)
+    if (targets) issues.push(targets)
   }
   return issues
 }

@@ -23,6 +23,7 @@ import type { ScanDigests } from './scan-digests'
 import { assertScanActive, scanProgress } from './scan-activity'
 import { groupModCandidates } from './mod-sources'
 import { analyzeMapDiagnostics } from './map-diagnostics'
+import { AnimationIndex } from './animation-diagnostics'
 import { selectEffectiveJavaClassOwners } from './java-archive-analysis'
 import { analyzeLuaSemantics } from './lua-analysis'
 import { analyzeScriptCollection, analyzeScriptSemantics, type ScriptDefinitionCollectionResult, type ScriptInspection, type ScriptSource } from './script-analysis'
@@ -384,14 +385,14 @@ const analyzeFiles = async (
 }
 
 // Only accept a path rediscovered in this version, never read an IPC path directly.
-export const analyzeCompatibility = (contextPath?: string): Promise<CompatibilityReport> => analyzeScope(contextPath)
+export const analyzeCompatibility = (contextPath?: string): Promise<CompatibilityReport> => analyzeScope(contextPath, undefined, true)
 
 export const analyzeLaunchCompatibility = async (contextPath?: string, scan?: ScanDigests): Promise<{ report: CompatibilityReport; contexts: CompatibilityContext[] }> => {
   const report = await analyzeScope(contextPath, scan)
   return { report, contexts: [...(report.saveContexts ?? []), ...report.serverContexts] }
 }
 
-const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<CompatibilityReport> => {
+const analyzeScope = async (contextPath?: string, scan?: ScanDigests, reviewAnimations = false): Promise<CompatibilityReport> => {
   if (contextPath !== undefined && (typeof contextPath !== 'string' || !contextPath.trim())) throw new Error('请选择当前版本中有效的清单。')
   assertScanActive()
   const source = await resolveSource(scan)
@@ -439,7 +440,9 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
   const catalogBase = source.source === 'Steam' ? path.dirname(source.outputRoot) : source.outputRoot
   const catalogPath = path.join(catalogBase, 'mod-catalog', `latest-${source.source.toLowerCase()}.json`)
   checkpoint('catalog')
+  const animations = reviewAnimations && selectedContext?.kind === 'save' ? new AnimationIndex() : undefined
   const catalog = await buildModCatalog({
+    animations,
     source: source.source,
     sourceLabel: source.label,
     catalogPath,
@@ -729,6 +732,7 @@ const analyzeScope = async (contextPath?: string, scan?: ScanDigests): Promise<C
 
   assertScanActive()
   issues.push(...await analyzeMapDiagnostics(source.cachePath, source.identity.version, {
+    animations,
     context: selectedContext,
     identity: source.identity,
     mods: scopedCatalogMods.filter(mod => mod.active && mod.modId && byId.get(mod.modId)?.length === 1 &&

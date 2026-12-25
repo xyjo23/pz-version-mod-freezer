@@ -5,6 +5,10 @@ import path from 'node:path'
 import test, { type TestContext } from 'node:test'
 
 import { analyzeMapDiagnostics } from './map-diagnostics'
+import { AnimationIndex } from './animation-diagnostics'
+import { buildModCatalog } from './mod-catalog'
+import { discoverLocalMods } from './mod-resolver'
+import { ScanDigests } from './scan-digests'
 import type { MapLogScope } from './map-log-sources'
 
 const fixture = async (t: TestContext, lines: string[] = []) => {
@@ -45,7 +49,7 @@ const mapFixture = async (t: TestContext, ids: string[]) => {
     await write(lines)
     return scan('42.21.0', target)
   }
-  return { replay, scope, dictionary }
+  return { replay, scope, dictionary, cache }
 }
 
 test('matches the complete world and MOD order, showing effective same-cell headers as advisory evidence only', async t => {
@@ -242,4 +246,82 @@ test('ignores absent logs, non-files, unrelated text, malformed IDs and other lo
   await fs.unlink(file)
   await fs.mkdir(file)
   assert.deepEqual(await scan(), [])
+})
+
+test('map overlap only compares full SHA-256 of effective headers, reporting unequal, identical and unknown separately', async t => {
+  const ids = ['Overlay', 'Town']
+  const { replay, dictionary, scope } = await mapFixture(t, ids)
+  const cells = ['25_33', '26_40', '38_36']
+  const a = 'a'.repeat(64)
+  const hashes = [[a, a, 'bad'], ['b'.repeat(64), a.toUpperCase(), a]]
+  scope.mods = ids.map((modId, i) => ({
+    modId, active: true, content: { files: cells.map((cell, j) => ({
+      relativePath: 'media/maps/Map/' + cell + '.lotheader', sha256: hashes[i][j]
+    })) }
+  }))
+  const issues = await replay([version, ...ids.map(loading), menuExit, start, mapRoom, dictionary, invalid('room', 1),
+    mismatch + '10133262370340864 expected=10133262370340868', end])
+  const candidate = issues.find(issue => issue.rule === sourceRule)!
+  assert.match(candidate.summary, /1 格内容不同，1 格相同，1 格无法比较/)
+  assert.match(candidate.evidence[0], /26_40.lotheader · 同格文件内容相同/)
+  assert.match(candidate.evidence[1], /25_33.lotheader · 同格文件内容不同/)
+  assert.doesNotMatch(candidate.evidence[2], /同格文件/)
+  assert.equal(candidate.appliesToScope, false)
+})
+
+test('only matched complete loads can associate GLB channel targets, without copying node text or old load evidence', async t => {
+  const ids = ['Mounts', 'Clothing', 'Unused']
+  const { replay, scope, dictionary, cache } = await mapFixture(t, ids)
+  const bone = (name: string) => prefix + 'ImportedSkeleton.collectBoneFrames > Could not find bone index for node name: "' + name + '"'
+  const animations = scope.animations = new AnimationIndex()
+  const json = JSON.stringify({
+    asset: { version: '2.0' }, nodes: [{ name: 'Bip01_Root' }, { name: 'Cat_Rig' }, { name: 'Secret' }],
+    animations: [{ channels: [{ target: { node: 0 } }, { target: { node: 0 } }, { target: { node: 2 } }] }]
+  })
+  const data = Buffer.alloc(20 + Math.ceil(json.length / 4) * 4, 32)
+  data.write('glTF')
+  data.writeUInt32LE(2, 4)
+  data.writeUInt32LE(data.length, 8)
+  data.writeUInt32LE(data.length - 20, 12)
+  data.write('JSON', 16)
+  data.write(json, 20)
+  const modsRoot = path.join(cache, 'mods')
+  const mod = path.join(modsRoot, 'Mounts', '42')
+  const asset = path.join(mod, 'media/anims_X/private/test.glb')
+  await fs.mkdir(path.dirname(asset), { recursive: true })
+  await fs.writeFile(path.join(mod, 'mod.info'), 'id=Mounts\n')
+  await fs.writeFile(asset, data)
+  const mods = await discoverLocalMods(modsRoot, '42.21.0')
+  mods[0].record.active = true
+  const options = { mods, source: 'Frozen' as const, sourceLabel: 'test', catalogPath: path.join(cache, 'catalog.json'),
+    game: { version: '42.21.0', revision: '4a0e9546ec', buildId: '1234', jarSha256: 'TEST', status: 'verified' as const,
+      source: 'binary' as const, cachedVersion: null, cachedRevision: null, evidence: [] } }
+  const manual = await buildModCatalog({ ...options, animations })
+  const file = manual.mods[0].content.files.find(entry => entry.sourcePath === asset)!
+  const guardIndex = new AnimationIndex()
+  const guard = await buildModCatalog({ ...options, scan: new ScanDigests(), animations: guardIndex })
+  assert.equal(guard.catalogDigest, manual.catalogDigest)
+  assert.deepEqual(guard.mods, manual.mods)
+  assert.equal(guardIndex.lookup(file.sha256), undefined)
+  assert.deepEqual([...(animations.lookup(file.sha256) ?? [])], ['Bip01_Root'])
+  assert.equal(animations.inspect(file.relativePath, data.subarray(0, data.length - 1), BigInt(data.length)), undefined)
+  assert.equal(animations.inspect(file.relativePath, data, BigInt(data.length + 1)), undefined)
+  data[20] = 0xff
+  assert.equal(animations.inspect(file.relativePath, data, BigInt(data.length)), undefined)
+  scope.mods = ids.map((modId, index) => ({ modId, active: index !== 2, content: {
+    files: [{ ...file, sha256: index === 1 ? 'unread' : file.sha256 }]
+  } }))
+  const lines = [version, ...ids.map(loading), bone('Bip01_Root'), bone('Cat_Rig'), menuExit, start, dictionary,
+    bone('Bip01_Root'), bone('Secret'), bone('C:/Private'), end, bone('Bip01_Root')]
+  const [issue] = await replay(lines)
+  assert.equal(issue.rule, 'ANIMATION-LOG-TARGETS')
+  assert.equal(issue.appliesToScope, false)
+  assert.deepEqual(issue.modIds, [])
+  assert.match(issue.summary, /5 行.*2 种节点名.*1 份 GLB.*1 份未解析/)
+  assert.match(issue.evidence.join(' '), /2 行.*#1 Mounts（1 份）.*Cat_Rig.*未匹配.*其他节点 2 行/)
+  assert.doesNotMatch(JSON.stringify(issue), /Clothing|Unused|Secret|Private/i)
+  assert.deepEqual(await replay([...lines, ...ids.map(loading), menuExit, start, dictionary, end]), [])
+  assert.deepEqual(await replay(lines.slice(0, -2)), [])
+  assert.deepEqual(await replay(lines.map(line => line.replace('PrivateName', 'Other'))), [])
+  assert.deepEqual(await replay(lines, { ...scope, animations: undefined }), [])
 })
