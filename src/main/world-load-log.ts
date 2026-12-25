@@ -9,6 +9,8 @@ export function validLoads(session: GameSession) {
     (session.continueBlockedExternal === undefined || typeof session.continueBlockedExternal === 'boolean') &&
     (session.loads === undefined || (Array.isArray(session.loads) && session.loads.length <= maxWorldLoads &&
       session.loads.every(row => row && typeof row.entered === 'boolean' && typeof row.saveSeen === 'boolean' &&
+        (row.enteredMs === undefined || (row.entered && count(row.enteredMs))) &&
+        (row.savedMs === undefined || (row.saveSeen && row.enteredMs !== undefined && count(row.savedMs) && row.savedMs >= row.enteredMs)) &&
         count(row.mods) && (row.seconds === null || Number.isFinite(row.seconds) && row.seconds >= 0) &&
         [row.order, row.target].every(status => ['matched', 'different', 'unknown'].includes(status)))))
 }
@@ -23,7 +25,7 @@ export class WorldLoadLog {
   private readonly expected?: string
   private readonly session: GameSession
 
-  constructor(session: GameSession, contextPath?: string) {
+  constructor(session: GameSession, contextPath?: string, private readonly elapsed?: () => number) {
     this.session = session
     if (session.context === 'save' && contextPath && path.isAbsolute(contextPath)) {
       const dir = path.basename(contextPath).toLowerCase() === 'mods.txt' ? path.dirname(contextPath) : contextPath
@@ -81,11 +83,18 @@ export class WorldLoadLog {
     }
     const seconds = /^game loading took (\d{1,6}(?:\.\d+)?) seconds\s*$/.exec(message)
     if (seconds) this.current.seconds = Number(seconds[1])
-    if (this.current.entered && /^Saving GlobalModData\s*$/.test(message)) this.current.saveSeen = true
+    if (this.current.entered && /^Saving GlobalModData\s*$/.test(message) && !this.current.saveSeen) {
+      this.current.saveSeen = true
+      const at = this.elapsed?.()
+      if (at !== undefined && this.current.enteredMs !== undefined && at >= this.current.enteredMs) this.current.savedMs = at
+    }
   }
 
   entered() {
-    if (this.current) this.current.entered = true
+    if (this.current && !this.current.entered) {
+      this.current.entered = true
+      if (this.elapsed) this.current.enteredMs = this.elapsed()
+    }
   }
 }
 

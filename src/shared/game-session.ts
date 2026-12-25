@@ -34,6 +34,9 @@ export type LuaSources = { workshop: LuaSourceGroup; cache: LuaSourceGroup }
 export type SourceCounts = { local: number; external: number; unknown: number; total: number }
 
 export type WorldLoad = {
+  /** Milliseconds from process start to first observation, never reconstructed from a replay. */
+  enteredMs?: number
+  savedMs?: number
   seconds: number | null
   entered: boolean
   saveSeen: boolean

@@ -233,7 +233,9 @@ export class GameSessionTracker {
     const session = this.row.session
     session.pid = pid
     if (options.session.monitorVram) session.vram = null
-    this.log = new SessionLog(before, session, options.session.installedIds, options.session.contextPath)
+    const began = performance.now()
+    this.log = new SessionLog(before, session, options.session.installedIds, options.session.contextPath,
+      () => Math.max(0, Math.round(performance.now() - began)))
     this.since = before.capturedAt ?? Date.parse(session.startedAt)
     this.crashRoots = [options.cachePath]
     if (options.executable && path.isAbsolute(options.executable)) this.crashRoots.push(path.dirname(options.executable))

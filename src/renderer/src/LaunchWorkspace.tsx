@@ -5,6 +5,7 @@ import type { GuardStage, ScanStatus, LaunchGuardFinding, LaunchGuardReport } fr
 import type { GameSession, SessionEvidence, SessionStatus } from '../../shared/game-session'
 import { storageReview } from '../../shared/storage-review'
 import { vramHistoryText, vramPressure, type VramReading, type SessionVram } from '../../shared/vram'
+import { SessionEvidencePanel } from './SessionEvidencePanel'
 import './launch-workspace.css'
 
 const formatTime = (iso: string) => new Date(iso).toLocaleString('zh-CN', { hour12: false })
@@ -353,6 +354,7 @@ export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
             <div className="la-context"><div><small>启动</small><b>{formatTime(session.startedAt)}</b></div><div><small>退出 / 观察截止</small><b>{formatTime(session.endedAt ?? session.updatedAt)}</b></div><div><small>PID / 退出码</small><b>{session.pid ?? '—'} / {session.exitCode ?? '未知'}</b></div></div>
             <div className="la-row">{[['主菜单', session.menuSeen], ['进入世界', session.worldSeen]].map(([label, seen]) => <span className={seen ? 'ok' : ''} key={String(label)}>{seen && <CheckCircle2 />} {label} · {seen ? '有日志证据' : '未确认'}</span>)}</div>
             <VramPanel data={session.vram} session />
+            <SessionEvidencePanel session={session} />
             {!!session.loads?.length && <div data-session-loads>
               {session.loads.map((load, i) => <div className="la-row" data-session-load key={i}>
                 <b>载入 {i + 1}</b>

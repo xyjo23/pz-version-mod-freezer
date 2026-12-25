@@ -269,7 +269,14 @@ test('B42 matches the selected world and 246 ordered MODs on both loads without 
   const [row] = await history()
   assert.equal(row.continueRequested, true)
   assert.equal(row.worldSeen, true)
-  assert.deepEqual(row.loads, [246, 29].map(seconds => ({
+  const { sessionEvidence } = await import('../shared/session-evidence')
+  const actual = sessionEvidence(row)
+  assert.equal(actual.reloaded, true)
+  assert.equal(actual.saves, 2)
+  assert.equal(actual.entered, 2)
+  assert.equal(actual.normal, true)
+  assert.ok(row.loads!.every(r => r.enteredMs! >= 0 && r.savedMs! >= r.enteredMs!))
+  assert.deepEqual(row.loads?.map(({ enteredMs, savedMs, ...facts }) => facts), [246, 29].map(seconds => ({
     seconds, mods: 246, target: 'matched', order: 'matched', entered: true, saveSeen: true
   })))
   assert.doesNotMatch(await fs.readFile(path.join(directory, row.id + '.json'), 'utf8'), /personal-world|WorldDictionary/)
@@ -287,6 +294,9 @@ test('resource load time, player count before GameLoadingState and save start al
   const [row] = await history()
   assert.deepEqual(row.loads, [{ seconds: 31, mods: 3, order: 'different', target: 'different', entered: false, saveSeen: false }])
   assert.equal(row.worldSeen, false)
+  const { sessionEvidence } = await import('../shared/session-evidence')
+  assert.equal(sessionEvidence(row).reloaded, false)
+  assert.equal(sessionEvidence(row).longestMs, undefined)
   assert.match(row.summary, /未确认进入所选世界/)
 })
 

@@ -166,10 +166,10 @@ export class SessionLog {
   observed = false
   luaFailure: 'linked' | 'unattributed' | null = null
 
-  constructor(before: ConsoleSnapshot, session: GameSession, installedIds: string[] = [], contextPath?: string) {
+  constructor(before: ConsoleSnapshot, session: GameSession, installedIds: string[] = [], contextPath?: string, elapsed?: () => number) {
     this.cursor = before
     this.session = session
-    this.loads = new WorldLoadLog(session, contextPath)
+    this.loads = new WorldLoadLog(session, contextPath, elapsed)
     this.storage = new StorageWarningLog(session, installedIds)
     this.sources = new LuaSourceLog(session, installedIds, before.path)
     this.ids = new Map(session.modIds.map(id => [id.toLowerCase(), id]))
