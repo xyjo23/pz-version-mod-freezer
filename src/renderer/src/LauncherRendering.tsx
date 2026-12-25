@@ -22,7 +22,7 @@ export function LauncherRendering() {
   return <section className="runtime-memory" data-rendering={status?.active ? 'software' : 'default'}>
     <header>
       <div><h3>启动器省显存模式</h3>
-        <p>关闭启动器和浮窗的硬件加速，减少与游戏争用显存。可能增加 CPU 负担。游戏画面设置保持不变。</p>
+        <p>关闭启动器和浮窗的硬件加速，减少与游戏争用显存。游戏启动并开始监控后自动最小化启动器，随时可从任务栏打开。可能增加 CPU 负担。游戏画面设置保持不变。</p>
       </div>
       {status && <button type="button" className="secondary-button" disabled={busy} onClick={() => void toggle()}>
         {status.next !== status.active ? '撤销切换' : status.next ? '恢复默认渲染' : '启用省显存模式'}

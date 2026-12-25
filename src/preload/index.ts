@@ -134,6 +134,12 @@ const api: VaultApi = {
     change: (...args) => ipcRenderer.invoke('packages:change', ...args)
   },
   guard: {
+    cancelScan: id => ipcRenderer.invoke('guard:cancel-scan', id),
+    onScan: notify => {
+      const listener = (_event: Electron.IpcRendererEvent, value: import('../shared/launch-guard').ScanStatus | null) => notify(value)
+      ipcRenderer.on('guard:scan', listener)
+      return () => { ipcRenderer.removeListener('guard:scan', listener) }
+    },
     onStage: notify => {
       const listener = (_event: Electron.IpcRendererEvent, stage: import('../shared/launch-guard').GuardStage) => notify(stage)
       ipcRenderer.on('guard:stage', listener)

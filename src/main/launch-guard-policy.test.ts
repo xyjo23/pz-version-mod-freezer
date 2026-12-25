@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 
-import type { LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
+import type { LaunchGuardFinding, LaunchGuardReport, ScanStatus } from '../shared/launch-guard'
 import type { CompatibilityContext, CompatibilityIssue, IntegrityFinding } from '../shared/types'
 import { collectGuardFindings, createGuard } from './launch-guard-policy'
-import { assertScanActive, assertScanDrained, bindScanProgress, isScanDraining, scanProgress, trackScanDrain } from './scan-activity'
+import { assertScanActive, assertScanDrained, bindScanProgress, isScanDraining, scanCounts, scanProgress, trackScanDrain } from './scan-activity'
 
 const context: CompatibilityContext = {
   kind: 'save', path: 'fixture', name: 'save', modIds: ['Addon'], workshopIds: [], missingModIds: [], missingWorkshopIds: []
@@ -33,6 +33,7 @@ const setup = (prepare?: (assertCurrent: () => void) => Promise<void>, beforeSca
     context, contexts: [context], checkedFiles: 1, installedMods: 2, findings: [],
     repair: null, integrityPath: null, compatibilityPath: null
   }
+  const notices: (ScanStatus | null)[] = []
   const state = { dispatched: 0, repaired: 0, fingerprint: 'fixture', scans: [] as Array<string | undefined> }
   const api = createGuard(async contextPath => {
     state.scans.push(contextPath)
@@ -44,8 +45,8 @@ const setup = (prepare?: (assertCurrent: () => void) => Promise<void>, beforeSca
   }, async (_current, token) => {
     state.repaired++
     return { ok: true, message: '', operationId: token, backupPath: null }
-  })
-  return { api, report, state }
+  }, value => notices.push(value))
+  return { api, report, state, notices }
 }
 
 function scanClock(t: TestContext) {
@@ -301,4 +302,33 @@ test('修复独立确认且只接受本次原始清单方案，完成后必须�
   await assert.rejects(api.launch(current.token, true), /失效/)
   assert.equal(state.dispatched, 0)
   assert.equal(state.repaired, 1)
+})
+
+test('仅可取消当前检查，复检取消时拒绝迟到结果且不能复用令牌', async () => {
+  let resume!: () => void
+  const pause = new Promise<void>(resolve => { resume = resolve })
+  const { api, state, notices } = setup(undefined, async order => {
+    scanProgress('game')
+    scanCounts(10, 10)
+    if (order === 2) await pause
+  })
+  const review = await api.inspect()
+  const first = notices.at(-2)!
+  assert.equal(first.checked, 10)
+  assert.equal(first.label, '游戏文件校验')
+  assert.equal(notices.at(-1), null)
+  const launch = api.launch(review.token, true)
+  const current = notices.at(-1)!
+  assert.notEqual(first.id, current.id)
+  assert.equal(await api.cancelScan!(first.id), false)
+  assert.equal(await api.cancelScan!(current.id), true)
+  await assert.rejects(launch, /已取消游戏文件校验/)
+  assert.equal(await api.cancelScan!(current.id), false)
+  assert.throws(assertScanDrained, /等待磁盘/)
+  resume()
+  await new Promise<void>(done => setImmediate(done))
+  assertScanDrained()
+  await assert.rejects(api.launch(review.token, true), /失效/)
+  assert.equal(state.dispatched, 0)
+  assert((await api.inspect()).canLaunch)
 })

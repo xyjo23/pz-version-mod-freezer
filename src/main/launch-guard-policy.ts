@@ -2,7 +2,7 @@ import type { WorldRef } from '../shared/world-library'
 import { randomUUID } from 'node:crypto'
 import { watchScan } from './scan-activity'
 
-import type { LaunchGuardApi, LaunchGuardFinding, LaunchGuardReport } from '../shared/launch-guard'
+import type { LaunchGuardApi, LaunchGuardFinding, LaunchGuardReport, ScanStatus } from '../shared/launch-guard'
 import type { ActionResult, CompatibilityReport, IntegrityReport, ModLoadoutMutationResult } from '../shared/types'
 
 const rank = { blocker: 0, warning: 1, unknown: 2 }
@@ -53,8 +53,26 @@ type Ticket = { generation: number; token: string; fingerprint: string; contextP
 export const createGuard = <T>(
   inspect: (contextPath?: string, resume?: WorldRef) => Promise<Inspection<T>>,
   launch: (current: Inspection<T>, recheck: () => Promise<Inspection<T>>) => Promise<ActionResult>,
-  repair: (current: Inspection<T>, repairToken: string) => Promise<ModLoadoutMutationResult>
+  repair: (current: Inspection<T>, repairToken: string) => Promise<ModLoadoutMutationResult>,
+  status?: (value: ScanStatus | null) => void
 ): LaunchGuardApi => {
+  let running: { id: string; controller: AbortController } | undefined
+  // Late IPC cannot cancel a subsequent pass, Steam preparation, a repair or dispatch.
+  const run = async (path?: string, world?: WorldRef) => {
+    const current = { id: randomUUID(), controller: new AbortController() }
+    running = current
+    try {
+      return await watchScan(() => inspect(path, world), {
+        id: current.id, signal: current.controller.signal,
+        notify: value => { if (running === current) status?.(value) }
+      })
+    } finally {
+      if (running === current) {
+        running = undefined
+        try { status?.(null) } catch { /* UI closed */ }
+      }
+    }
+  }
   let active: Ticket | undefined
   let generation = 0
   const consume = (token: string) => {
@@ -64,13 +82,18 @@ export const createGuard = <T>(
     return review
   }
   const verify = async (review: Ticket) => {
-    const current = await watchScan(() => inspect(review.contextPath, review.resume))
+    const current = await run(review.contextPath, review.resume)
     if (generation !== review.generation || current.fingerprint !== review.fingerprint) {
       throw new Error('游戏版本、存档清单或 MOD 内容在预览后发生变化，请重新检查。')
     }
     return current
   }
   return {
+    cancelScan: async id => {
+      if (!running || running.id !== id || running.controller.signal.aborted) return false
+      running.controller.abort()
+      return true
+    },
     inspect: async (contextPath, resume) => {
       active = undefined
       const request = ++generation
@@ -79,7 +102,7 @@ export const createGuard = <T>(
         throw new Error('继续游戏需要指定世界及版本。')
       }
       const selection = resume && { key: resume.key, revision: resume.revision }
-      const { report, fingerprint, prepare } = await watchScan(() => inspect(contextPath, selection))
+      const { report, fingerprint, prepare } = await run(contextPath, selection)
       if (request !== generation) throw new Error('检查范围已切换。')
       const token = randomUUID()
       const allowed = !report.findings.some(f => f.severity === 'blocker')

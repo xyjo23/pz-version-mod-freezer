@@ -25,6 +25,8 @@ export function launcherRendering(base: string, disableAcceleration: () => void,
     }
   } catch { /* Keep default rendering and expose the error on inspection. */ }
   return {
+    // Only act on the active rendering mode, never a pending restart.
+    minimizeAfterLaunch: (ok: boolean, watching: boolean) => ok && watching && active,
     inspect: () => ({ active, next: read() }),
     async set(software: boolean) {
       if (typeof software !== 'boolean') throw new Error('无效的渲染选项。')

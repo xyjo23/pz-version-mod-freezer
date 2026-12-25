@@ -5,7 +5,7 @@ import { setImmediate as yieldLoop } from 'node:timers/promises'
 import { assertSegment, checkedDirectory, inspectPath } from './incremental-files'
 import { sameVersion as stable, type ScanDigests } from './scan-digests'
 import { ScanPool } from './scan-pool'
-import { assertScanActive, scanProgress } from './scan-activity'
+import { assertScanActive, scanCounts, scanProgress } from './scan-activity'
 
 type ManifestEntry = { relativePath: string; bytes: number; sha256: string }
 export type RootVerification = { checked: number; missing: string[]; changed: string[]; added: string[]; unreadable: string[] }
@@ -130,6 +130,8 @@ export async function verifyRoot(root: string, manifestPath: string, scan?: Scan
   scanProgress(kind)
   assertScanActive()
   const remember = (relative: string) => kind === 'mods' || relative.toLowerCase() === 'projectzomboid.jar'
+  let checked = 0
+  scanCounts(0, rows.length)
   const findings: (Finding | undefined)[] = new Array(rows.length)
   let next = 0
   // Workers share a cursor, never a buffer. Large files cannot stall the
@@ -142,6 +144,7 @@ export async function verifyRoot(root: string, manifestPath: string, scan?: Scan
       const row = rows[index]
       const relative = files.get(key(row.relativePath))
       findings[index] = relative ? await verifyFile(path.join(root, relative), row, buffer, remember(relative) ? scan : undefined) : 'missing'
+      scanCounts(++checked, rows.length)
       scanProgress()
     }
   }
@@ -152,11 +155,12 @@ export async function verifyRoot(root: string, manifestPath: string, scan?: Scan
       const indices: number[] = []
       for (let i = 0; i < rows.length; i++) {
         const relative = files.get(key(rows[i].relativePath))
-        if (!relative) { findings[i] = 'missing'; continue }
+        if (!relative) { findings[i] = 'missing'; checked++; continue }
         names.push(path.join(root, relative))
         indices.push(i)
       }
       await pool.run(names, true, (index, result) => {
+        scanCounts(++checked, rows.length)
         const i = indices[index]
         if (typeof result === 'string') { findings[i] = result; return }
         if (!result.sha256) throw new Error('缺少文件摘要。')

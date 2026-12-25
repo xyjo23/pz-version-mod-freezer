@@ -34,7 +34,10 @@ export type LaunchGuardReport = {
 }
 
 export type GuardStage = 'identity' | 'integrity' | 'compatibility' | 'review' | 'waitingSteam' | 'starting'
+export type ScanStatus = { id: string; label: string; checked?: number; total?: number }
 export type LaunchGuardApi = {
+  onScan?(notify: (status: ScanStatus | null) => void): () => void
+  cancelScan?(id: string): Promise<boolean>
   onStage?(notify: (stage: GuardStage) => void): () => void
   inspect(contextPath?: string, resume?: WorldRef): Promise<LaunchGuardReport>
   repair(token: string): Promise<ModLoadoutMutationResult>

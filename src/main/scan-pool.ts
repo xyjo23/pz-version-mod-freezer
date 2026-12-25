@@ -11,10 +11,12 @@ const fields = ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'birthtimeNs', 'nlin
 
 // Keep space for the desktop and the main process. On smaller machines
 // keep the original bound, even when the system reports few logical CPUs.
-export const scanConcurrency = (logical: number) => Math.min(8, Math.max(4, Math.floor(logical / 2)))
+export const scanConcurrency = (logical: number) => Math.min(12, Math.max(4, Math.floor(logical * 0.75)))
 
-export function batchEnd(start: number, count: number, sizes?: readonly number[]) {
-  const end = Math.min(start + 32, count)
+export function batchEnd(start: number, count: number, sizes?: readonly number[], workers = 1) {
+  // Tail batches and smaller MODs should not leave most workers idle.
+  const limit = Math.min(32, Math.max(4, Math.ceil((count - start) / workers)))
+  const end = Math.min(start + limit, count)
   if (!sizes) return end
   let bytes = 0
   for (let i = start; i < end; i++) {
@@ -135,7 +137,7 @@ export class ScanPool {
       while (next < files.length) {
         assertScanActive()
         const start = next
-        next = batchEnd(start, files.length, sizes)
+        next = batchEnd(start, files.length, sizes, this.readers.length)
         const rows = await reader.read(files.slice(start, next), hashBytes)
         assertScanActive()
         for (let i = 0; i < rows.length; i++) accept(start + i, rows[i])

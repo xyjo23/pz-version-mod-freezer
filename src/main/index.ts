@@ -333,10 +333,19 @@ app.whenReady().then(() => {
   const launchGuard = createLaunchGuard(undefined, stage => {
     // A progress notification carries no paths and must never affect a guarded operation.
     try { mainWindow?.webContents.send('guard:stage', stage) } catch { /* window closed */ }
+  }, value => {
+    mainWindow?.webContents.send('guard:scan', value)
   })
+  ipcMain.handle('guard:cancel-scan', (_, id: string) => launchGuard.cancelScan!(id))
   ipcMain.handle('guard:inspect', (_, context?: string, resume?) => exclusiveTask(() => launchGuard.inspect(context, resume)))
   ipcMain.handle('guard:repair', (_, token: string) => exclusiveTask(() => launchGuard.repair(token)))
-  ipcMain.handle('guard:launch', (_, token: string, accepted: boolean) => exclusiveTask(() => launchGuard.launch(token, accepted === true)))
+  ipcMain.handle('guard:launch', (_, token: string, accepted: boolean) => exclusiveTask(async () => {
+    const result = await launchGuard.launch(token, accepted === true)
+    if (rendering.minimizeAfterLaunch(result.ok, isSessionRunning()) && mainWindow?.isVisible() && !mainWindow.isMinimized()) {
+      mainWindow.minimize()
+    }
+    return result
+  }))
   ipcMain.handle('vault:list-sessions', () => listGameSessions(join(app.getPath('userData'), 'game-sessions')))
   ipcMain.handle('vault:validate-steam', () => exclusiveTask(async () => { await checkGameStopped(); return validateSteamGame() }))
   ipcMain.handle('vault:open-path', async (_event, targetPath: string) => {

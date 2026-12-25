@@ -270,7 +270,7 @@ const verifyReady = async (runtime: Runtime, target: Target, context: Compatibil
   await assertGameIdle(runtime.processes)
 }
 
-export const createLaunchGuard = (runtime: Runtime = production, progress?: Progress) => createGuard<Target | null>(
+export const createLaunchGuard = (runtime: Runtime = production, progress?: Progress, status?: (value: import('../shared/launch-guard').ScanStatus | null) => void) => createGuard<Target | null>(
   async (path, resume) => {
     const result = await inspect(runtime, path, resume, progress)
     const { target } = result
@@ -316,7 +316,7 @@ export const createLaunchGuard = (runtime: Runtime = production, progress?: Prog
   async ({ target, report }, token) => {
     if (!target || !report.repair) throw new Error('当前没有可应用的清单调整。')
     return commitVerifiedModLoadout(report.repair, token, () => verifyReady(runtime, target, report.context))
-  }
+  }, status
 )
 
 export const launchGuard = createLaunchGuard()

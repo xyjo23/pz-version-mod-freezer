@@ -1,7 +1,7 @@
 import { Activity, AlertTriangle, ArrowLeft, ArrowRight, CheckCircle2, ChevronRight, FileClock, LoaderCircle, Play, RefreshCw, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { ActionResult } from '../../shared/types'
-import type { GuardStage, LaunchGuardFinding, LaunchGuardReport } from '../../shared/launch-guard'
+import type { GuardStage, ScanStatus, LaunchGuardFinding, LaunchGuardReport } from '../../shared/launch-guard'
 import type { GameSession, SessionEvidence, SessionStatus } from '../../shared/game-session'
 import { vramHistoryText, vramPressure, type VramReading, type SessionVram } from '../../shared/vram'
 import './launch-workspace.css'
@@ -120,7 +120,14 @@ const stages: Record<GuardStage, string> = {
   starting: '等待 Steam 和游戏进程'
 }
 
-function GuardProgress({ message, stage }: { message: string; stage?: GuardStage }) {
+function GuardProgress({ message, stage, scan }: { message: string; stage?: GuardStage; scan?: ScanStatus | null }) {
+  const [cancelled, setCancelled] = useState('')
+  const cancel = async () => {
+    if (!scan || scan.id === cancelled) return
+    setCancelled(scan.id)
+    try { await window.vault.guard.cancelScan?.(scan.id) }
+    catch { setCancelled('') }
+  }
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     const start = performance.now()
@@ -129,15 +136,20 @@ function GuardProgress({ message, stage }: { message: string; stage?: GuardStage
   }, [])
   return <div className="la-message la-progress" data-guard-stage={stage}>
     <LoaderCircle className="spin" />
-    <div role="status">{message}<br /><strong>{stage && stages[stage]}</strong>
+    <div role="status">{message}<br /><strong>{scan?.label ?? (stage && stages[stage])}</strong>
+      {scan?.total && scan.checked !== undefined ? <span> · {scan.checked.toLocaleString()} / {scan.total.toLocaleString()} 个文件</span> : null}
       {stage && stage !== 'starting' && stage !== 'waitingSteam' &&
         <small><br />大型版本库可能需要几分钟。连续 120 秒无进展时将取消本次检查。</small>}
     </div>
     <span>已用时 {Math.floor(seconds / 60)} 分 {seconds % 60} 秒</span>
+    {scan && window.vault.guard.cancelScan && <button className="secondary-button" disabled={cancelled === scan.id}
+      onClick={() => void cancel()}>{cancelled === scan.id ? '正在取消…' : '取消检查'}</button>}
   </div>
 }
 
 export function GuardWorkspace({ initialPath, resume, select, quick, search, label, back, sessions, mods, analysis, launched, changed, repairMods, graphics }: GuardProps) {
+  const [scan, setScan] = useState<ScanStatus | null>(null)
+  useEffect(() => window.vault.guard.onScan?.(setScan), [])
   const [stage, setStage] = useState<GuardStage>()
   useEffect(() => window.vault.guard.onStage?.(setStage), [])
   const [report, setReport] = useState<LaunchGuardReport>()
@@ -224,7 +236,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
     <section className="page-heading enter"><div><span className="eyebrow">LAUNCH CHECK</span><h1>启动守卫</h1><p>{label} · {report?.resume ? '继续 ' + report.resume + '。使用一次性菜单脚本，保留游戏内确认。' : resume && busy ? '正在核对所选世界…' : '检查范围不会指定自动读档或进服。'}</p></div>
       <button className="secondary-button" disabled={!!busy} onClick={back}><ArrowLeft />返回控制台</button></section>
     {note && <div className="la-message ok" role="status">{note}</div>}
-    {busy && <GuardProgress message={busy} stage={stage} />}
+    {busy && <GuardProgress message={busy} stage={stage} scan={scan} />}
     {error && <div className="la-message bad" role="alert">{error}</div>}
     {started && <article className="la-card"><h2>{started.ok ? '已完成启动观察' : '启动未完成'}</h2><p>{started.message}</p>
       <div className="la-row"><button className="la-main" onClick={sessions}><Activity />查看会话与诊断</button></div></article>}
@@ -283,17 +295,33 @@ export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
   useEffect(() => {
     let disposed = false
     let timer = 0
+    let loadingHistory = false
     const load = async () => {
+      if (disposed || loadingHistory) return
+      loadingHistory = true
       try {
         const history = await window.vault.sessions()
         if (!disposed) { setSessions(history); setError('') }
       } catch (e) { if (!disposed) setError(errorText(e)) }
       finally {
-        if (!disposed) { setLoading(false); timer = window.setTimeout(load, 4000) }
+        loadingHistory = false
+        if (!disposed) {
+          setLoading(false)
+          if (!document.hidden) timer = window.setTimeout(load, 4000)
+        }
       }
     }
+    const visibility = () => {
+      window.clearTimeout(timer)
+      if (!document.hidden) void load()
+    }
+    document.addEventListener('visibilitychange', visibility)
     void load()
-    return () => { disposed = true; window.clearTimeout(timer) }
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', visibility)
+    }
   }, [])
   const session = sessions.find(s => s.id === selected) ?? sessions[0]
   const diff = session?.comparison

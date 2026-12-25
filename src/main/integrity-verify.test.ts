@@ -15,7 +15,10 @@ const header = '\uFEFF"RelativePath","Length","SHA256"\r\n'
 const row = (file: string, data = 'ok') => '"' + file + '","' + Buffer.byteLength(data) + '","' + hash(data) + '"\r\n'
 
 test('有界并发与按字节分批不会跳过大文件、空文件或最后一组', () => {
-  assert.deepEqual([2, 8, 12, 16, 64].map(scanConcurrency), [4, 4, 6, 8, 8])
+  assert.deepEqual([2, 8, 12, 16, 64].map(scanConcurrency), [4, 6, 9, 12, 12])
+  assert.equal(batchEnd(0, 64, undefined, 8), 8)
+  assert.equal(batchEnd(8, 64, undefined, 8), 15)
+  assert.equal(batchEnd(63, 64, undefined, 8), 64)
   const sizes = [1, 2, 10, 1, 7, 30, ...Array(34).fill(0)].map(n => n * 1024 * 1024)
   const groups: number[] = []
   for (let i = 0; i < sizes.length;) {
