@@ -32,10 +32,15 @@ async function fixture(t, changes = {}) {
     'out/renderer/assets/index-cd91.css': '@font-face{src:url(./inter-latin-ABcd12.woff2)}',
     'out/renderer/assets/inter-latin-ABcd12.woff2': 'font',
     'node_modules/pend/package.json': '{"name":"pend"}',
-    'node_modules/pend/index.js': 'dependency'
+    'node_modules/pend/index.js': 'dependency',
+    'node_modules/buffer-crc32/package.json': '{"name":"buffer-crc32"}',
+    'node_modules/buffer-crc32/dist/index.cjs': 'fixture',
+    'node_modules/buffer-crc32/dist/index.mjs': 'fixture',
+    'node_modules/buffer-crc32/dist/index.d.cts': 'fixture',
+    'node_modules/buffer-crc32/dist/index.d.mts': 'fixture'
   }
   for (const name of Object.keys(project.dependencies)) {
-    const dependencies = name === 'yauzl' ? { pend: '~1.2.0' } : {}
+    const dependencies = name === 'yauzl' ? { pend: '~1.2.0' } : name === 'yazl' ? { 'buffer-crc32': '^1.0.0' } : {}
     files[`node_modules/${name}/package.json`] = JSON.stringify({ name, dependencies })
   }
   Object.assign(files, changes)
@@ -123,4 +128,16 @@ test('Windows inventory distinguishes unsigned previews, invalid signatures and 
   assert.throws(() => checkSignatures([valid, { ...valid, signer: 'B'.repeat(40) }, valid], false))
   assert.throws(() => checkSignatures(three(valid), true, 'B'.repeat(40)))
   assert.throws(() => checkSignatures(three({ ...valid, status: 'HashMismatch' }), false))
+})
+
+test('requires the runtime checksum module for world ZIPs and rejects unrelated entry points', async t => {
+  const { archive } = await fixture(t, {
+    'node_modules/buffer-crc32/dist/index.cjs': null,
+    'node_modules/buffer-crc32/dist/extra.mjs': 'unwanted',
+    'node_modules/pend/dist/index.cjs': 'unwanted'
+  })
+  assert.throws(() => verifyRelease(archive), error =>
+    error.message.includes('Missing: node_modules/buffer-crc32/dist/index.cjs') &&
+    error.message.includes('Unexpected: node_modules/buffer-crc32/dist/extra.mjs') &&
+    error.message.includes('Unexpected: node_modules/pend/dist/index.cjs'))
 })

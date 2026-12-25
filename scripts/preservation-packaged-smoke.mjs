@@ -20,8 +20,9 @@ const archive = path.join(base, 'release', version, 'win-unpacked', 'resources',
 const sessionLoads = process.argv.includes('--session-loads')
 const graphics = process.argv.includes('--graphics')
 const personalBackup = process.argv.includes('--personal-backup')
+const cancelGuard = process.argv.includes('--cancel-guard')
 const saveZip = process.argv.includes('--save-zip')
-if ((personalBackup || saveZip || graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
+if ((cancelGuard || personalBackup || saveZip || graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
   throw new Error('Session history smoke must run in isolation')
 }
 const qa = path.join(base, '.qa', version)
@@ -88,7 +89,7 @@ app.on('browser-window-created', (_, window) => {
   // Test a fully configured, loaded preview without showing it on the desktop.
   window.show = () => {}
   window.focus = () => {}
-  if (sessionLoads || graphics || personalBackup || saveZip) {
+  if (cancelGuard || sessionLoads || graphics || personalBackup || saveZip) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.session.webRequest.onBeforeRequest((request, callback) => {
       callback({ cancel: !/^(file|data|blob|devtools):/.test(request.url) })
@@ -269,6 +270,46 @@ const run = async () => {
   await until("location.href.includes('app.asar/out/renderer/') && typeof window.vault?.preservation?.getSaves === 'function'")
   await click('.onboarding-actions .primary-button')
   assert.ok(await js("typeof window.vault.runAction === 'undefined' && typeof window.vault.guard.launch === 'function'"))
+  if (cancelGuard) {
+    // Hold one real guard I/O request. The inert marker also prevents a
+    // launch if cancellation fails. No renderer or IPC handlers are mocked.
+    const pending = path.join(target, 'reports', 'mod-packages', 'pending.json')
+    write(pending, '{}')
+    const realStat = fs.promises.lstat
+    let unblock, waiting = false, finished = false
+    const delayed = new Promise(resolve => { unblock = resolve })
+    fs.promises.lstat = async (file, ...options) => {
+      if (file !== pending || waiting) return realStat(file, ...options)
+      waiting = true
+      await delayed
+      try { return await realStat(file, ...options) } finally { finished = true }
+    }
+    try {
+      await click('.hero-actions .launch-button')
+      for (let n = 0; n < 150 && !waiting; n++) await wait(60)
+      assert.ok(waiting)
+      await until("document.querySelector('.la-progress button')?.textContent === '取消检查'")
+      await capture('guard-cancel')
+      await click('.la-progress button')
+      await until("document.querySelector('[role=alert].la-message')?.textContent.includes('已取消')")
+      assert.equal(finished, false)
+      assert.equal(await js("!!document.querySelector('[data-guard-launch]')"), false)
+      await click('[data-workspace=guard] .la-row button:last-child')
+      await until("document.querySelector('[role=alert].la-message')?.textContent.includes('等待磁盘')")
+    } finally {
+      fs.promises.lstat = realStat
+      unblock()
+    }
+    for (let i = 0; i < 100 && !finished; i++) await wait(30)
+    assert.ok(finished)
+    await wait(150)
+    await click('[data-workspace=guard] .la-row button:last-child')
+    await until("!!document.querySelector('[data-guard-launch]:disabled') && document.body.innerText.includes('未完成的 MOD 事务')")
+    assert.equal(fs.readFileSync(pending, 'utf8'), '{}')
+    assert.equal(win.isVisible(), false)
+    console.log('CANCEL_GUARD_PACKAGED_PASS', JSON.stringify({ version, root }))
+    return
+  }
   if (sessionLoads) {
     const { exerciseSessionLoads } = await import('./session-loads-fixture.mjs')
     assert.ok(!win.isVisible())
