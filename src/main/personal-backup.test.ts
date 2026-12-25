@@ -135,6 +135,42 @@ test('personal archive spans compressed and stored blocks, restores one world in
   await assert.rejects(s.importer.apply(plan.token, true), /失效/)
 })
 
+test('restore from an offline source into a fresh library and profile, across volumes when available', async t => {
+  const s = await setup(t)
+  const archive = await s.pack()
+  const qa = path.resolve(import.meta.dirname, '../../.qa')
+  const external = path.parse(qa).root !== path.parse(s.root).root && /^[\x20-\x7e]+$/.test(qa)
+  const parent = external ? qa : s.root
+  if (external) await fs.mkdir(parent, { recursive: true })
+  assert.equal(path.relative(parent, await fs.realpath(parent)), '')
+  const manager = await fs.mkdtemp(path.join(parent, 'pz-moving-'))
+  // The setup fixture already owns the same-volume fallback.
+  if (external) t.after(async () => {
+    assert.equal(path.dirname(path.resolve(manager)), parent)
+    assert.match(path.basename(manager), /^pz-moving-[\w-]+$/)
+    assert.equal(path.relative(manager, await fs.realpath(manager)), '')
+    await fs.rm(manager, { recursive: true, force: true })
+  })
+  t.diagnostic('Archive and destination on distinct volumes: ' + ((await fs.stat(archive.path)).dev !== (await fs.stat(manager)).dev))
+  await fs.rename(path.dirname(s.opts.base), path.join(s.root, 'offline'))
+  await missing(s.home)
+  const opts = { ...s.dest, base: path.join(manager, 'fresh-user'), managerRoot: async () => manager }
+  const api = createPersonalBackup({ ...opts, snapshots: createWorldSnapshots(opts), pick: async () => archive.path })
+  const preview = await api.preview({ action: 'import' })
+  const result = await api.apply(preview!.token, true)
+  const config = JSON.parse((await read(result.path, 'metadata/freeze.json')).toString())
+  assert.equal(path.dirname(result.path), path.join(manager, 'frozen'))
+  assert.equal(config.ManagerRoot, manager)
+  assert.equal(config.GamePath, path.join(result.path, 'game'))
+  assert.equal(config.CachePath, path.join(result.path, 'cache'))
+  assert.deepEqual(config.LaunchArguments, ['-debug', '-cachedir=' + config.CachePath])
+  assert.deepEqual(await snapshotHeap(opts.base, config), heap)
+  assert.equal((await read(result.path, player)).toString(), 'player')
+  assert.equal((await read(result.path, modFile)).toString(), 'original')
+  assert.equal(result.world?.modCount, 2)
+  await missing(s.home)
+})
+
 test('export requires confirmation, a fresh preview and a new external destination', async t => {
   const s = await setup(t)
   for (const choice of [path.join(s.home, 'reserved.pzbackup'), path.join(s.root, 'wrong.zip'), 'relative.pzbackup']) {

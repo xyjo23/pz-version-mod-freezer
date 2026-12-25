@@ -1,9 +1,11 @@
 import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 import type { FreezeConfig } from '../shared/types'
 import type { PreservationApi } from '../shared/preservation'
-import type { SaveContext } from '../shared/save-center'
+import type { SaveChange, SaveContext } from '../shared/save-center'
+import type { Progress } from './personal-backup-files'
 import type { IncrementalSource, IncrementalTarget, IncrementalReceipt } from '../shared/incremental'
 import { applyIncremental, previewIncremental, rollbackIncremental } from './incremental-service'
 import { assertDedupSettled } from './dedup-service'
@@ -11,9 +13,9 @@ import { assertGameIdle } from './launch-guard-process'
 import { assertScanDrained, isScanDraining } from './scan-activity'
 import { discoverLocalMods } from './mod-resolver'
 import { resolveWorkshopSource } from './mod-download-workshop'
-import { applySaveRestore, createSaveBackup, listSaveCenter, previewSaveRestore } from './save-center'
+import { applySaveRestore, createSaveBackup, exportSaveZip, listSaveCenter, previewSaveRestore, selectedSave } from './save-center'
 import { detectSteamInstallation } from './steam-service'
-import { getSnapshot, listVersions, updateActiveManagedVersionConfig } from './vault-service'
+import { getSnapshot, listVersions, listVersionsReadOnly, updateActiveManagedVersionConfig } from './vault-service'
 
 let activeTask = false
 export const isVaultTaskActive = (): boolean => activeTask || isScanDraining()
@@ -124,7 +126,31 @@ async function refreshCount(target: IncrementalTarget, receipt: IncrementalRecei
   return warning ? { ...receipt, warning } : receipt
 }
 
-export const preservation: PreservationApi = {
+// A destination is accepted only from the native picker, never from the renderer.
+export function exportSelectedZip(target: string, saveId: string, options: {
+  base: string
+  pick(name: string): Promise<string | null>
+  run(work: (progress: Progress) => Promise<SaveChange>): Promise<SaveChange>
+}) {
+  return stoppedGame(async () => {
+    const { saves } = await resolveTarget(target)
+    const save = await selectedSave(saves, saveId)
+    const date = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
+    const file = await options.pick('PZ-' + save.name.slice(0, 96) + '-' + date + '.zip')
+    if (!file) return null
+    return options.run(async progress => {
+      const blocked = [options.base, path.join(os.homedir(), 'Zomboid')]
+      for (const version of await listVersionsReadOnly()) {
+        for (const dir of [version.freezeRoot, version.gamePath, version.cachePath, version.backupPath]) {
+          if (dir && path.isAbsolute(dir)) blocked.push(dir)
+        }
+      }
+      return exportSaveZip((await resolveTarget(target)).saves, saveId, file, blocked, checkGameStopped, progress)
+    })
+  })
+}
+
+export const preservation: Omit<PreservationApi, 'exportSaveZip'> = {
   getSaves: target => exclusiveTask(async () => listSaveCenter((await resolveTarget(target)).saves)),
   backupSave: (target, saveId) => stoppedGame(async () => createSaveBackup((await resolveTarget(target)).saves, saveId, checkGameStopped)),
   previewRestore: (target, id, mode) => exclusiveTask(async () => previewSaveRestore((await resolveTarget(target)).saves, id, mode)),

@@ -3,6 +3,9 @@ import { constants, promises as fs, type Stats } from 'node:fs'
 import path from 'node:path'
 import type { RestoreMode, SaveBackup, SaveCenter, SaveChange, SaveContext, SaveEntry, SaveRestorePreview } from '../shared/save-center'
 import { isPathWithin } from './safe-write'
+import { identity } from './dedup-files'
+import { writeSaveZip } from './save-zip'
+import type { Progress } from './personal-backup-files'
 
 // IPC supplies the current trusted context. The renderer can select only an opaque ID.
 const hash = (value: string): string => createHash('sha256').update(value).digest('hex')
@@ -78,7 +81,7 @@ const roots = async (ctx: SaveContext) => {
 type Save = SaveEntry & { folder: string }
 type Backup = SaveBackup & { folder: string; digest?: string }
 type FileRecord = { name: string; bytes: number; sha256: string }
-type Inventory = { files: FileRecord[]; directories: string[]; bytes: number; digest: string }
+export type Inventory = { files: FileRecord[]; directories: string[]; bytes: number; digest: string }
 
 export const listSaves = async (root: string, warnings: string[]): Promise<Save[]> => {
   const result: Save[] = []
@@ -319,10 +322,49 @@ const move = async (from: string, to: string): Promise<void> => {
   await fs.rename(from, to)
 }
 
-export const createSaveBackup = async (ctx: SaveContext, saveId: string, beforeCommit?: () => Promise<void>): Promise<SaveChange> => exclusively(ctx, async () => {
+export async function selectedSave(ctx: SaveContext, saveId: string) {
   const { savesRoot } = await roots(ctx)
   const save = (await listSaves(savesRoot, [])).find((item) => item.id === saveId)
   if (!save) throw new Error('当前版本中找不到选定存档，请刷新。')
+  return save
+}
+
+export const exportSaveZip = (ctx: SaveContext, saveId: string, file: string, blocked: string[],
+  check: () => Promise<void>, progress?: Progress): Promise<SaveChange> => exclusively(ctx, async () => {
+  await check()
+  const save = await selectedSave(ctx, saveId)
+  const { backupRoot, versionRoot } = await roots(ctx)
+  const protectedRoots = [ctx.cachePath, backupRoot, ...blocked,
+    ...['frozen', 'world-snapshots', '.dedup'].map(name => path.join(ctx.managerRoot, name))]
+  if (ctx.source === 'Frozen') protectedRoots.push(versionRoot)
+  if (!path.isAbsolute(file) || path.resolve(file) !== file || /^\\\\/.test(file) || !/\.zip$/i.test(file)) {
+    throw new Error('请选择本地磁盘上的新 ZIP 文件。')
+  }
+  component(path.basename(file))
+  if (path.dirname(file).split(path.sep).some(part => part.toLowerCase() === 'steamapps') || protectedRoots.some(root => {
+    const rel = path.relative(root, file)
+    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)
+  })) throw new Error('请将 ZIP 保存到游戏、存档、备份和启动器数据目录以外。')
+  let parentId: string | undefined
+  const destination = async () => {
+    await requireDir(path.dirname(file))
+    const current = identity(await fs.lstat(path.dirname(file), { bigint: true }))
+    if (parentId && current !== parentId) throw new Error('ZIP 目标目录已替换，请重新选择。')
+    parentId = current
+    await ensureAbsent(file)
+  }
+  await destination()
+  const tree = await inventory(save.folder)
+  await writeSaveZip(save, tree, file, destination, async () => {
+    await selectedSave(ctx, saveId)
+    await ensureFresh(save.folder, tree)
+    await check()
+  }, progress)
+  return { message: `已导出 ${save.mode} / ${save.name}，已回读并核对 ${tree.files.length} 个文件的 SHA-256。`, path: file }
+})
+
+export const createSaveBackup = async (ctx: SaveContext, saveId: string, beforeCommit?: () => Promise<void>): Promise<SaveChange> => exclusively(ctx, async () => {
+  const save = await selectedSave(ctx, saveId)
   const tree = await inventory(save.folder)
   const receipt = await stageReceipt(ctx, save, tree, 'manual')
   await copyChecked(save.folder, receipt.working, tree)

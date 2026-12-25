@@ -26,7 +26,7 @@ import { createWorldLibrary } from './world-library'
 import { createWorldSnapshots } from './world-snapshots'
 import { createPersonalBackup } from './personal-backup'
 import { createModRepair } from './mod-repair'
-import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, isVaultTaskActive, preservation } from './preservation-service'
+import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, exportSelectedZip, isVaultTaskActive, preservation } from './preservation-service'
 
 import { createLaunchGuard } from './launch-guard-service'
 import { isSessionRunning, listGameSessions } from './game-session'
@@ -321,6 +321,16 @@ app.whenReady().then(() => {
   ipcMain.handle('packages:install', (_, target, token, ids, trusted) => exclusiveTask(() => tasks.run('mod', '安装 MOD 包', () => packages.install(target, token, ids, trusted === true))))
   ipcMain.handle('packages:installed', (_, target) => packages.installed(target))
   ipcMain.handle('packages:change', (_, target, id, action) => exclusiveTask(() => tasks.run('mod', '变更已安装 MOD', () => packages.change(target, id, action))))
+  ipcMain.handle('preservation:exportSaveZip', (_, target, saveId) => exportSelectedZip(target, saveId, {
+    base,
+    pick: async defaultPath => {
+      const chosen = await dialog.showSaveDialog({
+        title: '导出单个世界，现有文件不会被覆盖', defaultPath, filters: [{ name: '世界存档 ZIP', extensions: ['zip'] }]
+      })
+      return chosen.canceled ? null : chosen.filePath ?? null
+    },
+    run: work => tasks.run('preservation', '导出世界 ZIP', control => work(control.progress))
+  }))
   const protection: Record<string, string> = {
     backupSave: '备份选中存档', restoreSave: '恢复存档', previewIncrement: '扫描增量来源', applyIncrement: '增量迁入 MOD', rollbackIncrement: '撤销增量迁移'
   }

@@ -97,6 +97,7 @@ const api: VaultApi = {
   preservation: {
     getSaves: (...args) => ipcRenderer.invoke('preservation:getSaves', ...args),
     backupSave: (...args) => ipcRenderer.invoke('preservation:backupSave', ...args),
+    exportSaveZip: (target, saveId) => ipcRenderer.invoke('preservation:exportSaveZip', target, saveId),
     previewRestore: (...args) => ipcRenderer.invoke('preservation:previewRestore', ...args),
     restoreSave: (...args) => ipcRenderer.invoke('preservation:restoreSave', ...args),
     previewIncrement: (...args) => ipcRenderer.invoke('preservation:previewIncrement', ...args),

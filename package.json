@@ -1,7 +1,7 @@
 {
   "name": "pz-vault-launcher",
   "productName": "Project Zomboid Vault",
-  "version": "0.36.0-preview.1",
+  "version": "0.37.0-preview.1",
   "nexusApplication": null,
   "description": "A modern desktop launcher for isolated Project Zomboid environments.",
   "main": "./out/main/index.js",
@@ -12,7 +12,7 @@
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit",
     "test:share": "node --experimental-strip-types --test src/main/share-package-format.test.ts src/main/share-package-fingerprint.test.ts src/main/share-package-match.test.ts src/main/share-package-roundtrip.test.ts",
-    "test:launch": "tsx --test src/main/game-identity.test.ts src/main/launch-arguments.test.ts src/main/launch-monitor.test.ts src/main/game-session.test.ts src/main/launch-guard-policy.test.ts src/main/runtime-settings.test.ts src/main/graphics-settings.test.ts src/main/vram-probe.test.ts src/main/world-library.test.ts src/renderer/src/world-home.test.ts src/main/integrity-verify.test.ts",
+    "test:launch": "tsx --test src/main/game-identity.test.ts src/main/launch-arguments.test.ts src/main/launch-monitor.test.ts src/main/game-session.test.ts src/main/launch-guard-policy.test.ts src/main/runtime-settings.test.ts src/main/graphics-settings.test.ts src/main/vram-probe.test.ts src/main/overlay-layout.test.ts src/main/world-library.test.ts src/renderer/src/world-home.test.ts src/main/integrity-verify.test.ts",
     "test:downloads": "tsx --test src/main/mod-download-service.test.ts src/main/mod-download-steam.test.ts src/main/mod-download-steam-client.test.ts src/main/mod-download-nexus.test.ts src/main/mod-download-nexus-flow.test.ts src/main/mod-download-sso.test.ts src/main/mod-download-plan.test.ts src/main/mod-package-archive.test.ts src/main/mod-package-service.test.ts src/main/workshop-browse.test.ts src/main/workshop-impact.test.ts src/main/workshop-updates.test.ts src/renderer/src/download-queue.test.ts",
     "test:p2:e2e": "electron scripts/preservation-packaged-smoke.mjs --library",
     "test:guard:e2e": "set NODE_OPTIONS=--import tsx&& electron scripts/launch-guard-fixture-e2e.ts",
@@ -44,6 +44,7 @@
     "test:graphics:fixture": "electron scripts/preservation-packaged-smoke.mjs --graphics",
     "test:themes:fixture": "electron scripts/preservation-packaged-smoke.mjs --themes",
     "test:snapshots": "tsx --test src/main/world-snapshots.test.ts src/main/personal-backup.test.ts",
+    "test:zip:fixture": "electron scripts/preservation-packaged-smoke.mjs --save-zip",
     "test:personal:fixture": "electron scripts/preservation-packaged-smoke.mjs --personal-backup",
     "test:snapshots:fixture": "electron scripts/preservation-packaged-smoke.mjs --snapshots",
     "test:mod-repair": "tsx --test src/main/mod-repair.test.ts",
@@ -73,7 +74,8 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "ws": "^8.23.4",
-    "yauzl": "^3.4.0"
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
@@ -88,8 +90,7 @@
     "electron-vite": "^2.3.0",
     "tsx": "^4.23.15",
     "typescript": "^5.7.2",
-    "vite": "^5.4.11",
-    "yazl": "^3.3.1"
+    "vite": "^5.4.11"
   },
   "build": {
     "appId": "com.pzvault.launcher",

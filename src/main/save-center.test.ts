@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { buffer } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
+import { openPromise } from 'yauzl'
 import type { SaveContext } from '../shared/save-center'
-import { applySaveRestore, createSaveBackup, listSaveCenter, previewSaveRestore } from './save-center'
+import { applySaveRestore, createSaveBackup, exportSaveZip, listSaveCenter, previewSaveRestore } from './save-center'
 
 const inside = (folder: string): string => path.join(folder, 'Saves', 'Sandbox', '我的世界')
 
@@ -33,6 +35,228 @@ const fixture = async (t: TestContext) => {
   }
   return { ctx, save, player, other, backup, select }
 }
+
+const zipFixture = async (t: TestContext) => {
+  const source = await fixture(t)
+  const id = await source.select()
+  const dir = path.join(source.ctx.managerRoot, '自选目录')
+  const file = path.join(dir, '单世界另存.zip')
+  await fs.mkdir(dir)
+  const write = (dest = file, check = async () => {}) => exportSaveZip(source.ctx, id, dest, [], check)
+  return { ...source, id, dir, file, write }
+}
+
+test('ZIP streams one selected world under its mode, including empty files and directories without adding snapshot history', async t => {
+  const { ctx, save, player, other, file, dir, id } = await zipFixture(t)
+  await fs.writeFile(path.join(save, '空.txt'), '')
+  const stages = new Set<string>()
+  const result = await exportSaveZip(ctx, id, file, [], async () => {}, step => { stages.add(step.phase) })
+  assert.equal(result.path, file)
+  assert.equal(stages.size, 2)
+  assert.deepEqual(await fs.readdir(dir), [path.basename(file)])
+  const zip = await openPromise(file, { autoClose: false, lazyEntries: true, strictFileNames: true })
+  try {
+    const names: string[] = []
+    for await (const entry of zip.eachEntry()) {
+      assert.ok(entry.fileName.startsWith('Saves/Sandbox/我的世界/'))
+      const name = entry.fileName.slice('Saves/Sandbox/我的世界/'.length)
+      names.push(name)
+      if (!name.endsWith('/')) assert.deepEqual(await buffer(await zip.openReadStreamPromise(entry)), await fs.readFile(path.join(save, name)))
+    }
+    assert.deepEqual(names, ['chunks/', 'chunks/empty/', 'chunks/world.bin', 'players.db', '空.txt'])
+  } finally { zip.close() }
+  assert.equal((await listSaveCenter(ctx)).backups.length, 0)
+  assert.equal(await fs.readFile(player, 'utf8'), 'old player')
+  assert.equal(await fs.readFile(path.join(other, 'players.db'), 'utf8'), 'unrelated')
+})
+
+test('ZIP refuses redirected destinations, protected roots, wrong suffixes, stale save IDs and path traversal', async t => {
+  const { ctx, save, other, dir, file, write, id } = await zipFixture(t)
+  for (const pathName of [save, other, ctx.cachePath, path.join(ctx.managerRoot, 'save-backups'), path.join(dir, 'steamapps')]) {
+    await assert.rejects(write(path.join(pathName, 'test.zip')), /目录以外/)
+  }
+  await assert.rejects(exportSaveZip(ctx, id, file, [dir], async () => {}), /目录以外/)
+  await assert.rejects(write(file + '.exe'), /新 ZIP/)
+  await assert.rejects(write('relative.zip'), /新 ZIP/)
+  await assert.rejects(write(dir + path.sep + '..' + path.sep + 'other.zip'), /新 ZIP/)
+  await assert.rejects(write(path.join(dir, 'NUL.zip')), /不安全/)
+  const junction = path.join(dir, 'redirect')
+  await fs.symlink(other, junction, 'junction')
+  await assert.rejects(write(path.join(junction, 'test.zip')), /链接/)
+  await fs.unlink(junction)
+  await fs.rename(save, save + '-moved')
+  await fs.mkdir(save)
+  await assert.rejects(write(), /找不到/)
+  assert.deepEqual(await fs.readdir(dir), [])
+  assert.deepEqual(await fs.readdir(other), ['players.db'])
+})
+
+test('ZIP stops on linked content, exhausted space and game activity at either boundary', async t => {
+  const { other, save, player, file, dir, write } = await zipFixture(t)
+  const alias = path.join(save, 'alias')
+  await fs.link(path.join(other, 'players.db'), alias)
+  await assert.rejects(write(), /链接/)
+  await fs.unlink(alias)
+  await fs.symlink(other, alias, 'junction')
+  await assert.rejects(write(), /链接/)
+  await fs.unlink(alias)
+  for (const boundary of [1, 2]) {
+    let count = 0
+    await assert.rejects(write(file, async () => {
+      if (++count === boundary) throw new Error('游戏已启动')
+    }), /游戏已启动/)
+    assert.equal(count, boundary)
+  }
+  t.mock.method(fs, 'statfs', async () => ({ bsize: 4096, bavail: 1 }))
+  await assert.rejects(write(), /空间不足/)
+  assert.deepEqual(await fs.readdir(dir), [])
+  assert.equal(await fs.readFile(player, 'utf8'), 'old player')
+})
+
+test('ZIP does not commit a changed source or clobber a destination created during publication', async t => {
+  const { dir, file, player, write } = await zipFixture(t)
+  const statfs = fs.statfs
+  const change = t.mock.method(fs, 'statfs', async (dir: string) => {
+    await fs.writeFile(player, 'new player')
+    return statfs(dir)
+  })
+  await assert.rejects(write(), /摘要校验失败/)
+  assert.deepEqual(await fs.readdir(dir), [])
+  assert.equal(await fs.readFile(player, 'utf8'), 'new player')
+  change.mock.restore()
+  const link = fs.link
+  t.mock.method(fs, 'link', async (src: string, dest: string) => {
+    await fs.writeFile(dest, 'other existing data', { flag: 'wx' })
+    return link(src, dest)
+  })
+  await assert.rejects(write(), /拒绝覆盖/)
+  await assert.rejects(write(), /拒绝覆盖/)
+  assert.equal(await fs.readFile(file, 'utf8'), 'other existing data')
+  assert.deepEqual(await fs.readdir(dir), [path.basename(file)])
+})
+
+test('a read error during ZIP compression closes the output and removes staging without altering the changed source', async t => {
+  const { dir, player, write } = await zipFixture(t)
+  const statfs = fs.statfs
+  t.mock.method(fs, 'statfs', async (dir: string) => {
+    await fs.writeFile(player, 'different length')
+    return statfs(dir)
+  })
+  await assert.rejects(write(), /导出期间/)
+  assert.deepEqual(await fs.readdir(dir), [])
+  assert.equal(await fs.readFile(player, 'utf8'), 'different length')
+})
+
+test('ZIP handles removable storage without links and removes failed copies only', async t => {
+  const { dir, file, write } = await zipFixture(t)
+  t.mock.method(fs, 'link', async () => { throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' }) })
+  const lstat = fs.lstat
+  let damaged = false
+  const corrupt = t.mock.method(fs, 'lstat', async (target: string, options: { bigint: true }) => {
+    if (!damaged && target === file && (await lstat(target).catch(() => null))?.isFile()) {
+      damaged = true
+      await fs.truncate(file, 3)
+    }
+    return lstat(target, options)
+  })
+  await assert.rejects(write())
+  assert.ok(damaged)
+  assert.deepEqual(await fs.readdir(dir), [])
+  corrupt.mock.restore()
+  await write()
+  assert.deepEqual(await fs.readdir(dir), [path.basename(file)])
+  assert.ok((await fs.stat(file)).size > 100)
+})
+
+test('ZIP propagates a real output stream failure during compression and closes staging', async t => {
+  const { dir, player, write } = await zipFixture(t)
+  const open = fs.open
+  let injected = false
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args)
+    if (String(args[0]).endsWith('.partial')) {
+      const output = handle.createWriteStream.bind(handle)
+      t.mock.method(handle, 'createWriteStream', (options: Parameters<typeof output>[0]) => {
+        const stream = output(options)
+        stream.once('pipe', () => setImmediate(() => {
+          injected = true
+          stream.destroy(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }))
+        }))
+        return stream
+      })
+    }
+    return handle
+  })
+  await assert.rejects(write(), { code: 'ENOSPC' })
+  assert.ok(injected)
+  assert.deepEqual(await fs.readdir(dir), [])
+  assert.equal(await fs.readFile(player, 'utf8'), 'old player')
+})
+
+test('ZIP detects late changes in a nested source directory even during the last game-state check', async t => {
+  const { dir, save, file, write } = await zipFixture(t)
+  let checks = 0
+  const addition = path.join(save, 'chunks', 'empty', 'later.bin')
+  await assert.rejects(write(file, async () => {
+    if (++checks === 2) await fs.writeFile(addition, 'created after scan')
+  }), /变化/)
+  assert.deepEqual(await fs.readdir(dir), [])
+  assert.equal(await fs.readFile(addition, 'utf8'), 'created after scan')
+})
+
+test('ZIP fallback must not remove a file that replaced its exclusive copy before verification', async t => {
+  const { dir, file, write } = await zipFixture(t)
+  t.mock.method(fs, 'link', async () => { throw Object.assign(new Error('unsupported'), { code: 'ENOTSUP' }) })
+  const lstat = fs.lstat
+  let swapped = false
+  t.mock.method(fs, 'lstat', async (target: string, options: { bigint: true }) => {
+    if (!swapped && target === file && (await lstat(target).catch(() => null))?.isFile()) {
+      swapped = true
+      await fs.rename(file, file + '.away')
+      await fs.writeFile(file, 'another owner', { flag: 'wx' })
+    }
+    return lstat(target, options)
+  })
+  await assert.rejects(write())
+  assert.ok(swapped)
+  assert.equal(await fs.readFile(file, 'utf8'), 'another owner')
+  assert.equal((await fs.readdir(dir)).some(name => name.endsWith('.partial')), false)
+})
+
+test('ZIP retains unrelated files substituted at the staging path or after publication', async t => {
+  const { dir, file, write } = await zipFixture(t)
+  let checks = 0
+  let temporary = ''
+  await assert.rejects(write(file, async () => {
+    if (++checks !== 2) return
+    temporary = path.join(dir, (await fs.readdir(dir)).find(name => name.endsWith('.partial'))!)
+    await fs.rename(temporary, temporary + '.moved')
+    await fs.writeFile(temporary, 'keep staging replacement', { flag: 'wx' })
+  }), /变化/)
+  assert.equal(await fs.readFile(temporary, 'utf8'), 'keep staging replacement')
+  await assert.rejects(fs.lstat(file), { code: 'ENOENT' })
+  const link = fs.link
+  t.mock.method(fs, 'link', async (source: string, target: string) => {
+    await link(source, target)
+    await fs.unlink(target)
+    await fs.writeFile(target, 'keep target replacement', { flag: 'wx' })
+  })
+  await assert.rejects(write(), /变化/)
+  assert.equal(await fs.readFile(file, 'utf8'), 'keep target replacement')
+  assert.deepEqual((await fs.readdir(dir)).filter(name => name.endsWith('.partial')), [path.basename(temporary)])
+})
+
+test('ZIP rejects source file replacement with identical contents at the game-state check', async t => {
+  const { dir, player, file, write, ctx, save } = await zipFixture(t)
+  let checks = 0
+  await assert.rejects(write(file, async () => {
+    if (++checks !== 2) return
+    await fs.rename(player, path.join(ctx.managerRoot, 'moved-player'))
+    await fs.writeFile(path.join(save, 'players.db'), 'old player')
+  }), /变化/)
+  assert.deepEqual(await fs.readdir(dir), [])
+  assert.equal(await fs.readFile(player, 'utf8'), 'old player')
+})
 
 test('late launch blocks save replacement before the original is moved', async (t) => {
   const { ctx, player, backup } = await fixture(t)

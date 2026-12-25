@@ -1,4 +1,4 @@
-import { Archive, Check, ChevronRight, FolderOpen, History, LoaderCircle, RefreshCw, RotateCcw, Search, ShieldCheck } from 'lucide-react'
+import { Archive, Check, ChevronRight, FileArchive, FolderOpen, History, LoaderCircle, RefreshCw, RotateCcw, Search, ShieldCheck } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { FreezeVersionSummary } from '../../shared/types'
 import type { SaveCenter, SaveRestorePreview, RestoreMode } from '../../shared/save-center'
@@ -79,6 +79,11 @@ export function SaveWorkspace({ target, label, changed, cache, legacy, scope, in
     await load()
     return saved.message + '\n' + saved.path
   })
+  const exportZip = () => run('请选择新文件名，导出和校验期间请保持游戏关闭。可在任务中心查看进度。', async () => {
+    if (!current) throw new Error('请先选择要导出的存档。')
+    const result = await window.vault.preservation.exportSaveZip(target, current.id)
+    if (result) return result.message + '\n' + result.path
+  })
   const inspect = (id: string, mode: RestoreMode) => run('正在核对备份内容和目标差异…', async () => {
     setConfirmed(false)
     setPreview(undefined)
@@ -122,8 +127,11 @@ export function SaveWorkspace({ target, label, changed, cache, legacy, scope, in
           <button className="pv-link" disabled={busy} onClick={() => route('analysis', current.contextPath!)}>分析与档案</button>
           <button className="pv-link" disabled={busy} onClick={() => route('guard', current.contextPath!)}>启动检查</button>
         </div> : <p>此世界没有独立的 mods.txt，无法选择其 MOD 清单。</p>)}
-        <button className="pv-primary" disabled={!current || busy} onClick={backup}><Archive />备份选中存档</button>
-        <p>仅备份所选世界，逐个校验文件。请先退出游戏。Steam 和外部版本仅可备份。</p>
+        <div className="pv-actions">
+          <button className="pv-primary" disabled={!current || busy} onClick={backup}><Archive />备份选中存档</button>
+          <button className="pv-link" data-export-save-zip disabled={!current || busy} onClick={exportZip}><FileArchive />导出世界 ZIP</button>
+        </div>
+        <p>请先退出游戏。备份历史支持恢复到受管冻结版。ZIP 仅含所选世界，不含游戏和 MOD 文件，需手动解压。存档可能包含个人信息，请妥善保管。</p>
         <div className="pv-actions">{cache && <button className="pv-link" disabled={busy} onClick={() => open(cache + '\\Saves')}><FolderOpen />存档目录</button>}
           {center && <button className="pv-link" disabled={busy} onClick={() => open(center.backupRoot)}><FolderOpen />备份目录</button>}</div>
       </article>

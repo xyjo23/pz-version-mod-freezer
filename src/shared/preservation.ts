@@ -5,6 +5,7 @@ import type { IncrementalPreview, IncrementalReceipt } from './incremental'
 export type PreservationApi = {
   getSaves(target: string): Promise<SaveCenter>
   backupSave(target: string, saveId: string): Promise<SaveChange>
+  exportSaveZip(target: string, saveId: string): Promise<SaveChange | null>
   previewRestore(target: string, backupId: string, mode: RestoreMode): Promise<SaveRestorePreview>
   restoreSave(target: string, backupId: string, mode: RestoreMode, token: string): Promise<SaveChange>
   previewIncrement(target: string, sourceId: string | null): Promise<IncrementalPreview>

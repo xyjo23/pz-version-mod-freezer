@@ -1,4 +1,5 @@
 import { BrowserWindow, screen } from 'electron'
+import { overlayLayout, needsOverlayMove } from './overlay-layout'
 import { liveSession } from './game-session'
 import { liveVramWarning, sustainedVramMs } from '../shared/vram'
 
@@ -33,12 +34,14 @@ export function createGameOverlay(sessionNow = liveSession) {
     const stage = !session ? '浮窗预览' : session.worldSeen ? '已进入世界' : session.menuSeen ? '已到达菜单' :
       session.status === 'starting' ? '正在启动' : '游戏运行中'
     const primary = screen.getPrimaryDisplay()
-    const display = preferSecondary ? screen.getAllDisplays().find(d => d.id !== primary.id) ?? primary : primary
-    const { x, y, width } = display.workArea
+    const layout = overlayLayout(primary, screen.getAllDisplays(), preferSecondary)
+    if (!layout) { clearPreview(); hide(); return }
+    const { bounds } = layout
+    if (window && !window.isDestroyed() && needsOverlayMove(window.getBounds(), bounds)) window.setBounds(bounds)
     const warning = liveVramWarning(session?.vram)
       ? (session?.vram?.pressure?.currentMs ?? 0) >= sustainedVramMs ? '整卡持续紧张' : '整卡显存紧张'
       : ''
-    const key = [stage, session?.id, previewId, display.id, x, y, width, warning].join('/')
+    const key = [stage, session?.id, previewId, warning].join('/')
     if (window && !window.isDestroyed() && previous === key) {
       // Windows can clear topmost when an inactive window is first shown,
       // or on a display mode transition. Restore it without stealing focus.
@@ -47,7 +50,7 @@ export function createGameOverlay(sessionNow = liveSession) {
     }
     if (!window || window.isDestroyed()) {
       window = new BrowserWindow({
-        width: 244, height: 54, x: x + width - 264, y: y + 22, frame: false, focusable: false, show: false,
+        ...bounds, frame: false, focusable: false, show: false,
         alwaysOnTop: true, skipTaskbar: true, resizable: false, movable: false, backgroundColor: '#111913', opacity: 0.94,
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
       })
@@ -55,8 +58,6 @@ export function createGameOverlay(sessionNow = liveSession) {
       window.setAlwaysOnTop(true, 'pop-up-menu')
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       window.webContents.on('will-navigate', event => event.preventDefault())
-    } else {
-      window.setPosition(x + width - 264, y + 22)
     }
     const start = session ? Date.parse(session.startedAt) : Date.now() - 625000
     const markup = '<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'">' +
@@ -68,6 +69,8 @@ export function createGameOverlay(sessionNow = liveSession) {
     previous = key
     void current.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(markup)).then(() => {
       if (window !== current || previous !== key || current.isDestroyed()) return
+      // Windows can adjust bounds after crossing a monitor DPI boundary.
+      if (needsOverlayMove(current.getBounds(), bounds)) current.setBounds(bounds)
       current.showInactive()
       if (!current.isAlwaysOnTop()) current.setAlwaysOnTop(true, 'pop-up-menu')
       current.moveTop()

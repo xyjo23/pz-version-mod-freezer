@@ -20,7 +20,8 @@ const archive = path.join(base, 'release', version, 'win-unpacked', 'resources',
 const sessionLoads = process.argv.includes('--session-loads')
 const graphics = process.argv.includes('--graphics')
 const personalBackup = process.argv.includes('--personal-backup')
-if ((personalBackup || graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
+const saveZip = process.argv.includes('--save-zip')
+if ((personalBackup || saveZip || graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
   throw new Error('Session history smoke must run in isolation')
 }
 const qa = path.join(base, '.qa', version)
@@ -87,7 +88,7 @@ app.on('browser-window-created', (_, window) => {
   // Test a fully configured, loaded preview without showing it on the desktop.
   window.show = () => {}
   window.focus = () => {}
-  if (sessionLoads || graphics || personalBackup) {
+  if (sessionLoads || graphics || personalBackup || saveZip) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.session.webRequest.onBeforeRequest((request, callback) => {
       callback({ cancel: !/^(file|data|blob|devtools):/.test(request.url) })
@@ -276,6 +277,39 @@ const run = async () => {
     const checks = await exerciseSessionLoads({ js, click, until, capture, root, user, write })
     assert.ok(!win.isVisible())
     console.log('SESSION_LOADS_PACKAGED_PASS', JSON.stringify({ version, hash, root, ...checks }))
+    return
+  }
+  if (saveZip) {
+    assert.ok(!win.isVisible())
+    const file = path.join(root, 'World 另存.zip')
+    const originalPicker = dialog.showSaveDialog
+    let calls = 0
+    try {
+      dialog.showSaveDialog = async options => {
+        assert.match(options.defaultPath, /^PZ-Demo-.*\.zip$/)
+        return ++calls === 1 ? { canceled: true } : { canceled: false, filePath: file }
+      }
+      await click('.console-version-tools button')
+      await click('[data-export-save-zip]')
+      await until("!!document.querySelector('[data-export-save-zip]:enabled')")
+      assert.equal(calls, 1)
+      assert.ok(!fs.existsSync(file))
+      await click('[data-export-save-zip]')
+      await success()
+      assert.equal(calls, 2)
+      assert.ok(await js("document.querySelector('.pv-info.done').textContent.includes('World 另存.zip')"))
+      assert.ok(!await js("!!document.querySelector('.pv-backup')"))
+      await capture('world-zip')
+      const digest = () => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+      const hash = digest()
+      await click('[data-export-save-zip]')
+      await until("document.querySelector('.pv-info.failure')?.textContent.includes('拒绝覆盖')")
+      assert.equal(calls, 3)
+      assert.equal(digest(), hash)
+      assert.equal(fs.readFileSync(player, 'utf8'), 'original')
+      assert.ok(!win.isVisible())
+      console.log('SAVE_ZIP_PACKAGED_PASS', JSON.stringify({ version, root, hash, cancelled: true, noOverwrite: true }))
+    } finally { dialog.showSaveDialog = originalPicker }
     return
   }
   if (personalBackup) {

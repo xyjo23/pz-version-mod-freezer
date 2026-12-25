@@ -137,7 +137,7 @@ export const installBrowserPreviewApi = (): void => {
           blocker: i === 2 ? '目标已有同名 MOD' : null, requires: i === 1 ? ['SampleMod0'] : [], incompatible: []
         })) : []
       }),
-      backupSave: previewOnly, restoreSave: previewOnly, applyIncrement: previewOnly, rollbackIncrement: previewOnly
+      backupSave: previewOnly, exportSaveZip: previewOnly, restoreSave: previewOnly, applyIncrement: previewOnly, rollbackIncrement: previewOnly
     },
     getSnapshot: async () => previewSnapshot,
     detectSteam: async () => ({ detected: true, issue: null, steamPath: 'E:\\apps\\games', libraryPath: 'E:\\apps\\games', manifestPath: 'E:\\apps\\games\\steamapps\\appmanifest_108600.acf', gamePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid', executablePath: 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid\\ProjectZomboid64.exe', workshopPath: 'E:\\apps\\games\\steamapps\\workshop\\content\\108600', cachePath: 'C:\\Users\\victor\\Zomboid', version: '42.22.2', fullVersion: '42.22.2 3d39148846', revision: '3d39148846', gameJarSha256: 'PREVIEW', identityStatus: 'verified', cachedVersion: '42.22.2', cachedRevision: '3d39148846', buildId: '26486631', installedAt: new Date(Date.now() - 86400000 * 4).toISOString(), workshopProjectCount: 154 }),
