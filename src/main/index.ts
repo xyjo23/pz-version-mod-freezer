@@ -5,7 +5,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, shell
 import { createRuntimeSettings } from './runtime-settings'
 import { createGraphicsSettings } from './graphics-settings'
 import { launcherRendering } from './launcher-rendering'
-import { nexusApplication, version } from '../../package.json'
+import { version } from '../../package.json'
 import { createLauncherUpdate } from './launcher-update'
 import { createGameOverlay } from './game-overlay'
 import { createTaskCenter } from './task-center'
@@ -38,6 +38,8 @@ import { applyModLoadout, applyModProfile, compareModProfile, createModProfile, 
 import { createSharePackage, inspectSharePackage, installSharePackage } from './share-package-service'
 import { detectSteamInstallation, validateSteamGame, workshopLocations } from './steam-service'
 import { activateSteam, activateVersion, chooseManagerRoot, getSnapshot, importVersion, listCurrentMods, listVersions, listVersionsReadOnly, openLogs } from './vault-service'
+
+declare const __NEXUS_APPLICATION__: string | null
 
 const rendering = launcherRendering(app.getPath('userData'), () => app.disableHardwareAcceleration(), app.isReady())
 let mainWindow: BrowserWindow | null = null
@@ -172,7 +174,7 @@ app.whenReady().then(() => {
   ipcMain.handle('runtime:apply', (_, target, revision, change) => exclusiveTask(() => runtime.apply(target, revision, change)))
   const { api: downloads, packageFor, lookupWorkshopId, lookupWorkshopModIds } = createModDownloads({
     workshopRequest: (url, options) => net.fetch(url, { ...options, credentials: 'omit', redirect: 'error' }),
-    nexusApplication,
+    nexusApplication: __NEXUS_APPLICATION__,
     root: base, steam: async () => ({ ...await workshopLocations(), ...await workshopClientContext() }),
     readNxm: () => clipboard.readText(), openExternal: url => shell.openExternal(url),
     pickZip: async () => {

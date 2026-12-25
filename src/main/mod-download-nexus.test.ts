@@ -203,6 +203,46 @@ test('不跟随 API 重定向，拒绝非官方镜像、非预期格式、尺寸
   await assert.rejects(nexusAccess(async () => new Response(key), key), error => !secret.test(String(error)))
 })
 
+test('仅在收到文件流之前自动切换官方备用镜像，去重并最多尝试三个地址', async () => {
+  const { request, state, load, calls } = upstream()
+  const [file] = await findNexusDownloads('77', request, key)
+  const mirrors = [mirror, mirror, 'https://evil.invalid/', ...['b', 'c', 'd'].map(id => 'https://' + id + '.nexus-cdn.com/x.zip')]
+  state.link = () => json(mirrors.map(URI => ({ URI })))
+  let count = 0
+  state.binary = () => {
+    count++
+    if (count === 1) throw new Error('private-nxm')
+    if (count === 2) return new Response(null, { status: 503 })
+    return new Response(zip)
+  }
+  assert.deepEqual(Buffer.from(await (await load(file.asset!)).arrayBuffer()), zip)
+  assert.equal(count, 3)
+  const cdn = calls.filter(c => c.url.hostname !== 'api.nexusmods.com')
+  assert.deepEqual(cdn.map(c => c.url.hostname), ['files.nexus-cdn.com', 'b.nexus-cdn.com', 'c.nexus-cdn.com'])
+  assert.ok(cdn.every(c => !new Headers(c.init.headers).has('apikey')))
+  count = 0
+  state.binary = () => { count++; return new Response(null, { status: 502 }) }
+  await assert.rejects(load(file.asset!), /镜像暂时不可用/)
+  assert.equal(count, 3)
+})
+
+test('镜像拒绝授权、限流、越界跳转、响应无效和主动取消均停止尝试', async () => {
+  const { request, state } = upstream()
+  const [file] = await findNexusDownloads('77', request, key)
+  state.link = () => json([{ URI: mirror }, { URI: 'https://b.nexus-cdn.com/other' }])
+  const controller = new AbortController()
+  for (const response of [
+    () => new Response(null, { status: 403 }), () => new Response(null, { status: 429 }),
+    () => redirect('https://example.invalid/'), () => new Response(zip, { headers: { 'content-length': '1' } }),
+    () => { controller.abort(); throw new Error('unexpected') }
+  ]) {
+    let count = 0
+    state.binary = () => { count++; return response() }
+    await assert.rejects(openNexusAsset(request, file.asset!, controller.signal, 0, key))
+    assert.equal(count, 1)
+  }
+})
+
 test('普通账号逐文件确认、授权过期与被拒、重新授权复用任务、下载后校验并读取 ZIP', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-nexus-guided-'))
   t.after(async () => {

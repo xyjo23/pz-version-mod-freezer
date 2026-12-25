@@ -5,7 +5,8 @@ import { installedWorkshop, refreshSteamEntry } from './mod-download-steam'
 import { checkWorkshopUpdates } from './workshop-updates'
 import { browseWorkshop, workshopCover, workshopRequired, type WorkshopResult } from './workshop-browse'
 import { authorizeNexus, hasNexusApplication, type SocketFactory } from './mod-download-sso'
-import { assertNexusReady, clearNexusAuthorizations, findNexusDownloads, nexusAccess, openNexusAsset } from './mod-download-nexus'
+import { assertNexusReady, clearNexusAuthorizations, findNexusDownloads, NexusAccountRejected,
+  nexusAccess, nexusRequirement, openNexusAsset } from './mod-download-nexus'
 import type { DownloadApi, DownloadCommand, DownloadTask, NexusAccess } from '../shared/mod-download'
 import { checkedDirectory, inspectPath, readRegularFile } from './incremental-files'
 import { atomicWriteJsonIfChanged } from './safe-write'
@@ -76,6 +77,7 @@ function decodeJob(raw: Buffer, id: string): Job {
     throw new DownloadError('下载记录不完整。')
   }
   if (task.source !== 'Local') assetFor({ task, expected })
+  delete task.nexusRequired
   return { task, expected }
 }
 
@@ -91,6 +93,7 @@ export function createModDownloads(options: Options) {
   const finished = (job: Job) => path.join(folder(job), 'package.zip')
   const partial = (job: Job) => path.join(folder(job), 'package.part')
   let nexusKey: string | undefined
+  let suspendingNexus = false
   let sso: AbortController | undefined
   let access: NexusAccess = 'unconfigured'
   let initialized: Promise<void> | undefined
@@ -297,9 +300,11 @@ export function createModDownloads(options: Options) {
       worker.controller.signal.throwIfAborted()
       await commit(job)
     } catch (error) {
+      const rejected = error instanceof NexusAccountRejected
+      if (rejected && !worker.stop) rejectAccount()
       if (worker.stop === 'cancel') await removePart(job)
       await publish(job, {
-        status: worker.stop === 'cancel' ? 'cancelled' : worker.stop === 'pause' ? 'paused' : 'failed',
+        status: worker.stop === 'cancel' ? 'cancelled' : worker.stop === 'pause' || rejected ? 'paused' : 'failed',
         error: worker.stop ? null : problem(error)
       })
     }
@@ -307,7 +312,8 @@ export function createModDownloads(options: Options) {
 
   function pump() {
     if (current) return
-    const job = [...jobs.values()].find(item => item.task.status === 'queued')
+    const job = [...jobs.values()].find(item => item.task.status === 'queued' &&
+      (item.task.source !== 'Nexus' || !!nexusKey && !suspendingNexus))
     if (!job) return
     const worker: Worker = { job, controller: new AbortController(), done: Promise.resolve() }
     current = worker
@@ -372,7 +378,35 @@ export function createModDownloads(options: Options) {
     clearNexusAuthorizations()
     for (const [id, result] of results) if (result.item.source === 'Nexus') results.delete(id)
   }
+  // A rejected account validation is distinct from one rejected file grant.
+  // Invalidate immediately, then drain through the existing queue of commands.
+  // A worker must not await that queue: pause/cancel may already be waiting for it.
+  function rejectAccount() {
+    if (!nexusKey) return
+    forgetNexus()
+    suspendingNexus = true
+    void serial(async () => {
+      try { await pauseNexusJobs() }
+      finally { suspendingNexus = false; pump() }
+    }).catch(() => { /* Affected records already carry the local write failure. */ })
+  }
+  async function pauseNexusJobs() {
+    let failed = false
+    for (const job of jobs.values()) {
+      if (job.task.source !== 'Nexus' || job.task.status !== 'queued') continue
+      try { await change(job.task.id, 'pause') }
+      catch {
+        // Never let a pending job run on a later account, even if storage fails.
+        job.task.status = 'paused'
+        job.task.error = '无法更新暂停记录，请检查目录权限。'
+        failed = true
+      }
+    }
+    if (current?.job.task.source === 'Nexus' && current.job.task.status === 'downloading') await change(current.job.task.id, 'pause')
+    if (failed) throw new DownloadError('授权已清除，部分暂停记录无法写入。')
+  }
   async function connectAccount(key: string, signal?: AbortSignal) {
+    if (suspendingNexus) throw new DownloadError('正在暂停原账号的任务，请稍后重新连接。')
     if (typeof key !== 'string' || !/^[!-~]{12,1024}$/.test(key)) throw new DownloadError('请输入有效的 Nexus API Key。')
     if (signal?.aborted) throw new DownloadError('本次 Nexus 登录已取消。')
     if (access !== 'unconfigured') throw new DownloadError('请先断开当前 Nexus 账号。')
@@ -419,11 +453,7 @@ export function createModDownloads(options: Options) {
     disconnectNexus: () => serial(async () => {
       sso?.abort()
       forgetNexus()
-      // Pause waiting tasks first so finishing an abort cannot activate the next one.
-      for (const job of jobs.values()) {
-        if (job.task.source === 'Nexus' && job.task.status === 'queued') await change(job.task.id, 'pause')
-      }
-      if (current?.job.task.source === 'Nexus' && current.job.task.status === 'downloading') await change(current.job.task.id, 'pause')
+      await pauseNexusJobs()
     }),
     nexusLink: expectedEntryId => serial(async () => {
       if (!nexusKey) throw new DownloadError('请先连接 Nexus 账号。')
@@ -440,6 +470,7 @@ export function createModDownloads(options: Options) {
       try {
         return remember(await findNexusDownloads(link, request, nexusKey, expected))
       } catch (error) {
+        if (error instanceof NexusAccountRejected) rejectAccount()
         if (error instanceof DownloadError) throw error
         throw new DownloadError('无法核对 NXM 授权，请重新获取链接。')
       }
@@ -448,6 +479,7 @@ export function createModDownloads(options: Options) {
       const search = async () => {
         try { return remember(await findDownloads(source, query, source === 'Steam' ? publicWorkshop : request, options.steam, nexusKey)) }
         catch (error) {
+          if (error instanceof NexusAccountRejected) rejectAccount()
           throw new DownloadError(error instanceof DownloadError ? error.message : '无法读取来源，请检查链接、网络和来源状态。')
         }
       }
@@ -507,7 +539,13 @@ export function createModDownloads(options: Options) {
     },
     async list() {
       await ready()
-      return [...jobs.values()].map(({ task }) => ({ ...task })).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      return [...jobs.values()].map(job => {
+        const task = { ...job.task }
+        if (task.source === 'Nexus' && (task.status === 'paused' || task.status === 'failed')) {
+          task.nexusRequired = nexusRequirement(assetFor(job), access, nexusKey)
+        }
+        return task
+      }).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     },
     control: (id, command) => serial(() => change(id, command))
   }

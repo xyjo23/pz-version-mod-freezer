@@ -84,6 +84,8 @@ export type WorkshopUpdate = {
 export type DownloadStatus = 'queued' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'failed' | 'cancelled'
 export type DownloadCommand = 'pause' | 'resume' | 'retry' | 'cancel'
 export type DownloadTask = {
+  /** Computed on list(), never persisted. The worker rechecks the actual authorization. */
+  nexusRequired?: 'connect' | 'confirm'
   id: string
   source: 'GitHub' | 'Nexus' | 'Local'
   name: string

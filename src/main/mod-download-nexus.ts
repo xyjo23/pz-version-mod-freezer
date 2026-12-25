@@ -57,11 +57,14 @@ const activeGrant = (id: string) => {
 }
 // Fail stale retries before creating a queue entry. The worker still validates
 // the actual account, file metadata and expiry again before requesting a link.
+export function nexusRequirement(asset: Asset, access: NexusAccess, key?: string) {
+  if (!key || access === 'unconfigured') return 'connect' as const
+  if (access !== 'premium' && !activeGrant(grantId(asset, key))) return 'confirm' as const
+}
 export function assertNexusReady(asset: Asset, access: NexusAccess, key?: string) {
-  if (!key || access === 'unconfigured') throw new DownloadError('请先连接 Nexus 账号，再继续下载。')
-  if (access !== 'premium' && !activeGrant(grantId(asset, key))) {
-    throw new DownloadError('该文件没有有效的 NXM 授权，请到官网重新确认下载。')
-  }
+  const needed = nexusRequirement(asset, access, key)
+  if (needed === 'connect') throw new DownloadError('请先连接 Nexus 账号，再继续下载。')
+  if (needed === 'confirm') throw new DownloadError('该文件没有有效的 NXM 授权，请到官网重新确认下载。')
 }
 const assertCurrent = (token: number) => {
   if (generation !== token) throw new DownloadError('Nexus 授权已经更改，请重新检查。')
@@ -100,15 +103,19 @@ function parse(value: string): Lookup | undefined {
 // Never pass transport/JSON errors, raw response bodies, signed URLs, or a
 // redirect from an authenticated request to the renderer or job history.
 const headers = { 'User-Agent': 'Project-Zomboid-Vault', 'Accept-Encoding': 'identity' }
+class Unavailable extends DownloadError {}
 async function send(request: Request, url: string, init: RequestInit) {
   try {
     return await request(url, { ...init, redirect: 'manual', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' })
   } catch {
-    throw new DownloadError('Nexus 请求未完成，请检查网络或稍后重试。')
+    throw new Unavailable('Nexus 请求未完成，请检查网络或稍后重试。')
   }
 }
 
 class AuthorizationRejected extends DownloadError {}
+export class NexusAccountRejected extends DownloadError {
+  constructor() { super('Nexus 未接受账号授权，请重新连接后再核对文件。') }
+}
 
 async function json(request: Request, endpoint: string, signal: AbortSignal, options: { apiKey?: string; body?: string }) {
   const response = await send(request, api + endpoint, {
@@ -119,6 +126,7 @@ async function json(request: Request, endpoint: string, signal: AbortSignal, opt
   if (response.status !== 200 || !response.body) {
     await response.body?.cancel().catch(() => undefined)
     if (response.status === 429) throw new DownloadError('Nexus 请求额度已用完，请稍后重试。')
+    if (endpoint === '/v1/users/validate.json' && [401, 403].includes(response.status)) throw new NexusAccountRejected()
     if ([401, 403, 410].includes(response.status)) throw new AuthorizationRejected('Nexus 未授权或授权已过期，请在官网重新确认。')
     throw new DownloadError('Nexus 接口暂不可用，请稍后重试。')
   }
@@ -295,6 +303,7 @@ function mirror(value: unknown, base?: URL): URL | undefined {
 async function binary(request: Request, url: URL, signal: AbortSignal, bytes: number, token: number): Promise<Response> {
   for (let hop = 0; hop <= 4; hop++) {
     assertCurrent(token)
+    signal.throwIfAborted()
     const response = await send(request, url.href, { signal, headers })
     if (response.status === 200 && response.body) {
       const length = response.headers.get('content-length')
@@ -308,6 +317,9 @@ async function binary(request: Request, url: URL, signal: AbortSignal, bytes: nu
       return new Response(response.body, { headers: length ? { 'content-length': length } : {} })
     }
     await response.body?.cancel().catch(() => undefined)
+    if ([408, 500, 502, 503, 504].includes(response.status)) {
+      throw new Unavailable('Nexus 镜像暂时不可用，请稍后重试。')
+    }
     if (![301, 302, 303, 307, 308].includes(response.status)) break
     const next = mirror(response.headers.get('location'), url)
     if (!next) break
@@ -343,9 +355,24 @@ export async function openNexusAsset(request: Request, asset: Asset, signal: Abo
     if (error instanceof AuthorizationRejected && grants.get(id) === grant) grants.delete(id)
     throw error
   })
+  // Only try another official mirror before handing any response body to
+  // the writer. Refused grants, redirects off the allowlist, bad metadata,
+  // throttling and cancellations must never cause automatic retries.
+  const tried = new Set<string>()
+  let unavailable: Unavailable | undefined
   if (Array.isArray(links)) for (const candidate of links) {
     const url = mirror(row(candidate).URI)
-    if (url) return binary(request, url, signal, asset.bytes, token)
+    if (!url || tried.has(url.href)) continue
+    assertCurrent(token)
+    signal.throwIfAborted()
+    tried.add(url.href)
+    try { return await binary(request, url, signal, asset.bytes, token) }
+    catch (error) {
+      if (!(error instanceof Unavailable)) throw error
+      unavailable = error
+      if (tried.size === 3) break
+    }
   }
+  if (unavailable) throw unavailable
   throw new DownloadError('Nexus 没有返回受支持的官方镜像，请从官网手动下载。')
 }

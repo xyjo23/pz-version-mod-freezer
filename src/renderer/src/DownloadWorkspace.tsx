@@ -70,11 +70,13 @@ function DownloadRow({ task, disabled, installable, inspect, control, recover, r
         {finished && <button className="la-filter" disabled={disabled || !installable} data-download="preview" onClick={inspect}><PackageCheck />预览安装</button>}
         {task.source === 'Local' && status === 'failed' && <button className="la-link" disabled={disabled} onClick={recover}><FolderOpen />重新选择 ZIP</button>}
         {task.source === 'Nexus' && (status === 'failed' || status === 'paused') &&
-          <button className="la-link" data-download="nexus-recover" disabled={disabled} onClick={recover}>核对 Nexus 授权</button>}
+          <button className="la-link" data-download="nexus-recover" disabled={disabled} onClick={recover}>
+            {task.nexusRequired === 'connect' ? '连接 Nexus 后继续' : task.nexusRequired === 'confirm' ? '重新确认此文件' : '核对 Nexus 授权'}
+          </button>}
         {task.source !== 'Local' && <>
           {(status === 'queued' || status === 'downloading') && <button className="la-link" disabled={disabled} onClick={() => control('pause')}><Pause />暂停</button>}
-          {status === 'paused' && <button className="la-link" disabled={disabled} onClick={() => control('resume')}><Play />继续</button>}
-          {status === 'failed' && <button className="la-link" data-download="retry" disabled={disabled} onClick={() => control('retry')}><RefreshCw />重试</button>}
+          {status === 'paused' && !task.nexusRequired && <button className="la-link" disabled={disabled} onClick={() => control('resume')}><Play />继续</button>}
+          {status === 'failed' && !task.nexusRequired && <button className="la-link" data-download="retry" disabled={disabled} onClick={() => control('retry')}><RefreshCw />重试</button>}
           {!finished && status !== 'cancelled' && status !== 'verifying' && <button className="la-link" disabled={disabled} onClick={() => control('cancel')}><X />取消</button>}
         </>}
       </div>
@@ -320,6 +322,24 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     return () => { window.clearTimeout(timer); pending.current++; historyRequest.current++ }
   }, [readTasks, readInstalled])
   const polling = tasks.some(inProgress)
+  // A background file check can revoke a previously valid account. Ask the
+  // main process for the current in-memory status only, never the key.
+  useEffect(() => {
+    if (source !== 'Nexus' || access === 'unconfigured' || busy) return
+    let disposed = false
+    const revision = accountRevision.current
+    void window.vault.downloads.nexusStatus().then(status => {
+      if (disposed || accountRevision.current !== revision || status !== 'unconfigured') return
+      setAccess(status)
+      setResults(undefined)
+      setSelectedNexus(undefined)
+      setNxmError('')
+      setNotice('')
+      setError('Nexus 账号授权已失效，请重新连接并逐项核对暂停的文件。')
+      void readTasks()
+    }, () => { if (!disposed) setError('无法读取 Nexus 会话。') })
+    return () => { disposed = true }
+  }, [source, access, busy, tasks, readTasks])
   useEffect(() => {
     if (!polling) return
     let disposed = false
@@ -412,6 +432,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     reset()
     clearResults()
     setNotice('已连接 Nexus，授权仅在本次启动器运行期间有效。')
+    await readTasks()
     if (nexusFile) await loadNexusFile(nexusFile)
     else if (results?.length) {
       setResults(await window.vault.downloads.search('Nexus', query))
@@ -466,6 +487,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       setResults(rows)
       setSelectedNexus(file.id)
       setNow(secondsNow())
+      await readTasks()
     } catch (e) { setNxmError(errorText(e)) }
     reveal(nexusPanel.current)
   })
@@ -532,6 +554,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       setSource('Nexus')
       reveal(top.current)
       await loadNexusFile(task)
+      if (task.nexusRequired === 'connect' && nexusForm.current) nexusForm.current.open = true
     })
   }
   const inspect = (task: DownloadTask) => run('正在检查 ZIP 结构、内容与目标版本…', async () => {

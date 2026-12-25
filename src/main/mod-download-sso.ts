@@ -1,13 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { DownloadError } from './mod-download-error'
+import { hasNexusApplication } from './nexus-application'
+export { hasNexusApplication } from './nexus-application'
 
 // https://github.com/Nexus-Mods/sso-integration-demo (protocol 2).
 // The application reference must be issued to this app by Nexus. The renderer
 // supplies neither an application name nor an endpoint or connection ID.
-export const hasNexusApplication = (slug: unknown): slug is string =>
-  typeof slug === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(slug)
-
 export type SocketFactory = (url: string) => Pick<WebSocket, 'on' | 'send' | 'ping' | 'terminate'>
 const connect: SocketFactory = url => new WebSocket(url, {
   followRedirects: false, handshakeTimeout: 15_000, perMessageDeflate: false, maxPayload: 16_384

@@ -13,7 +13,9 @@ function installNexus() {
     name: 'Fixture.zip', source: 'Nexus', version: '2.1', received: 125, total: 2048,
     sha256: null, createdAt: '2026-01-01T00:00:00Z', error: null
   }
-  api.list = async () => [{ ...paused }]
+  api.list = async () => [{ ...paused, nexusRequired: paused.status !== 'paused' ? undefined
+    : !qa.connected ? 'connect' : qa.reads.length < 2 ? 'confirm' : undefined }]
+  qa.revoke = () => { qa.connected = false; paused.status = 'paused' }
   api.nexusStatus = async () => qa.connected ? 'standard' : 'unconfigured'
   api.nexusSsoStatus = async () => 'unavailable'
   api.connectNexus = async value => {
@@ -45,6 +47,7 @@ function installNexus() {
 export async function exerciseNexus({ js, until, count, press, click, capture }) {
   await js('(' + installNexus.toString() + ')()')
   await press('refresh-queue')
+  await until("document.querySelector('[data-download=nexus-recover]')?.textContent.includes('连接 Nexus')")
   await click('[data-source=Nexus]')
   await count('[data-download=sso][data-state=unavailable]', 1)
   await count('[data-download=start-sso]', 0)
@@ -55,6 +58,7 @@ export async function exerciseNexus({ js, until, count, press, click, capture })
   await js("document.querySelector('.dl-nexus input').value='fixture'")
   await press('nexus-connect')
   await count('[data-download=nexus-guide]', 1)
+  await until("document.querySelector('[data-download=nexus-recover]')?.textContent.includes('重新确认此文件')")
   assert.deepEqual(await js('nexusQA.queries'), [['Nexus', '77'],
     ['Nexus', 'https://www.nexusmods.com/projectzomboid/mods/77?tab=files&file_id=100']])
   await click('[data-source=GitHub]')
@@ -83,6 +87,18 @@ export async function exerciseNexus({ js, until, count, press, click, capture })
   await press('start')
   await until('nexusQA.controls.length === 1')
   assert.deepEqual(await js('nexusQA.starts'), ['grant-3'])
+  assert.deepEqual(await js('nexusQA.controls'), [['nexus-task', 'resume']])
+  await js('nexusQA.revoke()')
+  await press('refresh-queue')
+  await count('[data-download=sso]', 1)
+  await count('[data-download=start]', 0)
+  await count('[data-download=nexus-file]', 0)
+  await until("document.querySelector('[data-download=nexus-recover]')?.textContent.includes('连接 Nexus')")
+  await press('nexus-recover')
+  await count('.dl-nexus details[open]', 1)
+  await js("document.querySelector('.dl-nexus input').value='fixture'")
+  await press('nexus-connect')
+  await count('[data-download=nexus-guide]', 1)
   assert.deepEqual(await js('nexusQA.controls'), [['nexus-task', 'resume']])
   await press('nexus-disconnect')
   await count('[data-download=nexus-file]', 0)
