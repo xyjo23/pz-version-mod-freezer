@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { sameVersion } from './scan-digests'
 import { checkedDirectory, inspectPath } from './incremental-files'
 import type { LauncherUpdateApi, Release } from '../shared/launcher-update'
 import type { JobProgress } from '../shared/task-center'
@@ -38,19 +39,25 @@ async function inspectUpdateFile(file: string) {
 
 // Missing or corrupt cache entries can be replaced after a fresh download.
 // Unsafe paths, read failures and concurrent changes must still stop the operation.
-async function matchesDigest(file: string, expected: string) {
+async function verifiedFile(file: string, expected: string) {
   const stat = await inspectUpdateFile(file)
-  if (!stat || stat.size < 2n || stat.size > BigInt(maxBytes)) return false
+  if (!stat || stat.size < 2n || stat.size > BigInt(maxBytes)) return null
   const handle = await fs.open(file, 'r')
   try {
+    if (!sameVersion(stat, await handle.stat({ bigint: true })) || path.relative(file, await fs.realpath(file))) {
+      throw new Error('更新包路径或身份发生变化，请重新检查。')
+    }
     const hash = createHash('sha256')
     for await (const part of handle.createReadStream({ autoClose: false })) hash.update(part)
     const after = await inspectUpdateFile(file)
-    if (!after || stat.dev !== after.dev || stat.ino !== after.ino || stat.mtimeNs !== after.mtimeNs ||
-        stat.size !== after.size) throw new Error('校验期间更新文件发生变化，请重新检查。')
-    return hash.digest('hex').toUpperCase() === expected
+    if (!after || !sameVersion(stat, after) || !sameVersion(after, await handle.stat({ bigint: true }))) {
+      throw new Error('校验期间更新文件发生变化，请重新检查。')
+    }
+    return hash.digest('hex').toUpperCase() === expected ? after : null
   } finally { await handle.close() }
 }
+
+const matchesDigest = async (file: string, expected: string) => !!await verifiedFile(file, expected)
 
 export function createLauncherUpdate(options: Options): LauncherUpdateApi & { download(version: string, meter?: Meter): Promise<Release> } {
   const request = options.request ?? fetch
@@ -195,9 +202,14 @@ export function createLauncherUpdate(options: Options): LauncherUpdateApi & { do
       if (latest.version !== version || latest.sha256 !== current.sha256) throw new Error('项目发布信息已变化，请重新检查。')
       const file = path.join(directory, current.sha256, current.name)
       current.ready = false
-      if (!await matchesDigest(file, current.sha256)) throw new Error('更新包校验不通过，请重新检查并下载。')
-      current.ready = true
+      const verified = await verifiedFile(file, current.sha256)
+      if (!verified) throw new Error('更新包校验不通过，请重新检查并下载。')
+      // The final game/queue check is asynchronous. Do not hand a different
+      // file to the shell if the cache was replaced during that check.
       await options.assertReady()
+      const final = await inspectUpdateFile(file)
+      if (!final || !sameVersion(verified, final)) throw new Error('交接前更新包发生变化，请重新检查。')
+      current.ready = true
       await options.launch(file)
       return true
     })

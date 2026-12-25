@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.38.0-preview.1 - 2026-12-25
+
+- Recheck the downloaded file identity after the final idle check. Add Windows signature inspection, opt-in verification against a pinned signer, and public and offline upgrade rehearsals.
+
+## 0.37.0-preview.1 - 2026-12-25
+
+- Export a single world to a new ZIP with streamed compression, readback checks and source revalidation. Test full backup recovery across independent volumes.
+- Reposition the desktop overlay after display changes and account for negative work area origins and Windows rounding.
+
+## 0.36.0-preview.1 - 2026-12-25
+
+- Validate the optional approved Nexus application identifier at build time. Pause affected transfers on authorization loss and retry eligible official mirrors before transfer begins.
+
+## 0.35.0-preview.1 - 2026-12-25
+
+- Show conflicting map cell headers, match animation channel names during manual analysis, and group storage warnings by load order and prior-session evidence.
+
+## 0.34.0-preview.1 - 2026-12-25
+
+- Distribute small verification batches across available workers, show file counts and allow cancellation during an inspection. Stop polling hidden history views and minimize after a monitored launch in software rendering mode.
+
 ## 0.33.0-preview.1 - 2026-12-24
 
 - Balance baseline reads across four to eight workers, group files by size and report directory, file-open, read and hashing costs separately. Reuse verified game archive digests within one inspection and read only the ZIP entries needed for version evidence.

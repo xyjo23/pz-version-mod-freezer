@@ -12,11 +12,11 @@ async function harness(t: TestContext, portable = false) {
   t.after(() => fs.rm(base, { recursive: true, force: true }))
   const data = 'test bytes only'
   const hash = createHash('sha256').update(data).digest('hex')
-  const state = { tag: 'v1.0.0', host: 'release-assets.githubusercontent.com', hash, data, approved: false, game: false, launched: '', count: 0 }
+  const state = { idleCalls: 0, onIdle: async (_n: number) => {}, tag: 'v1.0.0', host: 'release-assets.githubusercontent.com', hash, data, approved: false, game: false, launched: '', count: 0 }
   const create = (current = '0.13.0-preview.1', body?: (signal: AbortSignal) => Response) => createLauncherUpdate({
     base, current, portable,
     confirm: async () => state.approved,
-    assertReady: async () => { if (state.game) throw new Error('游戏正在运行') },
+    assertReady: async () => { await state.onIdle(++state.idleCalls); if (state.game) throw new Error('游戏正在运行') },
     launch: async file => { state.launched = file },
     request: async (input, init) => {
       assert.equal(init?.redirect, 'manual')
@@ -164,4 +164,24 @@ test('rejects foreign redirects, bad checksums and a changed release before conf
   state.hash = 'b'.repeat(64)
   await assert.rejects(api.install('1.0.0'), /变化/)
   assert.equal(state.launched, '')
+})
+
+test('交接前的空闲检查期间替换同长缓存，安装与便携模式均停止', async t => {
+  for (const portable of [true, false]) {
+    const { create, state, base } = await harness(t, portable)
+    const api = create()
+    const release = await api.check()
+    await api.download(release.version)
+    state.approved = true
+    const dest = path.join(base, 'launcher-updates', release.sha256!, release.name)
+    state.onIdle = async n => {
+      if (n !== 2) return
+      await fs.rename(dest, dest + '.old')
+      await fs.writeFile(dest, 'x'.repeat(state.data.length))
+    }
+    await assert.rejects(api.install(release.version), /交接前更新包发生变化/)
+    assert.equal(state.launched, '')
+    await assert.rejects(api.install(release.version), /请先下载/)
+    assert.equal((await api.check()).ready, false)
+  }
 })

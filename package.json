@@ -1,7 +1,7 @@
 {
   "name": "pz-vault-launcher",
   "productName": "Project Zomboid Vault",
-  "version": "0.37.0-preview.1",
+  "version": "0.38.0-preview.1",
   "nexusApplication": null,
   "description": "A modern desktop launcher for isolated Project Zomboid environments.",
   "main": "./out/main/index.js",
@@ -27,6 +27,8 @@
     "test:radar": "node --experimental-strip-types --test src/renderer/src/radar-layout.test.ts",
     "test:ui:visual": "electron scripts/ui-visual-smoke.mjs",
     "test:safety": "tsx --test src/main/safe-write.test.ts",
+    "test:update:live": "tsx scripts/update-channel-live.ts",
+    "test:update:artifacts": "tsx scripts/update-artifacts-fixture.ts",
     "test:release": "node --test scripts/verify-release.test.mjs",
     "test:preservation": "tsx --test src/main/save-center.test.ts src/main/incremental-service.test.ts src/main/thin-maintenance.test.ts src/main/game-repair-service.test.ts",
     "test:preservation:e2e": "set NODE_OPTIONS=--import tsx&& electron scripts/preservation-fixture-e2e.ts",
@@ -64,8 +66,9 @@
     "test:import:e2e": "set NODE_OPTIONS=--import tsx&& electron scripts/external-import-fixture-e2e.ts",
     "test:activation:e2e": "set NODE_OPTIONS=--import tsx&& electron scripts/version-activation-fixture-e2e.ts",
     "preview": "electron-vite preview",
+    "audit:win": "node scripts/audit-win.mjs",
     "verify:win": "node scripts/verify-win.mjs",
-    "dist:win": "electron-vite build && electron-builder --win --x64 --publish never && node scripts/verify-win.mjs",
+    "dist:win": "electron-vite build && electron-builder --win --x64 --publish never && node scripts/verify-win.mjs && node scripts/audit-win.mjs",
     "test:queue:fixture": "electron scripts/download-queue-fixture.mjs"
   },
   "dependencies": {

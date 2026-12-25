@@ -1,3 +1,4 @@
+import { checkSignatures } from './audit-win.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
@@ -108,4 +109,18 @@ test('does not reuse a cached passing result after ASAR truncation', async (t) =
   verifyRelease(archive)
   truncateSync(archive, statSync(archive).size - 1)
   assert.throws(() => verifyRelease(archive), /truncated/)
+})
+
+test('Windows inventory distinguishes unsigned previews, invalid signatures and a single pinned signer', () => {
+  const valid = { status: 'Valid', signer: 'A'.repeat(40) }
+  const unsigned = { status: 'NotSigned', signer: null }
+  const three = row => [row, row, row]
+  assert.equal(checkSignatures(three(unsigned), false), false)
+  assert.throws(() => checkSignatures(three(unsigned), true))
+  assert.throws(() => checkSignatures(three(unsigned), false, valid.signer))
+  assert.equal(checkSignatures(three(valid), true, valid.signer.toLowerCase()), true)
+  assert.throws(() => checkSignatures([valid, unsigned, valid], false))
+  assert.throws(() => checkSignatures([valid, { ...valid, signer: 'B'.repeat(40) }, valid], false))
+  assert.throws(() => checkSignatures(three(valid), true, 'B'.repeat(40)))
+  assert.throws(() => checkSignatures(three({ ...valid, status: 'HashMismatch' }), false))
 })
