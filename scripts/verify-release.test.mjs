@@ -1,4 +1,4 @@
-import { checkSignatures } from './audit-win.mjs'
+import { checkSignatures, signature } from './audit-win.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs'
@@ -141,3 +141,12 @@ test('requires the runtime checksum module for world ZIPs and rejects unrelated 
     error.message.includes('Unexpected: node_modules/buffer-crc32/dist/extra.mjs') &&
     error.message.includes('Unexpected: node_modules/pend/dist/index.cjs'))
 })
+
+test('Windows signature probe uses its own built-in modules even under a PowerShell 7 host',
+  { skip: process.platform !== 'win32' }, t => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'pz-audit-win-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const file = path.join(dir, "unsigned [测试] 'sample'.ps1")
+    writeFileSync(file, '# inert unsigned fixture')
+    assert.deepEqual(signature(file), { status: 'NotSigned', signer: null })
+  })

@@ -294,7 +294,7 @@ const run = async () => {
       await until("document.querySelector('[role=alert].la-message')?.textContent.includes('已取消')")
       assert.equal(finished, false)
       assert.equal(await js("!!document.querySelector('[data-guard-launch]')"), false)
-      await click('[data-workspace=guard] .la-row button:last-child')
+      await click('[data-guard-rediscover]')
       await until("document.querySelector('[role=alert].la-message')?.textContent.includes('等待磁盘')")
     } finally {
       fs.promises.lstat = realStat
@@ -303,7 +303,7 @@ const run = async () => {
     for (let i = 0; i < 100 && !finished; i++) await wait(30)
     assert.ok(finished)
     await wait(150)
-    await click('[data-workspace=guard] .la-row button:last-child')
+    await click('[data-guard-rediscover]')
     await until("!!document.querySelector('[data-guard-launch]:disabled') && document.body.innerText.includes('未完成的 MOD 事务')")
     assert.equal(fs.readFileSync(pending, 'utf8'), '{}')
     assert.equal(win.isVisible(), false)

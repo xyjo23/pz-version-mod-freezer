@@ -20,9 +20,11 @@ export function checkSignatures(rows, requireSigned, thumbprint) {
   return true
 }
 
-function signature(file) {
+export function signature(file) {
   const command = [
     '$ErrorActionPreference = "Stop"',
+    // Windows PowerShell 5.1 cannot import the security module inherited from a PowerShell 7 host.
+    '$env:PSModulePath = $PSHOME + "/Modules"',
     '$s = Get-AuthenticodeSignature -LiteralPath $env:PZ_VERIFY_ARTIFACT',
     '[ordered]@{status=$s.Status.ToString(); signer=$s.SignerCertificate.Thumbprint} | ConvertTo-Json -Compress'
   ].join('; ')

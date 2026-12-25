@@ -252,7 +252,7 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
       <div className="la-row"><button className="la-main" onClick={sessions}><Activity />查看会话与诊断</button></div></article>}
     {!busy && !report && !started?.ok && <div className="la-row">
       {scope && <button className="secondary-button" onClick={() => void inspect(scope)}><RefreshCw />重试当前范围</button>}
-      <button className="secondary-button" onClick={() => { select(undefined); void inspect() }}><RefreshCw />重新发现当前版本的清单</button>
+      <button className="secondary-button" data-guard-rediscover onClick={() => { select(undefined); void inspect() }}><RefreshCw />重新发现当前版本的清单</button>
       {fixed && <button className="secondary-button" onClick={() => void fix(true)}><RotateCcw />撤销清单修复</button>}
       <button className="la-link" onClick={sessions}>查看会话记录</button></div>}
     {report && !busy && <>
