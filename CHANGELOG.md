@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 0.47.0-preview.1 - 2026-12-25
+
+This local preview combines nine milestones since 0.38.
+
+- 0.39 records single-player entry, save and reload evidence and supports offline session replay.
+- 0.40 verifies backup payloads, identifies interrupted writes and recovers snapshots whose publication left a verifiable proof.
+- 0.41 stores field observations and compares configuration and world file evidence across eligible 42.23 sessions.
+- 0.42 schedules concurrent MOD catalog work on the bounded reader pool and reports guard phase durations.
+- 0.43 adds per-project Workshop impact review, snapshot comparison, capture and recovery into a separate version.
+- 0.44 evaluates recursive repair alternatives and shows the required dependency chain before applying a choice.
+- 0.45 inspects downloaded Nexus packages and keeps project, file and digest evidence through updates and rollback.
+- 0.46 prepares dependency-aware conflict trials and records user observations on trial copies.
+- 0.47 checks historical Workshop aliases and indirect dependencies across registered versions and explains gaps before opening Steam.
+
+## 0.39.0-preview.1 - 2026-12-25
+
+- Added session evidence and offline replay for single-player acceptance testing.
+
 ## 0.38.0-preview.1 - 2026-12-25
 
 - Recheck the downloaded file identity after the final idle check. Add Windows signature inspection, opt-in verification against a pinned signer, and public and offline upgrade rehearsals.
