@@ -187,8 +187,8 @@ export function createWorldSnapshots({ base, managerRoot, versions, check }: Sna
         managerRoot: v.managerRoot!, cachePath: v.cachePath!, version: row.version, buildId: row.buildId, source: 'Frozen', managed: true
       })
       warnings.push(...center.warnings)
-      const candidates = center.backups.filter(b => b.canReplace && b.name === row.name && b.mode === row.mode)
-      const backup = candidates.find(b => b.sourceSaveId === saveId)
+      const candidates = center.backups.filter(b => b.kind !== 'migration' && b.kind !== 'legacy' && b.name === row.name && b.mode === row.mode)
+      const backup = candidates.find(b => b.canReplace && b.sourceSaveId === saveId)
       if (!backup && candidates.length) warnings.push('同名备份的来源目录无法与当前世界匹配。请到存档中心核对。')
       return { records, warnings, lastBackupAt: backup?.createdAt }
     } catch (error) {

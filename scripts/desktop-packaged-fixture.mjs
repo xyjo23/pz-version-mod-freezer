@@ -41,7 +41,9 @@ export async function desktopChecks({ js, click, until, capture, root, target, w
   await capture('tasks-history')
   const id = await js('window.vault.listVersions().then(list=>list.find(v=>v.isActive).id)')
   const request = { sourceType: 'Frozen', sourceId: id, mode: 'SafeCopy', label: 'Cancel fixture', protectSaves: false }
-  await js('void window.vault.executeMigration(' + JSON.stringify(request) + ')')
+  const plan = await js('window.vault.previewMigration(' + JSON.stringify(request) + ')')
+  assert(plan.confirmationToken, plan.warnings.join(' | '))
+  await js('void window.vault.executeMigration(' + JSON.stringify({ ...request, confirmationToken: plan.confirmationToken }) + ')')
   await click('[data-kind=migration] [data-job=pause]')
   await until("!!document.querySelector('[data-kind=migration][data-state=paused]')")
   await click('[data-job=cancel]')

@@ -17,7 +17,7 @@ import { assertScanActive, scanProgress } from './scan-activity'
 import { runtimeLaunchArguments } from './runtime-settings'
 import { frozenModLaunch } from './launch-arguments'
 import { probeVram } from './vram-probe'
-import { collectGuardFindings, createGuard } from './launch-guard-policy'
+import { collectGuardFindings, createGuard, defaultListWarning } from './launch-guard-policy'
 import { assertGameIdle, isGameRunning } from './launch-guard-process'
 import { listProcessIds } from './launch-monitor'
 import { buildModLoadoutPreview, commitVerifiedModLoadout } from './mod-profile-service'
@@ -214,6 +214,10 @@ const inspect = async (runtime: Runtime, contextPath?: string, resume?: WorldRef
       localModsOnly = prepared.localModsOnly
       if (resume && !localModsOnly) return block('单人世界与联机参数冲突', '无法限定此世界的 MOD 来源。', '请检查冻结版的联机启动参数。')
     } catch (error) { return block('无法应用启动设置', String(error), '请核对启动参数和 Java 内存设置。') }
+  }
+  if (config) {
+    const warning = await defaultListWarning(cachePath, version)
+    if (warning) issues.push(warning)
   }
   const findings = collectGuardFindings(integrity, report, issues, args)
   const review: Review = {

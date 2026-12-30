@@ -286,3 +286,35 @@ test('存档仍在启用时阻止移动，事务中断后禁止继续写入', as
   await assert.rejects(preview({ id: 'extra' }), /未完成/)
   assert.equal(await fs.readFile(revision(original), 'utf8'), 'v1')
 })
+
+test('包内循环与自引用在预览就会阻止，循环上游保持阻止，无关候选可单独安装', async t => {
+  const { api, preview, install, installed, unchanged } = await fixture(t)
+  const items = [{ id: 'A', requires: 'B' }, { id: 'B', requires: 'A' }, { id: 'C', requires: 'A' }, { id: 'D' }, { id: 'X', requires: 'X' }]
+  const plan = await preview(...items)
+  const entry = (id: string) => plan.items.find(item => item.modId === id)!
+  for (const name of ['A', 'B', 'C', 'X']) assert.match(entry(name).blocker!, /循环/)
+  assert.equal(entry('D').blocker, null)
+  await assert.rejects(api.selection('invalid', [entry('D').id]), /过期/)
+  await assert.rejects(api.selection(plan.token, ['invalid']), /预览内/)
+  assert.match((await api.selection(plan.token, [entry('A').id, entry('B').id]))!, /循环/)
+  assert.equal(await api.selection(plan.token, [entry('D').id]), null)
+  await assert.rejects(install(plan), /循环/)
+  await unchanged()
+  const fresh = await preview(...items)
+  await install(fresh, false, [fresh.items.find(item => item.modId === 'D')!.id])
+  assert.deepEqual((await installed()).map(item => item.modId), ['D'])
+})
+
+test('各自可用的更新组合产生环路时勾选预检与提交复检一致，也能取消其中一项', async t => {
+  const { api, preview, install, installed, revision } = await fixture(t)
+  await install(await preview({ id: 'A' }, { id: 'B' }))
+  const plan = await preview({ id: 'A', requires: 'B', revision: 'v2' }, { id: 'B', requires: 'A', revision: 'v2' })
+  const ids = plan.items.map(item => item.id)
+  assert.deepEqual(plan.items.map(item => item.blocker), [null, null])
+  assert.equal(await api.selection(plan.token, [ids[0]]), null)
+  assert.match((await api.selection(plan.token, ids))!, /循环/)
+  assert.equal(await api.selection(plan.token, [ids[1]]), null)
+  await assert.rejects(install(plan), /循环/)
+  await assert.rejects(api.selection(plan.token, ids), /过期/)
+  for (const mod of await installed()) assert.equal(await fs.readFile(revision(mod), 'utf8'), 'v1')
+})

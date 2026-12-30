@@ -1,3 +1,4 @@
+import { ProtectionStatus } from './ProtectionStatus'
 import { useEffect, useRef, useState } from 'react'
 import { Archive, Boxes, ChevronDown, CircleAlert, FolderOpen, Link2, Link2Off, LoaderCircle, Map, Play, RefreshCw, ShieldCheck, Wrench } from 'lucide-react'
 import type { WorldIndex, WorldRow } from '../../shared/world-library'
@@ -11,6 +12,7 @@ type Props = {
   preferredPath?: string
   preferredSaveId?: string
   requestedBackup?: () => void
+  openSaves(): void
   quickStart: boolean
   onOpen(world: WorldRow, action: WorldAction): Promise<void>
   changed(): Promise<void>
@@ -54,7 +56,7 @@ function InventoryDetails({ inventory }: { inventory: Inventory }) {
   </details>
 }
 
-export function WorldLibrary({ target, preferredPath, preferredSaveId, requestedBackup, quickStart, onOpen, changed }: Props) {
+export function WorldLibrary({ target, preferredPath, preferredSaveId, requestedBackup, openSaves, quickStart, onOpen, changed }: Props) {
   const [index, setIndex] = useState<WorldIndex>()
   // The last choice survives an empty scan or a failed refresh. Derive the
   // visible selection exclusively from the current list and that identity.
@@ -80,7 +82,7 @@ export function WorldLibrary({ target, preferredPath, preferredSaveId, requested
       if (copy && !chooseWorld(worlds, target, copy.key, undefined, copy.saveId)) {
         throw new Error('已创建副本，但暂时无法在世界库中找到它。请刷新后核对写入位置。')
       }
-      setIndex({ worlds, warnings: result.warnings })
+      setIndex({ ...result, worlds })
       setGeneration(n => n + 1)
       if (!copy && !choice) {
         const key = chooseWorld(worlds, target, '', preferredPath, preferredSaveId)
@@ -177,7 +179,13 @@ export function WorldLibrary({ target, preferredPath, preferredSaveId, requested
     </select><ChevronDown />
   </label>
 
+  const interrupted = index?.interrupted?.filter(item => item.target === target)
   return <section className="world-library" data-world-library aria-label="近期世界" aria-busy={locked}>
+    {!!interrupted?.length && <div role="alert" className="va-protection" data-state="review" data-world-interrupted>
+      <b>当前版本有整档替换中断 · {interrupted[0].mode} / {interrupted[0].name}{interrupted.length > 1 ? ' 等 ' + interrupted.length + ' 个世界' : ''}</b>
+      <span>恢复前备份仍在。请先到存档中心核对，只恢复为新副本。</span>
+      <button className="va-all" disabled={locked} onClick={openSaves}>查看恢复前备份</button>
+    </div>}
     {world && state ? <>
       <div className="wl-main">
         <div className="wl-world">
@@ -205,6 +213,7 @@ export function WorldLibrary({ target, preferredPath, preferredSaveId, requested
         {switching && <b className="wl-switch">进入检查、MOD 或存档管理时将切换至此版本</b>}
       </div>
       <div className="wl-path"><span><FolderOpen />存档写入位置</span><code data-world-path>{world.savePath}</code></div>
+      {world.saveId && <ProtectionStatus key={world.key + ':' + world.saveId + ':' + generation} target={world.target} saveId={world.saveId} />}
       <div className="wl-checks">
         <div className="wl-check">
           <div>

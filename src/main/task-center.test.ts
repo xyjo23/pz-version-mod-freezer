@@ -260,3 +260,24 @@ test('failed download queries surface a warning without losing local jobs', asyn
   assert.equal(feed.jobs[0].state, 'completed')
   await assert.rejects(center.command('download:unknown', 'cancel'), /Unexpected/)
 })
+
+test('read-only space scan exposes cancellation without pause or a retryable migration', async t => {
+  const { root } = await fixture(t)
+  const tasks = createTaskCenter(root, offline)
+  const start = gate(), stop = gate()
+  const job = tasks.scanSpace(async ctrl => {
+    ctrl.progress(copying)
+    start.release()
+    await stop.promise
+    await ctrl.checkpoint()
+  })
+  await start.promise
+  const [row] = (await tasks.list()).jobs
+  assert.deepEqual(row.commands, ['cancel'])
+  await assert.rejects(tasks.command(row.id, 'pause'))
+  await tasks.command(row.id, 'cancel')
+  const rejected = assert.rejects(job, /取消统计/)
+  stop.release()
+  await rejected
+  assert.equal((await tasks.list()).jobs[0].state, 'cancelled')
+})

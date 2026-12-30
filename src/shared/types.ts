@@ -83,6 +83,7 @@ export type MigrationRequest = {
 }
 
 export type MigrationPreview = {
+  confirmationToken?: string
   canRun: boolean
   sourceLabel: string
   sourcePath: string | null
@@ -118,6 +119,7 @@ export type FreezeConfig = {
   DisplayName?: string
   WorkshopProjectCount?: number
   EffectiveModCount?: number
+  UnresolvedModCount?: number
   LatestSaveActiveModCount?: number
   StorageMode?: FreezeStorageMode
   BaseFreezeRoot?: string
@@ -146,6 +148,7 @@ export type FreezeVersionSummary = {
   created?: string
   workshopProjectCount?: number
   effectiveModCount?: number
+  unresolvedModCount?: number
   storageMode?: FreezeStorageMode
   origin: 'Managed' | 'External'
   managerRoot?: string
@@ -815,6 +818,8 @@ export type VaultApi = {
   overlay: { configure(enabled: boolean, secondary?: boolean): Promise<void>; preview(): Promise<void> }
   updates: import('./launcher-update').LauncherUpdateApi
   tasks: import('./task-center').TaskApi
+  care: import('./care').CareApi
+  interrupted: import('./interrupted-maintenance').InterruptedMaintenanceApi
   preservation: import('./preservation').PreservationApi
   getSnapshot: () => Promise<LauncherSnapshot>
   detectSteam: () => Promise<SteamInstallation>
@@ -851,7 +856,7 @@ export type VaultApi = {
   activateVersion: (versionId: string) => Promise<LauncherSnapshot>
   activateSteam: () => Promise<LauncherSnapshot>
   previewMigration: (request: MigrationRequest) => Promise<MigrationPreview>
-  executeMigration: (request: MigrationRequest) => Promise<ActionResult>
+  executeMigration: (request: MigrationRequest & { confirmationToken: string }) => Promise<ActionResult>
   chooseManagerRoot: () => Promise<LauncherSnapshot>
   openLogs: () => Promise<boolean>
   minimizeWindow: () => Promise<void>

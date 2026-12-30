@@ -300,6 +300,33 @@ export function GuardWorkspace({ initialPath, resume, select, quick, search, lab
   </div>
 }
 
+function DiagnosticExport({ id }: { id: string }) {
+  const [preview, setPreview] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const run = async (save: boolean) => {
+    setBusy(true)
+    setMessage('')
+    try {
+      if (save) {
+        if (await window.vault.care.saveDiagnostic(id, preview)) setMessage('已保存到所选文件。')
+      } else setPreview(await window.vault.care.diagnostic(id))
+    } catch (error) { setMessage(errorText(error)) }
+    finally { setBusy(false) }
+  }
+  return <div className="va-summary">
+    <button className="la-link" disabled={busy} data-diagnostic="preview" onClick={() => void run(false)}>
+      {preview ? '重新生成摘要' : '预览脱敏诊断摘要'}</button>
+    {preview && <>
+      <p>仅包含状态、版本与统计数。不含原始日志、账号、路径、MOD 名称或存档。请核对下方内容，不会自动发送。</p>
+      <pre>{preview}</pre>
+      <button className="la-link" disabled={busy} data-diagnostic="save" onClick={() => void run(true)}>另存为 TXT</button>
+      <button className="la-link" disabled={busy} onClick={() => { setPreview(''); setMessage('') }}>收起</button>
+    </>}
+    {message && <p role="status">{message}</p>}
+  </div>
+}
+
 export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
   const [sessions, setSessions] = useState<GameSession[]>([])
   const [selected, setSelected] = useState('')
@@ -355,6 +382,8 @@ export function SessionWorkspace({ back }: Pick<Nav, 'back'>) {
             <h2>{session.summary}</h2><p>{session.suggestion}</p>
             <div className="la-context"><div><small>启动</small><b>{formatTime(session.startedAt)}</b></div><div><small>退出 / 观察截止</small><b>{formatTime(session.endedAt ?? session.updatedAt)}</b></div><div><small>PID / 退出码</small><b>{session.pid ?? '—'} / {session.exitCode ?? '未知'}</b></div></div>
             <div className="la-row">{[['主菜单', session.menuSeen], ['进入世界', session.worldSeen]].map(([label, seen]) => <span className={seen ? 'ok' : ''} key={String(label)}>{seen && <CheckCircle2 />} {label} · {seen ? '有日志证据' : '未确认'}</span>)}</div>
+            {session.backupNote && <p>退出保护 · {session.backupNote}</p>}
+            <DiagnosticExport id={session.id} />
             <VramPanel data={session.vram} session />
             <SessionEvidencePanel session={session} />
             {!!session.loads?.length && <div data-session-loads>

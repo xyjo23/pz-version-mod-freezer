@@ -63,7 +63,7 @@ const main = async (): Promise<void> => {
   for (const mode of ['SafeCopy', 'FastLink', 'Deduplicate'] as const) {
     const invalid: MigrationRequest = { sourceType: 'Frozen', sourceId: baseVersion.id, mode, label: 'Reject quarantine', protectSaves: false }
     assert.equal((await previewMigration(invalid)).canRun, false)
-    assert.equal((await executeMigration(invalid)).ok, false)
+    assert.equal((await executeMigration({ ...invalid, confirmationToken: '' })).ok, false)
   }
   await write(original, JSON.stringify(baseConfig, null, 2))
   const pending = path.join(baseRoot, 'metadata', 'dedup-pending.json')
@@ -82,14 +82,32 @@ const main = async (): Promise<void> => {
   assert(diskFullPreview.warnings.some((warning) => warning.includes('空间不足')))
   assert(diskFullPreview.targetPath && !existsSync(diskFullPreview.targetPath))
 
+  // A completed estimate must not poison later previews for up to a minute.
+  // The old ticket must still be rejected if the source changes after it.
+  const sizeCheck = { ...diskFullRequest, label: 'Recount on refresh' }
+  const oldPreview = await previewMigration(sizeCheck)
+  assert(oldPreview.confirmationToken && oldPreview.space)
+  const extraFile = path.join(baseRoot, 'cache', 'recount.txt')
+  await write(extraFile, 'updated')
+  const refreshed = await previewMigration(sizeCheck)
+  assert.equal(refreshed.space?.requiredBytes, oldPreview.space.requiredBytes + 7, 'fresh preview reused stale size')
+  const changed = await executeMigration({ ...sizeCheck, confirmationToken: oldPreview.confirmationToken })
+  assert.equal(changed.ok, false)
+  assert.match(changed.output, /重新预检/)
+  assert(oldPreview.targetPath && !existsSync(oldPreview.targetPath))
+  await fs.unlink(extraFile)
+  assert.equal((await previewMigration(sizeCheck)).space?.requiredBytes, oldPreview.space.requiredBytes)
+  console.log('MIGRATION_SIZE_REFRESH_PASS')
   const lockedRequest: MigrationRequest = { sourceType: 'Frozen', sourceId: baseVersion.id, mode: 'SafeCopy', label: 'Round5 Locked Source', protectSaves: false }
   const outside = path.join(testRoot, 'unrelated-library')
   await write(path.join(outside, 'marker'), 'untouched')
   for (const part of ['.staging', 'incomplete', 'save-backups']) {
+    const preview = await previewMigration(lockedRequest)
+    assert(preview.confirmationToken)
     const link = path.join(testRoot, part)
     await fs.symlink(outside, link, 'junction')
     try {
-      const result = await executeMigration(lockedRequest)
+      const result = await executeMigration({ ...lockedRequest, confirmationToken: preview.confirmationToken })
       assert.equal(result.ok, false)
       assert.match(result.output, /联接|重定向|链接/)
       assert.deepEqual(await fs.readdir(outside), ['marker'])
@@ -101,7 +119,7 @@ const main = async (): Promise<void> => {
   const exclusiveLock = await holdExclusiveFileLock(path.join(baseGame, 'media', 'base.txt'))
   let lockedSourceBlocked = false
   try {
-    const lockedResult = await executeMigration(lockedRequest)
+    const lockedResult = await executeMigration({ ...lockedRequest, confirmationToken: lockedPreview.confirmationToken! })
     assert.equal(lockedResult.ok, false)
     assert.match(lockedResult.output, /Robocopy failed|未完成数据已移入诊断目录/)
     assert(lockedPreview.targetPath && !existsSync(lockedPreview.targetPath), 'Failed migration exposed a partial final version.')
@@ -119,7 +137,7 @@ const main = async (): Promise<void> => {
   const interruptedStage = path.join(testRoot, '.staging', `${path.basename(safePreview.targetPath!)}.pzvault-stage`)
   await write(path.join(interruptedStage, '.pzvault-migration.json'), JSON.stringify({ schemaVersion: 1, phase: 'ready', targetRoot: safePreview.targetPath }))
   await write(path.join(interruptedStage, 'partial.txt'), 'simulated interrupted process')
-  const safeResult = await executeMigration(safeRequest)
+  const safeResult = await executeMigration({ ...safeRequest, confirmationToken: safePreview.confirmationToken! })
   assert.equal(safeResult.ok, true, safeResult.output)
   assert.match(safeResult.output, /上次中断的暂存数据移入诊断目录/)
   const duplicatePreview = await previewMigration(safeRequest)
@@ -147,7 +165,7 @@ const main = async (): Promise<void> => {
   const fastPreview = await previewMigration(fastRequest)
   assert.equal(fastPreview.canRun, true, fastPreview.warnings.join(' | '))
   assert.equal(fastPreview.analysis?.referencedModRoots, 2)
-  const fastResult = await executeMigration(fastRequest)
+  const fastResult = await executeMigration({ ...fastRequest, confirmationToken: fastPreview.confirmationToken! })
   assert.equal(fastResult.ok, true, fastResult.output)
   const thinSnapshot = await getSnapshot()
   assert.equal(thinSnapshot.config?.StorageMode, 'ThinReference')
@@ -180,7 +198,53 @@ const main = async (): Promise<void> => {
   const restoredVerify = await runAction('Verify')
   assert.equal(restoredVerify.ok, true, restoredVerify.output)
 
+  const settingsFile = path.join(userData, 'launcher-settings.json')
+  const settings = JSON.parse(await fs.readFile(settingsFile, 'utf8'))
+  const managerB = path.join(testRoot, 'library-b')
+  const frozenB = path.join(managerB, 'frozen')
+  const switchLibrary = async (managerRoot: string) => write(settingsFile, JSON.stringify({ ...settings, managerRoot }))
+  await fs.mkdir(frozenB, { recursive: true })
+  const move = { ...safeRequest, label: 'Moved', protectSaves: false }
+  const planA = await previewMigration(move)
+  assert(planA.confirmationToken && planA.targetPath)
+  const movedInB = path.join(frozenB, path.basename(planA.targetPath))
+  await switchLibrary(managerB)
+  const fromA = { ...move, confirmationToken: planA.confirmationToken }
+  const stale = await executeMigration(fromA)
+  assert(!stale.ok && /版本管理目录/.test(stale.output), stale.output)
+  assert(!existsSync(planA.targetPath) && !existsSync(movedInB) && !existsSync(path.join(managerB, '.staging')))
+  await switchLibrary(testRoot)
+  assert.match((await executeMigration(fromA)).output, /已使用/)
+  const inside = await previewMigration(move)
+  assert(inside.confirmationToken)
+  let switchDuringInspection = false
+  const internal = await executeMigration({ ...move, confirmationToken: inside.confirmationToken }, {
+    progress: state => { switchDuringInspection = state.phase === '准备迁移暂存目录' },
+    checkpoint: async () => { if (switchDuringInspection) await switchLibrary(managerB) }
+  })
+  assert(!internal.ok && /版本管理目录/.test(internal.output), internal.output)
+  assert(!existsSync(planA.targetPath) && !existsSync(movedInB))
+
+  // A fresh preview for B may use the same name as the already existing
+  // version in A. Activation must write only the pointer for library B.
+  const pointerA = path.join(testRoot, 'current-freeze.json')
+  const untouched = await fs.readFile(pointerA)
+  const existingMetadata = path.join(safePreview.targetPath!, 'metadata', 'freeze.json')
+  const existing = await fs.readFile(existingMetadata)
+  const planB = await previewMigration(safeRequest)
+  assert(planB.confirmationToken && planB.targetPath, planB.warnings.join(' | '))
+  assert.equal(planB.targetPath, path.join(frozenB, path.basename(safePreview.targetPath!)))
+  const approved = { ...safeRequest, confirmationToken: planB.confirmationToken }
+  const moved = await executeMigration(approved)
+  assert(moved.ok, moved.output)
+  assert.match((await executeMigration(approved)).output, /已使用/)
+  assert.equal((await getSnapshot()).config?.FreezeRoot, planB.targetPath)
+  assert.deepEqual(await fs.readFile(pointerA), untouched)
+  assert.deepEqual(await fs.readFile(existingMetadata), existing)
+  assert.equal(JSON.parse(await fs.readFile(path.join(managerB, 'current-freeze.json'), 'utf8')).FreezeRoot, planB.targetPath)
+
   console.log(`MIGRATION_E2E=${JSON.stringify({
+    staleLibraryRejected: true, reusedTokenRejected: true, internalSwitchRejected: true, sameNameActivationIsolated: true,
     root: testRoot,
     fullRoot: fullSnapshot.config?.FreezeRoot,
     thinRoot: thinSnapshot.config?.FreezeRoot,

@@ -237,6 +237,65 @@ async function run() {
   assert.deepEqual(await js('qa.details'), [['Steam', '10000']])
   assert.deepEqual(await js('qa.unexpected'), [])
   await exerciseNexus({ js, until, count, press, click, capture })
+  // All account requests remain in the renderer fixture. Never open a browser,
+  // read a real key, or use the system clipboard.
+  await js(`(() => {
+    const api = window.vault.downloads
+    const state = window.accountQA = { opens: 0, checks: 0, tier: 'unconfigured', mode: 'hold' }
+    api.openNexusKeys = async (...args) => { if (args.length) throw Error('unexpected parameter'); state.opens++ }
+    api.nexusStatus = async () => state.tier
+    api.connectNexus = async value => {
+      if (value !== 'sample') throw Error('invalid fixture')
+      if (state.mode === 'hold') await new Promise((_, reject) => { state.cancel = reject })
+      state.tier = 'standard'
+      return state.tier
+    }
+    api.cancelNexusCheck = async () => state.cancel(Error('已取消'))
+    api.recheckNexus = async () => {
+      state.checks++
+      if (state.mode === 'hold') await new Promise((_, reject) => { state.cancel = reject })
+      if (state.mode === 'rate') throw Error('模拟请求额度限制')
+      state.tier = state.mode
+      if (state.tier === 'unconfigured') throw Error('模拟授权失效')
+      return state.tier
+    }
+  })()`)
+  await click('[data-source=Nexus]')
+  if (!await js("document.querySelector('.dl-nexus details').open")) await click('.dl-nexus details > summary')
+  await press('nexus-keys')
+  await until('accountQA.opens === 1')
+  await capture('[data-download=nexus]', 'nexus-personal-key')
+  await js("document.querySelector('.dl-nexus input').value='sample'")
+  await press('nexus-connect')
+  await count('[data-download=nexus-cancel-check]', 1)
+  assert.equal(await js("document.querySelector('.dl-nexus input').value"), '')
+  await press('nexus-cancel-check')
+  await count('[data-download=nexus-cancel-check]', 0)
+  assert.equal(await js('accountQA.tier'), 'unconfigured')
+  await js("accountQA.mode = 'standard'; document.querySelector('.dl-nexus input').value='sample'")
+  await press('nexus-connect')
+  await count('[data-download=nexus-review]', 1)
+  await js("accountQA.mode = 'hold'")
+  await press('nexus-review')
+  await press('nexus-cancel-check')
+  await count('[data-download=nexus-cancel-check]', 0)
+  assert.equal(await js('accountQA.tier'), 'standard')
+  await js("accountQA.mode = 'rate'")
+  await press('nexus-review')
+  await until("document.querySelector('.dl-target [role=alert]')?.textContent.includes('额度')")
+  await count('[data-download=nexus-review]', 1)
+  await js("accountQA.mode = 'premium'")
+  await press('nexus-review')
+  await until("document.querySelector('.dl-nexus').textContent.includes('Nexus Premium')")
+  await capture('[data-download=nexus]', 'nexus-personal-refresh')
+  await js("accountQA.mode = 'standard'")
+  await press('nexus-review')
+  await until("document.querySelector('.dl-nexus').textContent.includes('普通账号')")
+  await js("accountQA.mode = 'unconfigured'")
+  await press('nexus-review')
+  await count('[data-download=nexus-review]', 0)
+  assert.equal(await js('accountQA.checks'), 5)
+  console.log('NEXUS_PERSONAL_ACCOUNT_RENDERER_PASS')
   assert.deepEqual(blocked, [])
   console.log('DOWNLOAD_QUEUE_UPDATES_RENDERER_PASS', output)
 }

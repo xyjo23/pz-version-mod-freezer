@@ -6,6 +6,7 @@ import type { ManagedMod } from '../shared/mod-package'
 import { baselineRoots, checkedDirectory, extendBaseline, fingerprintTree, inspectPath, readRegularFile, sha, stageTree, type Tree } from './incremental-files'
 import { moveVerified, replace, resolveTarget } from './incremental-service'
 import { discoverLocalMods } from './mod-resolver'
+import { maintenanceProof } from './interrupted-maintenance-proof'
 
 export type Destination = Awaited<ReturnType<typeof resolveTarget>>
 type Revision = Omit<ManagedMod, 'previous'> & { digest: string; identity: string }
@@ -86,7 +87,7 @@ async function subtract(target: Destination, before: Buffer, outgoing: Ownership
 }
 
 export async function commitPackages(target: Destination, store: Store, before: Buffer, outgoing: Ownership[],
-  incoming: Incoming[], recheck: () => Promise<void>): Promise<string> {
+  incoming: Incoming[], recheck: () => Promise<void>, base: string): Promise<string> {
   const operation = randomUUID()
   const dir = path.join(store.root, operation)
   const old = path.join(dir, 'old')
@@ -125,13 +126,16 @@ export async function commitPackages(target: Destination, store: Store, before: 
     !record.workshopId && record.modId === current.modId))) throw new Error('暂存后 MOD 身份变化。')
   const after = staged.length ? extendBaseline(baseline, staged) : baseline
   const rows = store.rows.filter(row => !outgoing.includes(row)).concat(added)
-  const data = JSON.stringify({ operation, target: target.key, before: sha(before), after: sha(after), outgoing, added }, null, 2)
+  const ledger = encode(target, rows)
+  const data = JSON.stringify({ operation, target: target.key, before: sha(before), after: sha(after),
+    priorLedger: store.hash, nextLedger: sha(ledger), outgoing, added }, null, 2)
   await replace(receipt, data, null)
   await recheck()
   const latest = await readStore(target)
   if (latest.hash !== store.hash || sha(await readRegularFile(target.baseline)) !== sha(before)) throw new Error('安装记录或基线变化，请重新预览。')
   await checkedDirectory(target.mods, true)
   await fs.mkdir(target.mods, { recursive: true })
+  const retire = await maintenanceProof(base, 'mod', target.root, operation, data, true)
   await replace(store.marker, data, null)
   const moves: { from: string; to: string; revision: Revision }[] = []
   let baselineWritten = false
@@ -147,7 +151,7 @@ export async function commitPackages(target: Destination, store: Store, before: 
     for (const row of added) await move(stage, target.mods, row.current)
     await replace(target.baseline, after, sha(before))
     baselineWritten = true
-    await replace(store.file, encode(target, rows), store.hash)
+    await replace(store.file, ledger, store.hash)
   } catch (error) {
     try {
       for (const { from, to, revision } of moves.reverse()) {
@@ -155,6 +159,7 @@ export async function commitPackages(target: Destination, store: Store, before: 
       }
       if (baselineWritten) await replace(target.baseline, before, sha(after))
       await fs.unlink(store.marker)
+      await retire()
     } catch {
       throw new Error('回退未完成，已保留现场并停止后续写入。请核对操作记录和备份。' + receipt)
     }
@@ -162,5 +167,6 @@ export async function commitPackages(target: Destination, store: Store, before: 
   }
   // Never undo a committed ledger on a marker cleanup failure.
   try { await fs.unlink(store.marker) } catch { throw new Error('变更已提交，待处理标记无法清除。请核对记录。' + receipt) }
+  await retire()
   return receipt
 }

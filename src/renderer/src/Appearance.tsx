@@ -1,3 +1,4 @@
+import { settingsStore } from './preferences'
 import { Check, Palette } from 'lucide-react'
 import { useLayoutEffect, useState, useSyncExternalStore } from 'react'
 
@@ -22,7 +23,7 @@ function useSystemPreference(query: string) {
 
 function initialPreferences() {
   try {
-    return readAppearance(window.localStorage.getItem(appearanceKey), window.localStorage.getItem(legacyMotionKey))
+    return readAppearance(settingsStore.getItem(appearanceKey), settingsStore.getItem(legacyMotionKey))
   } catch {
     return readAppearance(null, null)
   }
@@ -45,12 +46,7 @@ export function useAppearance() {
   function change(patch: Partial<Appearance>) {
     const next = { ...preferences, ...patch }
     setPreferences(next)
-    try {
-      window.localStorage.setItem(appearanceKey, JSON.stringify(next))
-      setUnsaved(false)
-    } catch {
-      setUnsaved(true)
-    }
+    setUnsaved(!settingsStore.setItem(appearanceKey, JSON.stringify(next)))
   }
   return { preferences, change, motionEnabled: motion === 'full', motion, theme, unsaved }
 }

@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { buffer } from 'node:stream/consumers'
 import test, { type TestContext } from 'node:test'
 import { openPromise } from 'yauzl'
+import { ZipFile } from 'yazl'
 import type { SaveContext } from '../shared/save-center'
-import { applySaveRestore, createSaveBackup, exportSaveZip, listSaveCenter, previewSaveRestore } from './save-center'
+import {
+  applySaveRestore, applySaveZipImport, createAutoBackup, createSaveBackup, exportSaveZip,
+  interruptedSaveSwitches, listSaveCenter, previewSaveRestore, previewSaveZipImport, worldPrefix
+} from './save-center'
 
 const inside = (folder: string): string => path.join(folder, 'Saves', 'Sandbox', '我的世界')
 
@@ -52,7 +57,10 @@ test('ZIP streams one selected world under its mode, including empty files and d
   const stages = new Set<string>()
   const result = await exportSaveZip(ctx, id, file, [], async () => {}, step => { stages.add(step.phase) })
   assert.equal(result.path, file)
-  assert.equal(stages.size, 2)
+  assert.ok([...stages].some(value => value.startsWith('扫描存档 · 0 个文件')))
+  assert.ok(stages.has('压缩世界存档'))
+  assert.ok(stages.has('回读 ZIP 并核对存档摘要'))
+  assert.ok([...stages].some(value => value.startsWith('复查原始内容 · 计算摘要 · 3 / 3')))
   assert.deepEqual(await fs.readdir(dir), [path.basename(file)])
   const zip = await openPromise(file, { autoClose: false, lazyEntries: true, strictFileNames: true })
   try {
@@ -495,4 +503,470 @@ test('redirected restore paths are rejected rather than following a junction aft
   await fs.symlink(other, inside(root), 'junction')
   await assert.rejects(applySaveRestore(ctx, item.id, 'replace', before.token), /不可用|校验失败/)
   assert.equal(await fs.readFile(player, 'utf8'), 'old player')
+})
+
+const idle = async () => {}
+
+test('同名新建世界禁止整档替换，包括内容完全相同的世界和恢复确认后临时换档', async t => {
+  const { ctx, save, player, backup } = await fixture(t)
+  const { item } = await backup()
+  const plan = await previewSaveRestore(ctx, item.id, 'replace')
+  const keep = path.join(ctx.managerRoot, 'prior')
+  await assert.rejects(applySaveRestore(ctx, item.id, 'replace', plan.token, async () => {
+    await fs.rename(save, keep)
+    await fs.cp(keep, save, { recursive: true })
+  }), /目录已变化/)
+  const current = (await listSaveCenter(ctx)).backups[0]
+  assert.equal(current.canReplace, false)
+  assert.equal(current.canCopy, true)
+  assert.match(current.note, /同名存档/)
+  await assert.rejects(previewSaveRestore(ctx, item.id, 'replace'), /身份/)
+  const duplicate = await previewSaveRestore(ctx, item.id, 'copy')
+  await applySaveRestore(ctx, item.id, 'copy', duplicate.token)
+  assert.equal(await fs.readFile(player, 'utf8'), 'old player')
+  assert.equal(await fs.readFile(path.join(keep, 'players.db'), 'utf8'), 'old player')
+})
+
+test('撤销只对应刚刚装入的目录，换档后上一次撤销备份只能恢复为副本', async t => {
+  const { ctx, player, save, backup } = await fixture(t)
+  const { item } = await backup()
+  await fs.writeFile(player, 'playing')
+  const plan = await previewSaveRestore(ctx, item.id, 'replace')
+  await applySaveRestore(ctx, item.id, 'replace', plan.token)
+  const before = (await listSaveCenter(ctx)).backups
+  const undo = before.find(row => row.kind === 'safety')!
+  assert.equal(undo.canReplace, true)
+  assert.equal(before.find(row => row.id === item.id)?.canReplace, false)
+  const peek = await previewSaveRestore(ctx, undo.id, 'replace')
+  await fs.rename(save, path.join(ctx.managerRoot, 'outside'))
+  await fs.mkdir(save)
+  await fs.writeFile(player, 'someone else')
+  await assert.rejects(applySaveRestore(ctx, undo.id, 'replace', peek.token), /身份/)
+  assert.equal(await fs.readFile(player, 'utf8'), 'someone else')
+  assert.equal((await listSaveCenter(ctx)).backups.find(row => row.id === undo.id)?.canReplace, false)
+})
+
+test('退出自动备份只轮换同世界的自动备份，手动、其他世界与不同构建均不动', async t => {
+  const { ctx, player, select, backup } = await fixture(t)
+  const id = await select()
+  const manual = await backup()
+  const other = (await listSaveCenter(ctx)).saves.find(world => world.id !== id)!
+  const otherBackup = await createAutoBackup(ctx, other.id, 1, idle)
+  const oldBuild = await createAutoBackup({ ...ctx, buildId: 'earlier' }, id, 1, idle)
+  const first = await createAutoBackup(ctx, id, 2, idle)
+  await fs.writeFile(player, 'B')
+  const second = await createAutoBackup(ctx, id, 2, idle)
+  await fs.writeFile(player, 'C')
+  const third = await createAutoBackup(ctx, id, 2, idle)
+  assert.match(third.message, /移除 1 份/)
+  assert.equal(third.retentionWarning, false)
+  const stored = (root: string) => fs.readFile(path.join(inside(root), 'players.db'), 'utf8')
+  await assert.rejects(fs.lstat(first.path), { code: 'ENOENT' })
+  assert.equal(await stored(second.path), 'B')
+  assert.equal(await stored(third.path), 'C')
+  assert.equal(await stored(manual.root), 'old player')
+  assert.equal(await stored(oldBuild.path), 'old player')
+  assert.ok((await fs.lstat(otherBackup.path)).isDirectory())
+  const all = (await listSaveCenter(ctx)).backups
+  assert.equal(all.filter(row => row.kind === 'auto').length, 4)
+  const recent = all.find(row => row.kind === 'auto' && row.canReplace && row.sourceSaveId === id)!
+  const plan = await previewSaveRestore(ctx, recent.id, 'copy')
+  const result = await applySaveRestore(ctx, recent.id, 'copy', plan.token)
+  assert.equal(await fs.readFile(path.join(result.path, 'players.db'), 'utf8'), 'C')
+})
+
+test('自动轮换遇到额外文件或摘要异常时保留原件，重名新世界不继承旧记录', async t => {
+  const { ctx, player, save, select } = await fixture(t)
+  const id = await select()
+  const first = await createAutoBackup(ctx, id, 1, idle)
+  const extra = path.join(first.path, 'my-note.txt')
+  await fs.writeFile(extra, 'retain')
+  const second = await createAutoBackup(ctx, id, 1, idle)
+  assert.match(second.message, /暂停轮换/)
+  assert.equal(second.retentionWarning, true)
+  assert.equal(await fs.readFile(extra, 'utf8'), 'retain')
+  await fs.unlink(extra)
+  const old = path.join(inside(first.path), 'players.db')
+  await fs.writeFile(old, 'changed')
+  const third = await createAutoBackup(ctx, id, 1, idle)
+  assert.match(third.message, /暂停轮换/)
+  assert.equal(await fs.readFile(old, 'utf8'), 'changed')
+  await fs.rename(save, path.join(ctx.managerRoot, 'older-world'))
+  await fs.mkdir(save)
+  await fs.writeFile(player, 'other game')
+  await assert.rejects(createAutoBackup(ctx, id, 1, idle), /找不到/)
+  await createAutoBackup(ctx, await select(), 1, idle)
+  assert.equal(await fs.readFile(old, 'utf8'), 'changed')
+  assert.ok((await fs.lstat(third.path)).isDirectory())
+})
+
+test('自动备份拒绝无效份数、非受管版本、退出后重新启动或临时写档', async t => {
+  const { ctx, player, select } = await fixture(t)
+  const id = await select()
+  for (const keep of [0, 1.1, 31, Number.NaN]) await assert.rejects(createAutoBackup(ctx, id, keep, idle), /份数/)
+  await assert.rejects(createAutoBackup({ ...ctx, managed: false }, id, 1, idle), /受管/)
+  let n = 0
+  await assert.rejects(createAutoBackup(ctx, id, 1, async () => {
+    if (++n === 2) throw new Error('游戏已启动')
+  }), /游戏已启动/)
+  n = 0
+  await assert.rejects(createAutoBackup(ctx, id, 1, async () => {
+    if (++n === 2) await fs.writeFile(player, 'late save')
+  }), /变化/)
+  assert.equal((await listSaveCenter(ctx)).backups.length, 0)
+})
+
+test('单世界 ZIP 预览不写盘，导入后保留空目录、Unicode 与原件，重复导入使用新名称', async t => {
+  const { ctx, file, write, player, save } = await zipFixture(t)
+  await fs.writeFile(path.join(save, '空白.txt'), '')
+  await write()
+  await fs.writeFile(player, 'current')
+  const preview = await previewSaveZipImport(ctx, file)
+  assert.equal(preview.name, '我的世界')
+  assert.equal(preview.mode, 'Sandbox')
+  assert.equal(preview.files, 3)
+  await assert.rejects(fs.lstat(preview.targetPath), { code: 'ENOENT' })
+  await assert.rejects(fs.lstat(path.join(ctx.managerRoot, 'save-backups')), { code: 'ENOENT' })
+  const result = await applySaveZipImport(ctx, preview.token, idle)
+  assert.equal(await fs.readFile(player, 'utf8'), 'current')
+  assert.equal(await fs.readFile(path.join(result.path, 'players.db'), 'utf8'), 'old player')
+  assert.equal(await fs.readFile(path.join(result.path, '空白.txt'), 'utf8'), '')
+  assert.deepEqual(await fs.readdir(path.join(result.path, 'chunks', 'empty')), [])
+  await assert.rejects(applySaveZipImport(ctx, preview.token, idle), /预览/)
+  const repeat = await previewSaveZipImport(ctx, file)
+  assert.notEqual(repeat.targetPath, preview.targetPath)
+  await applySaveZipImport(ctx, repeat.token, idle)
+  assert.equal((await listSaveCenter(ctx)).saves.length, 4)
+})
+
+test('ZIP 预览锁定目标和压缩包身份，拒绝链接、替换、空间不足与提交前启动', async t => {
+  const { ctx, file, write, dir, player } = await zipFixture(t)
+  await write()
+  await assert.rejects(previewSaveZipImport({ ...ctx, source: 'Steam' }, file), /受管/)
+  await assert.rejects(previewSaveZipImport(ctx, 'test.zip'), /本地磁盘/)
+  const first = await previewSaveZipImport(ctx, file)
+  await fs.rename(file, file + '.old')
+  await fs.copyFile(file + '.old', file)
+  await assert.rejects(applySaveZipImport(ctx, first.token, idle), /变化/)
+  const second = await previewSaveZipImport(ctx, file)
+  await fs.mkdir(second.targetPath)
+  await assert.rejects(applySaveZipImport(ctx, second.token, idle), /变化/)
+  const third = await previewSaveZipImport(ctx, file)
+  let checks = 0
+  await assert.rejects(applySaveZipImport(ctx, third.token, async () => {
+    if (++checks === 2) throw new Error('游戏已启动')
+  }), /游戏已启动/)
+  await assert.rejects(fs.lstat(third.targetPath), { code: 'ENOENT' })
+  const link = path.join(dir, 'another.zip')
+  await fs.link(file, link)
+  await assert.rejects(previewSaveZipImport(ctx, link), /链接/)
+  await fs.unlink(link)
+  t.mock.method(fs, 'statfs', async () => ({ bsize: 4096, bavail: 1 }))
+  await assert.rejects(previewSaveZipImport(ctx, file), /空间不足/)
+  assert.equal(await fs.readFile(player, 'utf8'), 'old player')
+})
+
+test('ZIP 拒绝多世界、目录冲突、设备名、脚本、链接、伪造数据和校验损坏', async t => {
+  const { ctx, file } = await zipFixture(t)
+  const prefix = 'Saves/Sandbox/West/'
+  const invalid: [string, RegExp, number?][] = [
+    ['Saves/Sandbox/East/map_p.bin', /单人世界/],
+    [prefix + 'PLAYERS.DB', /重名/],
+    [prefix + 'players.db/other.bin', /重名/],
+    [prefix + 'aux.txt', /无效/],
+    [prefix + 'evil.lua', /不安全/],
+    [prefix + 'alias', /链接/, 0o120777],
+    ['outside.bin', /仅支持/]
+  ]
+  for (const [name, error, mode] of invalid) {
+    const zip = new ZipFile()
+    zip.addBuffer(Buffer.from('player'), prefix + 'players.db')
+    zip.addBuffer(Buffer.from('extra'), name, { mode })
+    zip.end()
+    await fs.writeFile(file, await buffer(zip.outputStream))
+    await assert.rejects(previewSaveZipImport(ctx, file), error)
+  }
+  const zip = new ZipFile()
+  zip.addBuffer(Buffer.from('UNIQUE_PLAYER'), prefix + 'players.db', { compress: false })
+  zip.end()
+  const raw = await buffer(zip.outputStream)
+  const at = raw.indexOf('UNIQUE_PLAYER')
+  assert.ok(at > 0)
+  raw[at] ^= 255
+  await fs.writeFile(file, raw)
+  await assert.rejects(previewSaveZipImport(ctx, file), /校验失败/)
+  assert.equal((await listSaveCenter(ctx)).saves.length, 2)
+})
+
+test('ZIP 检测提交前暂存内容变化并保留原件，首次导入允许缺少模式目录', async t => {
+  const { ctx, file, write, player } = await zipFixture(t)
+  await write()
+  const plan = await previewSaveZipImport(ctx, file)
+  let checks = 0
+  await assert.rejects(applySaveZipImport(ctx, plan.token, async () => {
+    if (++checks !== 2) return
+    const root = path.join(ctx.managerRoot, 'save-backups')
+    const name = (await fs.readdir(root)).find(n => n.startsWith('.pz-save-import-'))!
+    await fs.writeFile(path.join(root, name, 'players.db'), 'other data')
+  }), /变化/)
+  await assert.rejects(fs.lstat(plan.targetPath), { code: 'ENOENT' })
+  assert.equal(await fs.readFile(player, 'utf8'), 'old player')
+  const fresh = { ...ctx, cachePath: path.join(ctx.managerRoot, 'frozen', 'test-02', 'cache') }
+  await fs.mkdir(fresh.cachePath, { recursive: true })
+  const next = await previewSaveZipImport(fresh, file)
+  const result = await applySaveZipImport(fresh, next.token, idle)
+  assert.equal(await fs.readFile(path.join(result.path, 'players.db'), 'utf8'), 'old player')
+})
+
+test('自动轮换移出旧备份后若发现新增文件，回退目录且不删除未知内容', async t => {
+  const { ctx, select } = await fixture(t)
+  const id = await select()
+  const first = await createAutoBackup(ctx, id, 1, idle)
+  const rename = fs.rename
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    await rename(from, to)
+    if (from === first.path) await fs.writeFile(path.join(to, 'late.txt'), 'preserve')
+  })
+  const next = await createAutoBackup(ctx, id, 1, idle)
+  assert.equal(next.retentionWarning, true)
+  assert.equal(await fs.readFile(path.join(first.path, 'late.txt'), 'utf8'), 'preserve')
+  assert.equal(await fs.readFile(path.join(inside(first.path), 'players.db'), 'utf8'), 'old player')
+  assert.equal(await fs.readFile(path.join(inside(next.path), 'players.db'), 'utf8'), 'old player')
+})
+
+test('同路径复制回自动备份不继承原回执，原目录归位后恢复匹配', async t => {
+  const { ctx, select } = await fixture(t)
+  const result = await createAutoBackup(ctx, await select(), 1, idle)
+  const record = async () => (await listSaveCenter(ctx)).backups[0]
+  assert.equal((await record()).id, result.verifiedId)
+  const moved = path.join(ctx.managerRoot, 'moved')
+  await fs.rename(result.path, moved)
+  await fs.cp(moved, result.path, { recursive: true })
+  const copy = await record()
+  assert.notEqual(copy.id, result.verifiedId)
+  assert.equal(copy.canCopy, true)
+  assert.match(copy.note, /不参与轮换/)
+  await assert.rejects(previewSaveRestore(ctx, result.verifiedId!, 'copy'), /备份不可用/)
+  await fs.rename(result.path, path.join(ctx.managerRoot, 'copy'))
+  await fs.rename(moved, result.path)
+  assert.equal((await record()).id, result.verifiedId)
+})
+
+test('轮换已移出旧件时新件发生同长改写、换目录或收据损坏，旧件归位且任务失败', async t => {
+  const { ctx, select } = await fixture(t)
+  const id = await select()
+  const first = await createAutoBackup(ctx, id, 1, idle)
+  const rename = fs.rename
+  for (const fault of ['改写', '换目录', '收据']) {
+    let published = '', injected = false
+    const hook = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+      await rename(from, to)
+      if (path.basename(to).startsWith('pzsave-') && to !== first.path) published = to
+      if (from !== first.path) return
+      assert.ok(published)
+      injected = true
+      if (fault === '改写') await fs.writeFile(path.join(inside(published), 'players.db'), 'new player')
+      if (fault === '收据') await fs.writeFile(path.join(published, 'backup.json'), '{}')
+      if (fault === '换目录') {
+        const moved = path.join(ctx.managerRoot, 'moved')
+        await rename(published, moved)
+        await fs.cp(moved, published, { recursive: true })
+      }
+    })
+    await assert.rejects(createAutoBackup(ctx, id, 1, idle), /新自动备份未通过复核/)
+    hook.mock.restore()
+    assert.equal(injected, true)
+    assert.equal(await fs.readFile(path.join(inside(first.path), 'players.db'), 'utf8'), 'old player')
+    await rename(published, path.join(ctx.managerRoot, fault))
+    assert.deepEqual(await fs.readdir(path.dirname(first.path)), [path.basename(first.path)])
+  }
+})
+
+const dumps = {
+  'WorldDictionaryLog.lua': [
+    'log = log or {};', 'table.insert(log, {', '-- Time: 2026/01/01 15:20:30', '{', 'type = "info",',
+    'saveWorld = "我的世界",', 'worldVersion = 253,', 'itemMods = {', '"pz-vanilla",', '},', '},',
+    '{ type = "reg_item", fulltype = "Base.Example", registeryID = 0, isModded = false, modID = "pz-vanilla" }', '};', ''
+  ].join('\r\n'),
+  'WorldDictionaryReadable.lua': [
+    '--[[ ---- ITEMS ---- --]]', 'items = {', '{', 'registryID = 0,', 'fulltype = "Base.Example",', '},', '}',
+    '--[[ ---- STRINGS ---- --]]', 'strings = {', 'Generic = {', '},', '}', '', '}',
+    '--[[ ---- SCRIPTS ---- --]]', 'scripts = {', '}', ''
+  ].join('\r\n')
+}
+
+test('B42 字典辅助文件只在明确选择后省略，原包和回导包均可导入为副本，保留二进制字典', async t => {
+  const { ctx, id, save, file, dir } = await zipFixture(t)
+  for (const [name, data] of Object.entries(dumps)) await fs.writeFile(path.join(save, name), data)
+  await fs.writeFile(path.join(save, 'WorldDictionary.bin'), 'original dictionary')
+  await fs.writeFile(path.join(save, 'mods.txt'), 'example')
+  const cancelled = await exportSaveZip(ctx, id, file, [], idle, undefined, async () => null)
+  assert.equal(cancelled.canceled, true)
+  assert.deepEqual(await fs.readdir(dir), [])
+  for (const option of ['full', 'portable'] as const) {
+    const out = file + option + '.zip'
+    let calls = 0
+    await exportSaveZip(ctx, id, out, [], idle, undefined, async (detail, compatible) => {
+      calls++
+      assert.equal(compatible, true)
+      for (const name of Object.keys(dumps)) assert.ok(detail.includes(name))
+      return option
+    })
+    assert.equal(calls, 1)
+    const original = await fs.readFile(out)
+    const preview = await previewSaveZipImport(ctx, out)
+    assert.deepEqual(preview.skipped, option === 'full' ? Object.keys(dumps) : [])
+    assert.equal(preview.files, 4)
+    if (option === 'full') assert.match(preview.warnings.join('\n'), /旧日志/)
+    const result = await applySaveZipImport(ctx, preview.token, idle)
+    assert.equal(await fs.readFile(path.join(result.path, 'WorldDictionary.bin'), 'utf8'), 'original dictionary')
+    assert.equal(await fs.readFile(path.join(result.path, 'mods.txt'), 'utf8'), 'example')
+    for (const [name, data] of Object.entries(dumps)) {
+      assert.equal(await fs.readFile(path.join(save, name), 'utf8'), data)
+      await assert.rejects(fs.lstat(path.join(result.path, name)), { code: 'ENOENT' })
+    }
+    assert.deepEqual(await fs.readFile(out), original)
+  }
+})
+
+test('不按文件名放行伪装脚本、嵌套字典、缺失主字典或设备名，不误报为 MOD', async t => {
+  const { ctx, file, save, id } = await zipFixture(t)
+  const prefix = 'Saves/Sandbox/West/'
+  const unsafe = 'WorldDictionaryReadable.lua'
+  const log = 'WorldDictionaryLog.lua'
+  for (const [name, data] of [
+    [unsafe, 'return 1'], [unsafe, dumps[unsafe] + 'run()'], [log, dumps[log] + 'return {}'],
+    ['nested/' + unsafe, dumps[unsafe]], [log.toLowerCase(), dumps[log]], ['NUL.txt', 'x'], ['other.lua', 'x'],
+    [unsafe, dumps[unsafe]]
+  ]) {
+    const zip = new ZipFile()
+    zip.addBuffer(Buffer.from('player'), prefix + 'players.db')
+    if (name !== unsafe || data !== dumps[unsafe]) zip.addBuffer(Buffer.from('dictionary'), prefix + 'WorldDictionary.bin')
+    zip.addBuffer(Buffer.from(data), prefix + name)
+    zip.end()
+    await fs.writeFile(file, await buffer(zip.outputStream))
+    await assert.rejects(previewSaveZipImport(ctx, file), (error: Error) => {
+      assert.match(error.message, /无效|不安全|缺少 WorldDictionary/)
+      assert.doesNotMatch(error.message, /MOD/)
+      return true
+    })
+  }
+  await fs.writeFile(path.join(save, 'nested.lua'), 'x')
+  await assert.rejects(exportSaveZip(ctx, id, file + '.zip', [], idle, undefined, async (_message, compatible) => {
+    assert.equal(compatible, false)
+    return 'portable'
+  }), /nested.lua/)
+  await assert.rejects(fs.lstat(file + '.zip'), { code: 'ENOENT' })
+})
+
+test('长世界名按完整字素截断，恢复和多次回导后可再次导出', async t => {
+  const { ctx, save, file, dir } = await zipFixture(t)
+  const stem = 'a'.repeat(179)
+  for (const grapheme of ['😀', 'e\u0301', '👨‍👦']) assert.equal(worldPrefix(stem + grapheme), stem)
+  const name = stem + '😀'
+  await fs.rename(save, path.join(path.dirname(save), name))
+  const id = (await listSaveCenter(ctx)).saves.find(item => item.name === name)!.id
+  await exportSaveZip(ctx, id, file, [], idle)
+  await createSaveBackup(ctx, id)
+  const backup = (await listSaveCenter(ctx)).backups[0]
+  const plan = await previewSaveRestore(ctx, backup.id, 'copy')
+  const restored = await applySaveRestore(ctx, backup.id, 'copy', plan.token)
+  assert.equal(path.basename(restored.path), stem + '_restored')
+  for (const suffix of ['_imported', '_imported_2']) {
+    const peek = await previewSaveZipImport(ctx, file)
+    const result = await applySaveZipImport(ctx, peek.token, idle)
+    assert.equal(path.basename(result.path), stem + suffix)
+    const world = (await listSaveCenter(ctx)).saves.find(item => item.name === path.basename(result.path))!
+    const reexport = path.join(dir, suffix + '.zip')
+    await exportSaveZip(ctx, world.id, reexport, [], idle)
+    assert.equal((await previewSaveZipImport(ctx, reexport)).name, stem + suffix)
+  }
+})
+
+test('整档替换两次改名之间中断，凭暂存目录与恢复前备份身份定位，原位置保持不动', async t => {
+  const { ctx, save, backup, player } = await fixture(t)
+  const { item } = await backup()
+  await fs.writeFile(player, 'latest progress')
+  const plan = await previewSaveRestore(ctx, item.id, 'replace')
+  const rename = fs.rename
+  const kill = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    await rename(from, to)
+    if (from === save) throw new Error('injected stop after rename')
+  })
+  await assert.rejects(applySaveRestore(ctx, item.id, 'replace', plan.token), /injected stop/)
+  kill.mock.restore()
+  await assert.rejects(fs.lstat(save), { code: 'ENOENT' })
+  const found = await interruptedSaveSwitches(ctx)
+  assert.equal(found.length, 1)
+  assert.deepEqual((await listSaveCenter(ctx)).interrupted, found)
+  assert.deepEqual(await interruptedSaveSwitches({ ...ctx, buildId: 'other' }), [])
+  await assert.rejects(previewSaveRestore(ctx, found[0].backupId, 'replace'))
+  const copy = await previewSaveRestore(ctx, found[0].backupId, 'copy')
+  const recovered = await applySaveRestore(ctx, found[0].backupId, 'copy', copy.token)
+  assert.equal(await fs.readFile(path.join(recovered.path, 'players.db'), 'utf8'), 'latest progress')
+  await assert.rejects(fs.lstat(save), { code: 'ENOENT' })
+  const root = path.join(ctx.managerRoot, 'save-backups')
+  const stage = path.join(root, (await fs.readdir(root)).find(n => n.startsWith('.pz-save-'))!)
+  await fs.rename(stage, stage + '-old')
+  await fs.mkdir(stage)
+  assert.deepEqual(await interruptedSaveSwitches(ctx), [])
+})
+
+test('自动备份失去目录身份或被替换时保留并提醒，旧备份缺来源身份时不能覆盖', async t => {
+  const { ctx, select } = await fixture(t)
+  const id = await select()
+  const first = await createAutoBackup(ctx, id, 1, idle)
+  await fs.rename(first.path, first.path + '-old')
+  await fs.cp(first.path + '-old', first.path, { recursive: true })
+  const second = await createAutoBackup(ctx, id, 1, idle)
+  assert.match(second.message, /身份不明/)
+  assert.equal(second.retentionWarning, true)
+  assert.equal(second.retentionSkipped, 1)
+  const rewriteMetadata = async (root: string, key: string) => {
+    const meta = path.join(root, 'backup.json')
+    const data = JSON.parse(await fs.readFile(meta, 'utf8'))
+    delete data[key]
+    const raw = JSON.stringify(data)
+    await fs.writeFile(meta, raw)
+    const next = root.slice(0, -64) + createHash('sha256').update(raw).digest('hex')
+    await fs.rename(root, next)
+    return next
+  }
+  const missing = await rewriteMetadata(second.path, 'dirIdentity')
+  const next = await createAutoBackup(ctx, id, 1, idle)
+  assert.equal(next.retentionSkipped, 2)
+  for (const root of [first.path, missing]) assert.ok((await fs.lstat(root)).isDirectory())
+  const manual = await createSaveBackup(ctx, id)
+  await rewriteMetadata(manual.path, 'sourceIdentity')
+  const old = (await listSaveCenter(ctx)).backups.find(row => row.kind === 'manual')!
+  assert.equal(old.canReplace, false)
+  assert.equal(old.canCopy, true)
+  await assert.rejects(previewSaveRestore(ctx, old.id, 'replace'), /身份/)
+})
+
+test('手动备份报告扫描文件数、复制和复核，无预计字节数时不显示 ETA 或取消', async t => {
+  const { ctx, select } = await fixture(t)
+  const phases: string[] = []
+  await createSaveBackup(ctx, await select(), idle, step => {
+    phases.push(step.phase)
+    assert.equal(step.totalBytes, null)
+    assert.equal(step.etaSeconds, null)
+    assert.equal(step.canControl, false)
+  })
+  for (const phase of ['扫描存档', '复制存档', '复查原始内容', '核验备份副本']) {
+    assert.ok(phases.some(text => text.startsWith(phase) && text.includes('2 个文件') && text.endsWith('秒')))
+  }
+})
+
+test('发布后新自动备份若被改写，任务失败且不轮换任何旧件', async t => {
+  const { ctx, select } = await fixture(t)
+  const id = await select()
+  const first = await createAutoBackup(ctx, id, 1, idle)
+  const rename = fs.rename
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    await rename(from, to)
+    if (path.basename(to).startsWith('pzsave-')) await fs.writeFile(path.join(inside(to), 'players.db'), 'new player')
+  })
+  await assert.rejects(createAutoBackup(ctx, id, 1, idle), /校验失败|备份文件已改变|未通过复核/)
+  assert.equal(await fs.readFile(path.join(inside(first.path), 'players.db'), 'utf8'), 'old player')
 })

@@ -84,7 +84,7 @@ export function createTaskCenter(base: string, downloads: Pick<DownloadApi, 'lis
 
   async function run<T>(
     kind: Exclude<JobKind, 'download'>, title: string, work: (control: Controls) => Promise<T>,
-    migration?: VaultJob['migration']
+    migration?: VaultJob['migration'], cancellableScan = false
   ): Promise<T> {
     await ready
     const row: VaultJob = {
@@ -93,7 +93,7 @@ export function createTaskCenter(base: string, downloads: Pick<DownloadApi, 'lis
     }
     const stop: Stop = { aborted: false }
     const updateCommands = () => {
-      row.commands = !row.canControl || !migration ? [] :
+      row.commands = !row.canControl ? [] : cancellableScan ? (row.state === 'running' ? ['cancel'] : []) : !migration ? [] :
         row.state === 'paused' ? ['resume', 'cancel'] : row.state === 'running' ? ['pause', 'cancel'] :
           row.state === 'pausing' ? ['cancel'] : []
     }
@@ -113,12 +113,12 @@ export function createTaskCenter(base: string, downloads: Pick<DownloadApi, 'lis
           updateCommands()
           await new Promise<void>(resolve => { stop.wake = resolve; void save() })
         }
-        if (stop.aborted) throw new Error('用户已取消迁移。')
+        if (stop.aborted) throw new Error(cancellableScan ? '已取消统计，未移动任何文件。' : '用户已取消迁移。')
         return paused
       }
     }
     jobs.set(row.id, row)
-    if (migration) stops.set(row.id, stop)
+    if (migration || cancellableScan) stops.set(row.id, stop)
     await save()
     try {
       const result = await work(control)
@@ -166,6 +166,9 @@ export function createTaskCenter(base: string, downloads: Pick<DownloadApi, 'lis
 
   return {
     run,
+    scanSpace<T>(work: (control: Controls) => Promise<T>) {
+      return run('storage', '统计备份和快照空间', work, undefined, true)
+    },
     async list(): Promise<JobFeed> {
       await ready
       const now = Date.now()

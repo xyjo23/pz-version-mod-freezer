@@ -5,6 +5,7 @@ import type { FreezeConfig } from '../shared/types'
 import type { ThinAction, ThinMaintenanceApi, ThinPlan } from '../shared/thin-maintenance'
 import { directory, identity, optional, parse, replace, same, stamp } from './dedup-files'
 import { inspectPath, readRegularFile, sha } from './incremental-files'
+import { maintenanceProof } from './interrupted-maintenance-proof'
 import { checkGame, copyIndependent, copyPlan, ready, rooted, verifyRefs } from './thin-maintenance-files'
 import { dependents, encode, inventory, metadata, problem, related, removeRegistration, type Edit, type Inventory,
   type Item, type Options } from './thin-maintenance-index'
@@ -174,26 +175,32 @@ async function commit(options: Options, data: Prepared) {
   const marks: string[] = []
   const written: Edit[] = []
   const record = encode({ action: plan.action, target: item.root, destination: plan.destination, operation,
+    affected: data.affected.map(row => ({ root: row.root, dir: row.dir })), targetDir: item.dir,
     files: edits.map((row, i) => ({ file: row.file, backup: i + '.bak', before: sha(row.before), after: sha(row.after) })) })
-  await fs.writeFile(join(operation, 'plan.json'), record, { flag: 'wx' })
-  for (const [i, edit] of edits.entries()) await fs.writeFile(join(operation, i + '.bak'), edit.before, { flag: 'wx' })
+  await fs.writeFile(join(operation, 'plan.json'), record, { flag: 'wx', flush: true })
+  for (const [i, edit] of edits.entries()) await fs.writeFile(join(operation, i + '.bak'), edit.before, { flag: 'wx', flush: true })
   if (plan.action === 'archive') await fs.mkdir(path.dirname(plan.destination))
   await beforePublish()
+  const retire = await maintenanceProof(options.base, 'thin', state.managerRoot, path.basename(operation), record, true)
   let archived = false
   const clear = async () => {
     for (const file of marks) {
       if (!(await readRegularFile(file)).equals(record)) throw new Error('操作记录已变化。')
       await fs.unlink(file)
     }
+    await retire()
   }
   try {
     for (const row of data.affected) {
       const file = marker(row.root)
       await directory(path.dirname(file))
-      await fs.writeFile(file, record, { flag: 'wx' })
+      await fs.writeFile(file, record, { flag: 'wx', flush: true })
       marks.push(file)
     }
     if (plan.action === 'archive') {
+      const pending = join(operation, 'pending.json')
+      await fs.writeFile(pending, record, { flag: 'wx', flush: true })
+      marks.push(pending)
       if (identity((await inspectPath(item.root))!) !== item.dir || await inspectPath(plan.destination)) throw new Error('版本目录已变化。')
       await directory(path.dirname(plan.destination))
       await fs.rename(item.root, plan.destination)

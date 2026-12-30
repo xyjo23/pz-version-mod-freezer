@@ -8,11 +8,41 @@ import { discoverLocalMods, discoverWorkshopMods } from './mod-resolver.ts'
 import { groupModCandidates } from './mod-sources'
 import { planModLoadout } from './mod-loadout-planner'
 import { deriveWorkshopIds } from './mod-profile-sources'
+import { watchScan } from './scan-activity'
 
 const write = async (filePath: string, contents: string): Promise<void> => {
   await fs.mkdir(path.dirname(filePath), { recursive: true })
   await fs.writeFile(filePath, contents, 'utf8')
 }
+
+test('启动检查并发发现多个 MOD 时保留原顺序与清单内容，并限制在途读取', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-mod-guard-'))
+  t.after(async () => {
+    assert.equal(path.dirname(root), path.resolve(os.tmpdir()))
+    assert.ok(path.basename(root).startsWith('pz-mod-guard-'))
+    await fs.rm(root, { recursive: true, force: true })
+  })
+  for (let i = 0; i < 36; i++) {
+    const project = i < 32 ? path.join(root, String(100 + i % 16), 'mods') : root
+    await write(path.join(project, 'Mod' + i, '42', 'mod.info'), 'id=Game.' + i)
+  }
+  const serial = await discoverLocalMods(root, '42.23.0')
+  const workshop = await discoverWorkshopMods(root, '42.23.0')
+  const original = fs.readFile
+  let inFlight = 0, peak = 0
+  t.mock.method(fs, 'readFile', async (name: string) => {
+    peak = Math.max(peak, ++inFlight)
+    try {
+      await new Promise(resolve => setTimeout(resolve, name.includes('Mod0') ? 15 : 2))
+      return await original(name)
+    } finally { inFlight-- }
+  })
+  const concurrent = await watchScan(() => discoverLocalMods(root, '42.23.0'))
+  assert.deepEqual(concurrent, serial)
+  assert.deepEqual(await watchScan(() => discoverWorkshopMods(root, '42.23.0')), workshop)
+  assert.ok(peak > 1 && peak <= 16)
+  assert.equal(inFlight, 0)
+})
 
 test('B42 目录选择 common 加不高于游戏版本的最高变体', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-mod-resolver-'))

@@ -7,6 +7,7 @@ import test, { type TestContext } from 'node:test'
 import type { FreezeConfig, FreezeVersionSummary } from '../shared/types'
 import type { SnapshotRecord } from '../shared/world-snapshots'
 import { installSnapshotHeap, snapshotHeap } from './runtime-settings'
+import { createBackupSpace } from './backup-space'
 import { createWorldLibrary } from './world-library'
 import { createWorldSnapshots } from './world-snapshots'
 import { checkSnapshotPayload } from './backup-health'
@@ -107,6 +108,28 @@ async function setup(t: TestContext) {
   }
   return { api, library, managerRoot, base, home, config, versions, current, write, capture, checkCopy, files }
 }
+
+test('only older verified snapshots can be recycled and restored copies retain proof for reindexing', async t => {
+  const { api, managerRoot, base, capture, home, write } = await setup(t)
+  await write(home, 'game/projectzomboid.jar', 'synthetic game fixture')
+  const first = (await capture('first')).record
+  const second = (await capture('second')).record
+  const bin = path.join(managerRoot, 'simulated-trash')
+  const storage = createBackupSpace({
+    base, snapshots: api, managerRoot: async () => managerRoot, check: async () => {},
+    trash: async folder => { assert.equal(folder, first.folder); await fs.rename(folder, bin) }
+  })
+  const report = await storage.scan()
+  const old = report.items.find(r => !r.protected)
+  assert.ok(old, JSON.stringify(report))
+  await storage.recycle(report.token, old.id, true)
+  assert.deepEqual((await api.list()).records.map(r => r.id), [second.id])
+  await fs.rename(bin, first.folder)
+  const proof = await api.verify(first.id, true)
+  assert.ok(proof.token)
+  await api.repairIndex(proof.token, true)
+  assert.equal((await api.list()).records.length, 2)
+})
 
 test('旧快照深检保留归档路径原样，按 Windows 文件名核对混合大小写的清单、JAR 和启动配置', async t => {
   const { home, config, base, api, capture, write } = await setup(t)

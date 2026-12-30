@@ -1,0 +1,31 @@
+.va-warning, .va-protection {
+  padding: 10px 14px; margin: 0 0 14px; color: var(--tone-warning); border-radius: 10px;
+  font-size: 13px; line-height: 1.6; border: 1px solid var(--border); background: var(--panel); overflow-wrap: anywhere;
+}
+.va-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+.va-filters label { min-width: 190px; flex: 1; gap: 8px; display: flex; align-items: center; }
+.va-filters input { width: 100%; min-width: 0; border: 0; background: transparent; color: var(--text); }
+.va-filters label, .va-filters select, .va-filters button {
+  border: 1px solid var(--border); border-radius: 9px; padding: 8px 12px; background: var(--field); color: var(--text);
+}
+.va-filters button:hover, .va-filters label:focus-within { border-color: var(--lime); }
+.va-all { cursor: pointer; color: var(--lime-bright); background: transparent; font-size: 12px; padding: 6px; border: 0; }
+.va-all:hover { text-decoration: underline; }
+.app-shell .version-radar .radar-axis { font-size: 12px; color: var(--text); font-weight: 600; }
+.app-shell .version-radar .radar-axis span { background: var(--field); padding: 2px 3px; border-radius: 4px; }
+.app-shell .radar-blip:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.app-shell .console-radar .radar-blip:not(.current) { width: 24px; height: 24px; }
+.app-shell .console-radar .radar-blip:not(.current) .radar-dot { inset: 8px; }
+.va-protection { display: flex; flex-wrap: wrap; column-gap: 12px; font-size: 12px; margin: 8px 0; }
+.va-protection[data-state="info"] { color: var(--text); }
+.va-protection span { color: var(--muted); }
+.va-protection b { font-weight: 600; }
+
+.va-protection select { border: 1px solid var(--border); border-radius: 6px; padding: 2px; color: var(--text); background: var(--field); }
+.va-pending { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 12px 0; }
+.va-pending + .va-pending { border-top: 1px solid var(--border); }
+.va-pending > div { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere; }
+.va-pending code { display: block; margin-top: 6px; overflow-wrap: anywhere; }
+
+.va-summary { margin: 12px 0; }
+.va-summary pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--field); padding: 12px; border-radius: 8px; color: var(--text); user-select: text; font-size: 12px; line-height: 1.7; }

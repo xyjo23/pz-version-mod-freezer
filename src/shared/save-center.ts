@@ -11,7 +11,7 @@ export type SaveEntry = { id: string; contextPath?: string; name: string; mode: 
 export type SaveBackup = {
   id: string
   sourceSaveId?: string
-  kind: 'manual' | 'safety' | 'migration' | 'legacy'
+  kind: 'auto' | 'manual' | 'safety' | 'migration' | 'legacy'
   name: string
   mode: string
   createdAt: string
@@ -27,7 +27,10 @@ export type SaveCenter = {
   backups: SaveBackup[]
   backupRoot: string
   warnings: string[]
+  interrupted?: InterruptedSaveSwitch[]
 }
+
+export type InterruptedSaveSwitch = Pick<SaveBackup, 'name' | 'mode' | 'createdAt'> & { backupId: string }
 
 export type RestoreMode = 'copy' | 'replace'
 export type SaveRestorePreview = {
@@ -47,5 +50,10 @@ export type SaveRestorePreview = {
 export type SaveChange = {
   message: string
   path: string
+  canceled?: boolean
   safetyBackupPath?: string
+  verifiedId?: string
+  retentionWarning?: boolean
+  retentionSkipped?: number
+  retentionPaused?: boolean
 }

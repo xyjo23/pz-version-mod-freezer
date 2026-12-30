@@ -17,7 +17,11 @@ export type WorldRow = WorldRef & {
   canContinue: boolean
   reason: string
 }
-export type WorldIndex = { worlds: WorldRow[]; warnings: string[] }
+export type WorldIndex = {
+  worlds: WorldRow[]
+  warnings: string[]
+  interrupted?: { target: string; name: string; mode: string }[]
+}
 export type WorldApi = {
   list(): Promise<WorldIndex>
   check(ref: WorldRef): Promise<{ missing: string[]; ambiguous: string[] }>

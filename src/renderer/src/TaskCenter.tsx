@@ -124,7 +124,7 @@ export function TaskCenter({ jobs, warning, refresh, downloads, retryMigration }
           </div>
         </div>
         {job.commands.includes('cancel') && job.id === confirm && <div className="tc-row tc-confirm">
-          <p>{job.migration ? '取消后保留已复制的暂存数据，原版本不变。' : '取消将移除这项下载的未完成数据。'}</p>
+          <p>{job.migration ? '取消后保留已复制的暂存数据，原版本不变。' : job.kind === 'storage' ? '只停止统计，不会移动或删除任何备份。' : '取消将移除这项下载的未完成数据。'}</p>
           <div className="tc-actions"><button onClick={() => setConfirm('')}>保留任务</button>
             <button data-job="confirm-cancel" disabled={!!pending} onClick={() => void control(job, 'cancel')}>确认取消</button></div>
         </div>}

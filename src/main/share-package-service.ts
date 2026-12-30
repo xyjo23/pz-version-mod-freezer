@@ -17,7 +17,7 @@ import type {
 import { analyzeCompatibility } from './compatibility-service'
 import { groupModCandidates, unresolvedModSource } from './mod-sources'
 import { analyzeIntegrity } from './integrity-service'
-import { executeMigration } from './migration-service'
+import { executeMigration, previewMigration } from './migration-service'
 import { atomicWriteFileIfChanged, atomicWriteJsonIfChanged } from './safe-write'
 import { fingerprintDirectory, type DirectoryFingerprint } from './share-package-fingerprint'
 import { createShareEnvelope, parseSharePackage, serializeSharePackage, SHARE_PACKAGE_MAX_BYTES } from './share-package-format'
@@ -304,13 +304,19 @@ export const installSharePackageAt = async (filePath: string, hooks: ShareInstal
   const activeVersion = sourceType === 'Frozen' ? (await listVersions()).find((version) => version.isActive) : null
   if (sourceType === 'Frozen' && !activeVersion) return { ok: false, message: '找不到当前冻结版本登记。', output: '请重新登记或切换当前版本后再试。', installedRoot: null }
   const label = safeFileName(`共享_${envelope.manifest.title}`).slice(0, 80)
-  const migration = await executeMigration({
+  const request = {
     sourceType,
     sourceId: activeVersion?.id,
     mode: 'SafeCopy',
     label,
     protectSaves: false
-  })
+  } as const
+  const preview = await previewMigration(request)
+  if (!preview.confirmationToken || !preview.targetPath || !snapshot.managerRoot ||
+      path.dirname(preview.targetPath) !== path.join(snapshot.managerRoot, 'frozen')) {
+    return { ok: false, message: '重建条件或版本管理目录已变化，请重新确认。', output: preview.warnings.join('\n'), installedRoot: null }
+  }
+  const migration = await executeMigration({ ...request, confirmationToken: preview.confirmationToken })
   if (!migration.ok) return { ok: false, message: migration.message, output: migration.output, installedRoot: null }
 
   const installed = await getSnapshot()

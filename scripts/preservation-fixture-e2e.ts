@@ -6,7 +6,7 @@ import path from 'node:path'
 import { app } from 'electron'
 
 import { analyzeIntegrity } from '../src/main/integrity-service'
-import { executeMigration } from '../src/main/migration-service'
+import { migrateFixture } from './confirmed-migration'
 import { exclusiveTask, preservation } from '../src/main/preservation-service'
 import { activateVersion, getSnapshot, listCurrentMods, listVersions } from '../src/main/vault-service'
 import type { FreezeConfig } from '../src/shared/types'
@@ -86,7 +86,7 @@ const arrange = async () => {
 
   const source = (await listVersions()).find((version) => version.isActive)
   assert(source?.isHealthy && source.origin === 'Managed' && source.freezeRoot === donor)
-  const migrated = await executeMigration({ sourceType: 'Frozen', sourceId: source.id, mode: 'SafeCopy', label: 'Preservation', protectSaves: true })
+  const migrated = await migrateFixture({ sourceType: 'Frozen', sourceId: source.id, mode: 'SafeCopy', label: 'Preservation', protectSaves: true })
   assert(migrated.ok, migrated.output)
   const snapshot = await getSnapshot()
   assert.equal(snapshot.activeSource, 'Frozen')
@@ -162,7 +162,7 @@ const verifyBaseline = async (expected: number) => {
 const deriveThin = async (target: string, label: string) => {
   const full = (await listVersions()).find((v) => v.isActive)
   assert(full?.freezeRoot === target && full.storageMode === 'FullCopy')
-  const result = await executeMigration({ sourceType: 'Frozen', sourceId: full.id, mode: 'FastLink', label, protectSaves: false })
+  const result = await migrateFixture({ sourceType: 'Frozen', sourceId: full.id, mode: 'FastLink', label, protectSaves: false })
   assert(result.ok, result.output)
   const thin = (await getSnapshot()).config
   assert(thin?.StorageMode === 'ThinReference' && thin.BaseFreezeRoot === target && thin.ReferencedMods)

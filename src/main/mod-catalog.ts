@@ -185,7 +185,7 @@ const logicalCatalogDigest = (game: GameIdentity, javaRuntime: ModCatalog['javaR
   return createHash('sha256').update(JSON.stringify(logical), 'utf8').digest('hex').toUpperCase()
 }
 
-type CatalogWorkers = { pool: ScanPool; hashed: number }
+type CatalogWorkers = { pool: Pick<ScanPool, 'run'>; hashed: number }
 
 const buildEntry = async (mod: ResolvedMod, targetVersion: string, buffers: Buffer[], scan?: ScanDigests, workers?: CatalogWorkers, animations?: AnimationIndex): Promise<ModCatalogEntry> => {
   const catalogId = `mod-${createHash('sha256').update(path.resolve(mod.record.rootPath).toLowerCase(), 'utf8').digest('hex').slice(0, 20)}`
@@ -364,7 +364,7 @@ export const buildModCatalog = async (options: CatalogOptions): Promise<ModCatal
   const mods: ModCatalogEntry[] = []
   const buffers = Array.from({ length: 8 }, () => Buffer.allocUnsafe(256 * 1024))
   const scan = options.scan
-  const pool = scan && scan.pending >= scan.workerThreshold ? await ScanPool.open(scan) : undefined
+  const pool = scan && scan.pending >= scan.workerThreshold ? await ScanPool.stage(scan) : undefined
   const workers = pool && { pool, hashed: 0 }
   try {
     const ordered = [...options.mods].sort((left, right) => left.record.rootPath.localeCompare(right.record.rootPath, 'en'))

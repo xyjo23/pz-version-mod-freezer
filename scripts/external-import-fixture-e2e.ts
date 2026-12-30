@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { app } from 'electron'
 
-import { activateVersion, getSnapshot, importVersionPaths, listVersions } from '../src/main/vault-service'
+import { activateVersion, getSnapshot, importVersionPaths, listVersions, listVersionsReadOnly } from '../src/main/vault-service'
 import type { FreezeConfig } from '../src/shared/types'
 
 const testRoot = process.env.PZ_IMPORT_E2E_ROOT
@@ -81,7 +81,61 @@ const main = async (): Promise<void> => {
   assert.equal(persisted.isHealthy, true)
   assert.equal(path.resolve(persisted.config!.FreezeRoot), path.resolve(externalRoot))
 
+  // Force the Windows rename fallback and start a real refresh while only
+  // the rollback file exists. It must not reconstruct a partial registry.
+  const registry = path.join(userData, 'version-registry.json')
+  const rollback = registry + '.pzvault-rollback'
+  const beta = path.join(testRoot, 'external-beta')
+  await fs.cp(externalRoot, beta, { recursive: true })
+  const rename = fs.rename
+  let blocked = false
+  let refresh: ReturnType<typeof listVersions> | undefined
+  let completed = false
+  fs.rename = async (from, to) => {
+    if (to === registry && !blocked) {
+      blocked = true
+      throw Object.assign(new Error('Simulated Windows target in use'), { code: 'EPERM' })
+    }
+    await rename(from, to)
+    if (to === rollback) {
+      assert(!existsSync(registry))
+      refresh = listVersions().finally(() => { completed = true })
+      await new Promise(resolve => setTimeout(resolve, 50))
+      assert(!completed, 'A concurrent refresh read the registry during the fallback gap.')
+    }
+  }
+  try {
+    assert.equal((await importVersionPaths([beta])).imported, 1)
+  } finally { fs.rename = rename }
+  assert(blocked && refresh)
+  assert.equal((await refresh).length, 2)
+  assert.equal((await listVersions()).length, 2)
+  const extra = Array.from({ length: 12 }, (_, i) => path.join(testRoot, 'external-' + i))
+  await Promise.all(extra.map(dir => fs.cp(externalRoot, dir, { recursive: true })))
+  await Promise.all(extra.flatMap(dir => [importVersionPaths([dir]), listVersions()]))
+  assert.equal((await listVersions()).length, 14)
+  const healthy = await fs.readFile(registry)
+  // Restart materialization. Read-only scans must never rename files.
+  await fs.rename(registry, rollback)
+  assert.equal((await listVersionsReadOnly()).length, 14)
+  assert(!existsSync(registry) && existsSync(rollback))
+  assert.equal((await listVersions()).length, 14)
+  assert(!existsSync(rollback))
+  assert.deepEqual(await fs.readFile(registry), healthy)
+  await fs.writeFile(rollback, healthy)
+  for (const corrupt of ['{', JSON.stringify({ ...JSON.parse(healthy.toString()), versions: [null] })]) {
+    await fs.writeFile(registry, corrupt)
+    await assert.rejects(listVersions(), /登记无法解析/)
+    await assert.rejects(importVersionPaths([beta]), /登记无法解析/)
+    assert.equal(await fs.readFile(registry, 'utf8'), corrupt)
+    assert.deepEqual(await fs.readFile(rollback), healthy)
+  }
+  await fs.writeFile(registry, healthy)
+  await fs.unlink(rollback)
+  assert.equal((await listVersions()).length, 14)
+
   console.log(`EXTERNAL_IMPORT_E2E=${JSON.stringify({
+    fallbackRefreshSerialized: true, concurrentRegistrations: 14, rollbackRecovered: true, corruptPreserved: true,
     root: testRoot,
     externalRoot,
     imported: firstImport.imported,

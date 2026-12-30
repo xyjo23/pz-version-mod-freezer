@@ -261,3 +261,92 @@ test('空结果与网络异常分开处理，超限、错页、限流、异站�
     assert.equal(result.total, undefined)
   }
 })
+
+test('列表等待 14 秒首包仍能正常显示，限流和无法解析的页面不发起重试', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const slow = browseWorkshop(options, async () => new Promise<Response>(resolve =>
+    setTimeout(() => resolve(new Response(html())), 14_000)))
+  t.mock.timers.tick(14_000)
+  assert.equal((await slow).items.length, 1)
+  for (const [response, warning] of [
+    [new Response('', { status: 429 }), /限制/],
+    [new Response('<script id="valve-ssr-data">invalid</script>'), /页面格式/]
+  ] as const) {
+    let calls = 0
+    const page = await browseWorkshop(options, async () => { calls++; return response })
+    assert.equal(calls, 1)
+    assert.match(page.warning!, warning)
+    assert.equal(page.total, undefined)
+  }
+})
+
+test('工坊列表网络超时后只重试一次，挂起响应头和正文均受截止时间约束', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const signals: AbortSignal[] = []
+  let bodyCancelled = false
+  const page = browseWorkshop(options, async (_, init) => {
+    signals.push(init.signal!)
+    if (signals.length === 1) return new Promise<Response>(() => {})
+    return new Response(new ReadableStream({ cancel: () => { bodyCancelled = true } }))
+  })
+  t.mock.timers.tick(20_000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(signals[0].aborted)
+  t.mock.timers.tick(1499)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(signals.length, 1)
+  t.mock.timers.tick(1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(signals.length, 2)
+  t.mock.timers.tick(20_000)
+  const result = await page
+  assert.match(result.warning!, /超时.*重试一次/)
+  assert.ok(signals[1].aborted)
+  assert.ok(bodyCancelled)
+  assert.equal(result.items.length, 0)
+  assert.equal(result.total, undefined)
+  assert.equal(new URL(result.official.item.page).searchParams.get('p'), '2')
+})
+
+test('工坊检索支持退避期间取消、新请求替换、忽略旧取消和不响应中止的迟到结果', async t => {
+  const calls: AbortSignal[] = []
+  let late!: (response: Response) => void
+  const { api } = await fixture(t, async (_, init) => {
+    calls.push(init.signal!)
+    if (calls.length === 1) return new Response('', { status: 503 })
+    if (calls.length === 2) return new Promise<Response>(resolve => { late = resolve })
+    return new Response(html())
+  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const first = api.workshopBrowse(options, 'first')
+  await new Promise(resolve => setImmediate(resolve))
+  await api.cancelWorkshopBrowse('first')
+  await assert.rejects(first, /取消/)
+  t.mock.timers.tick(2000)
+  assert.equal(calls.length, 1)
+  const second = api.workshopBrowse(options, 'second')
+  const third = api.workshopBrowse(options, 'third')
+  await api.cancelWorkshopBrowse('second')
+  await assert.rejects(second, /取消/)
+  assert.ok(calls[1].aborted)
+  assert.equal(calls[2].aborted, false)
+  assert.equal((await third).items.length, 1)
+  late(new Response(html()))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 3)
+})
+
+test('工坊列表 503 退避后恢复，重试只使用原有的匿名筛选地址', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const urls: string[] = []
+  const page = browseWorkshop(options, async (url, init) => {
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.credentials, 'omit')
+    urls.push(url)
+    return urls.length === 1 ? new Response('', { status: 503 }) : new Response(html())
+  })
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(1500)
+  assert.equal((await page).items.length, 1)
+  assert.deepEqual(urls, [urls[0], urls[0]])
+})

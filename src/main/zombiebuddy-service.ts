@@ -251,7 +251,7 @@ export function createZombieBuddy(options: Options): ZombieApi {
         catch (error) { warnings.push('本地版本库未更新。' + explain(error)) }
       }
       if (swap && data.cache) await save(data.cache)
-      const operation = await applyZombieFiles({ ...data, local, check: options.check, adopt: action === 'adopt' })
+      const operation = await applyZombieFiles({ ...data, local, base: options.base, check: options.check, adopt: action === 'adopt' })
       if (source!.choice.source !== 'library') await save(local, download)
       if (swap) {
         const note = await options.after?.(data.target).catch(explain)

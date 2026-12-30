@@ -44,6 +44,28 @@ async function setup(t: TestContext) {
   return { write, library, managerRoot, base, versions, v, selected, context, read, intent }
 }
 
+test('首页可在当前版本最后一个世界移走后定位中断备份，不误关联同名版本', async t => {
+  const { versions, v, library, selected, managerRoot } = await setup(t)
+  versions.splice(0, 1)
+  v.isActive = true
+  await library.bind(selected, true)
+  const ctx = { managerRoot, cachePath: v.cachePath!, version: v.version, buildId: '1', source: 'Frozen' as const, managed: true }
+  const item = (await listSaveCenter(ctx)).backups.find(b => b.kind === 'manual')!
+  const plan = await previewSaveRestore(ctx, item.id, 'replace')
+  const rename = fs.rename
+  const kill = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    await rename(from, to)
+    if (from === selected.savePath) throw new Error('injected stop')
+  })
+  await assert.rejects(applySaveRestore(ctx, item.id, 'replace', plan.token), /injected stop/)
+  kill.mock.restore()
+  const result = await library.list()
+  assert.equal(result.worlds.length, 0)
+  assert.deepEqual(result.interrupted, [{ target: v.freezeRoot, mode: selected.mode, name: selected.name }])
+  v.isActive = false
+  assert.equal((await library.list()).interrupted, undefined)
+})
+
 test('首页只比对所选世界所属版本的有效来源，不切换活动版本，保留重复和缺失证据', async t => {
   const { library, selected, versions, v, write, context } = await setup(t)
   versions[0].isActive = true

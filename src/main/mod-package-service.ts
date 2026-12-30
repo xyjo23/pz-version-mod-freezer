@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import type { IncrementalTarget } from '../shared/incremental'
 import type { DownloadTask } from '../shared/mod-download'
+import { selectWithDependencies } from '../shared/mod-download-plan'
 import type { PackageApi, PackageItem, PackagePlan } from '../shared/mod-package'
 import type { CompatibilityModRecord } from '../shared/types'
 import { baselineRoots, checkedDirectory, fingerprintTree, readRegularFile, sha, verifyLayout } from './incremental-files'
@@ -44,21 +45,43 @@ function sameOrigin(old: DownloadTask, task: DownloadTask) {
   return old.source === task.source && (old.source === 'Local' || (!!old.repositoryId && old.repositoryId === task.repositoryId))
 }
 
-function checkSelection(current: CompatibilityModRecord[], removed: Ownership[], added: CompatibilityModRecord[], version: string) {
+type Candidate = { item: PackageItem; prior: Ownership | undefined; record: CompatibilityModRecord }
+type SelectionContext = { current: CompatibilityModRecord[]; candidates: Candidate[]; version: string }
+
+function planSelection(current: CompatibilityModRecord[], removed: Ownership[], added: CompatibilityModRecord[], version: string) {
   const rest = current.filter(record => !removed.some(row => path.basename(record.rootPath) === row.current.directory))
+  const validation = planModLoadout([...rest, ...added], [], added.map(mod => mod.modId!), null, version)
+  return validation.blockers.join('\n') || null
+}
+
+function checkSelection(current: CompatibilityModRecord[], removed: Ownership[], added: CompatibilityModRecord[], version: string) {
   if (added.length) {
-    const validation = planModLoadout([...rest, ...added], [], added.map(mod => mod.modId!), null, version)
-    if (validation.blockers.length) throw new Error(validation.blockers.join('\n'))
+    const issue = planSelection(current, removed, added, version)
+    if (issue) throw new Error(issue)
   } else {
+    const rest = current.filter(record => !removed.some(row => path.basename(record.rootPath) === row.current.directory))
     const dependent = rest.find(mod => !mod.sourceIssue && mod.require.some(id => removed.some(row => row.current.modId === id)))
     if (dependent) throw new Error('仍有已安装 MOD 依赖此项，请先核对。' + dependent.name)
   }
 }
 
+function selectedItems<T extends Candidate>(candidates: T[], ids: string[]) {
+  if (!Array.isArray(ids) || !ids.length || ids.length > 100 || new Set(ids).size !== ids.length) throw new Error('请选择有效的安装项。')
+  const selected = candidates.filter(c => ids.includes(c.item.id))
+  if (selected.length !== ids.length) throw new Error('所选安装项不在当前预览内。')
+  return selected
+}
+
+function selectionIssue(current: CompatibilityModRecord[], selected: Candidate[], version: string) {
+  const blocked = selected.find(c => c.item.blocker)
+  if (blocked) return blocked.item.blocker
+  return planSelection(current, selected.flatMap(c => c.prior ? [c.prior] : []), selected.map(c => c.record), version)
+}
+
 export function createPackageManager(options: Options): PackageApi {
   // The renderer receives only a nonce. Neither install roots nor archive paths
   // can be supplied by the renderer, a ZIP entry or a downloaded release.
-  let preview: { token: string; taskId: string; fingerprint: string; created: number; target: string } | undefined
+  let preview: { token: string; taskId: string; fingerprint: string; created: number; target: string; context: SelectionContext } | undefined
 
   async function prepare(active: IncrementalTarget, task: DownloadTask, source: string, luaFiles: number) {
     const target = await resolveTarget(active)
@@ -82,6 +105,7 @@ export function createPackageManager(options: Options): PackageApi {
       let blocker = record.sourceIssue || record.sourceUncertainty || null
       if (!blocker) {
         if (!modId || /[;,\r\n\u0000-\u001f]/.test(modId) || record.workshopId) blocker = '无法确认独立的本地 MOD 身份。'
+        else if (requires.includes(modId)) blocker = '包内依赖存在循环，项目依赖自身。' + modId
         else if (available.get(modId)?.length !== 1) blocker = '包中有重复的 Mod ID。'
         else if (conflict) blocker = '依赖来源存在冲突或不适用。' + conflict
         else if (missing.length) blocker = '未找到必需依赖。' + missing.join('、')
@@ -116,6 +140,19 @@ export function createPackageManager(options: Options): PackageApi {
       }
       if (prior === blocked.size) break
     }
+    // Only block an individual choice when its mandatory bundle alone is
+    // cyclic. Independent items remain installable and optional updates can
+    // change the graph, so check the actual selection separately as well.
+    const cycles = new Map<PackageItem, string>()
+    for (const item of items) {
+      if (item.blocker || !item.bundled.length) continue
+      const group = selectedItems(candidates, selectWithDependencies(items, [], item.id))
+      const records = group.map(c => c.record)
+      const plan = planModLoadout(records, [], records.map(mod => mod.modId!), null, target.version)
+      const loop = plan.issues.find(issue => issue.kind === 'cycle')
+      if (loop) cycles.set(item, loop.message)
+    }
+    for (const [item, message] of cycles) item.blocker = message
     const fingerprint = sha(JSON.stringify([state.fingerprint, task, items, luaFiles]))
     return { state, target, items, candidates, fingerprint }
   }
@@ -132,7 +169,7 @@ export function createPackageManager(options: Options): PackageApi {
       }
       await options.check()
     }
-    const receiptPath = await commitPackages(target, state.store, state.before, outgoing, incoming, recheck)
+    const receiptPath = await commitPackages(target, state.store, state.before, outgoing, incoming, recheck, options.base)
     const warning = await options.after(active)
     return { message: warning ? message + ' ' + warning : message, receiptPath }
   }
@@ -147,13 +184,25 @@ export function createPackageManager(options: Options): PackageApi {
       const active = await options.target(expected)
       const { path: archive, task } = await options.packageFor(taskId)
       return withPackage(options.base, archive, task.sha256!, async (dir, luaFiles): Promise<PackagePlan> => {
-        const { items, fingerprint, target } = await prepare(active, task, dir, luaFiles)
+        const { items, candidates, state, fingerprint, target } = await prepare(active, task, dir, luaFiles)
         const token = randomUUID()
-        preview = { token, taskId, fingerprint, created: Date.now(), target: expected }
+        const context = {
+          current: state.mods, version: target.version,
+          candidates: candidates.map(({ item, prior, record }) => ({ item, prior, record }))
+        }
+        preview = { token, taskId, fingerprint, created: Date.now(), target: expected, context }
         const warnings = ['仅复制选中的 MOD，不会自动启用。更新前会检查引用并保留原目录。']
         if (task.source === 'Local') warnings.push('本地 ZIP 的作者身份未核实。更新同 ID 项前，请确认新旧包来自同一作者。')
         return { token, task, target: target.root, items, luaFiles, warnings }
       })
+    },
+    async selection(token, ids) {
+      const saved = preview
+      if (!saved || saved.token !== token || Date.now() - saved.created > 10 * 60_000) {
+        throw new Error('安装预览已过期，请重新预览。')
+      }
+      const { candidates, current, version } = saved.context
+      return selectionIssue(current, selectedItems(candidates, ids), version)
     },
     async dependencies(expected, token) {
       const saved = preview
@@ -170,7 +219,7 @@ export function createPackageManager(options: Options): PackageApi {
     async install(expected, token, ids, trusted) {
       const saved = preview
       preview = undefined
-      if (!saved || saved.token !== token || Date.now() - saved.created > 10 * 60_000) throw new Error('安装预览已过期，请重新预览。')
+      if (!saved || saved.token !== token || saved.target !== expected || Date.now() - saved.created > 10 * 60_000) throw new Error('安装预览已过期，请重新预览。')
       if (!Array.isArray(ids) || !ids.length || ids.length > 100 || new Set(ids).size !== ids.length) throw new Error('请选择有效的安装项。')
       await options.check()
       const active = await options.target(expected)
@@ -179,11 +228,10 @@ export function createPackageManager(options: Options): PackageApi {
         if (luaFiles && trusted !== true) throw new Error('请先核对并确认信任含 Lua 的安装包。')
         const { target, state, candidates, fingerprint } = await prepare(active, task, dir, luaFiles)
         if (saved.fingerprint !== fingerprint) throw new Error('安装包、目标或基线已变化，请重新预览。')
-        const selected = candidates.filter(c => ids.includes(c.item.id))
-        if (selected.length !== ids.length) throw new Error('所选安装项不在当前预览内。')
-        for (const { item } of selected) if (item.blocker) throw new Error(item.blocker)
+        const selected = selectedItems(candidates, ids)
+        const issue = selectionIssue(state.mods, selected, target.version)
+        if (issue) throw new Error(issue)
         const outgoing = selected.flatMap(c => c.prior ? [c.prior] : [])
-        checkSelection(state.mods, outgoing, selected.map(c => c.record), target.version)
         const incoming = selected.map(({ record, tree }) => ({ task, tree, source: record.rootPath, modId: record.modId!, name: record.name }))
         return commit(active, target, state, outgoing, incoming, '已安装 ' + selected.length + ' 项。需要时请到 MOD 中心启用。')
       })

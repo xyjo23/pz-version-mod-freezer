@@ -16,7 +16,7 @@ import { readGameIdentity } from './game-identity'
 import { discoverLocalMods, discoverWorkshopMods, toModSummaries } from './mod-resolver'
 import { frozenLaunchArguments } from './launch-arguments'
 import { monitorExternalLaunch, monitorSpawnedLaunch, snapshotConsole, type LaunchMonitorOptions } from './launch-monitor'
-import { assertPathWithin, atomicWriteJsonIfChanged, isPathWithin, isRealPathWithin, normalizeRoot } from './safe-write'
+import { assertPathWithin, atomicWriteJsonIfChanged, isPathWithin, isRealPathWithin, normalizeRoot, transactJson } from './safe-write'
 import { ensureSteamClientRunning } from './steam-client'
 import { detectSteamInstallation, launchSteamGame, validateSteamGame } from './steam-service'
 
@@ -39,50 +39,42 @@ const emptyRegistry = (): VersionRegistry => ({ schemaVersion: 1, managerRoots: 
 const rootKey = (value: string): string => normalizeRoot(value).toLowerCase()
 const registrationId = (freezeRoot: string): string => `frozen-${createHash('sha256').update(rootKey(freezeRoot), 'utf8').digest('hex').slice(0, 16)}`
 
-const readSettings = async (): Promise<LauncherSettings> => {
+const absolute = (value: unknown): value is string => typeof value === 'string' && path.isAbsolute(value)
+const parseSettings = (raw: string | null): LauncherSettings => {
+  if (raw === null) return { managerRoot: null, activeSource: 'Steam', activeVersionRoot: null }
   try {
-    const raw = await fs.readFile(getSettingsPath(), 'utf8')
-    const parsed = JSON.parse(raw) as { managerRoot?: unknown; activeSource?: unknown; activeVersionRoot?: unknown }
-    const managerRoot = typeof parsed.managerRoot === 'string' ? parsed.managerRoot : null
-    const activeVersionRoot = typeof parsed.activeVersionRoot === 'string' ? parsed.activeVersionRoot : null
+    const parsed = parseJson<Partial<LauncherSettings>>(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        (parsed.managerRoot != null && !absolute(parsed.managerRoot)) ||
+        (parsed.activeVersionRoot != null && !absolute(parsed.activeVersionRoot)) ||
+        (parsed.activeSource !== undefined && !['Steam', 'Frozen'].includes(parsed.activeSource))) throw new Error()
+    const managerRoot = parsed.managerRoot ?? null
+    const activeVersionRoot = parsed.activeVersionRoot ?? null
     const activeSource = parsed.activeSource === 'Steam' ? 'Steam' : activeVersionRoot || managerRoot ? 'Frozen' : 'Steam'
     return { managerRoot, activeSource, activeVersionRoot }
   } catch {
-    return { managerRoot: null, activeSource: 'Steam', activeVersionRoot: null }
+    throw new Error('版本库设置无法解析。已保留 launcher-settings.json，请核对文件或从备份恢复。')
   }
 }
 
-const saveSettings = async (settings: LauncherSettings): Promise<void> => {
-  await atomicWriteJsonIfChanged(getSettingsPath(), settings)
-}
+const readSettings = () => transactJson(getSettingsPath(), async raw => ({ result: parseSettings(raw) }), true)
+const updateSettings = (change: (value: LauncherSettings) => LauncherSettings | undefined) =>
+  transactJson(getSettingsPath(), async raw => ({ result: undefined, next: change(parseSettings(raw)) }))
 
-const saveManagerRoot = async (managerRoot: string): Promise<void> => {
-  const settings = await readSettings()
-  await saveSettings({ ...settings, managerRoot })
-}
-
-const saveActiveSource = async (activeSource: LauncherSettings['activeSource'], activeVersionRoot?: string): Promise<void> => {
-  const settings = await readSettings()
-  await saveSettings({ ...settings, activeSource, activeVersionRoot: activeVersionRoot ? normalizeRoot(activeVersionRoot) : settings.activeVersionRoot })
-}
-
-const readRegistry = async (): Promise<VersionRegistry> => {
+const parseRegistry = (raw: string | null): VersionRegistry => {
+  if (raw === null) return emptyRegistry()
   try {
-    const parsed = parseJson<Partial<VersionRegistry>>(await fs.readFile(getRegistryPath(), 'utf8'))
-    const managerRoots = Array.isArray(parsed.managerRoots) ? parsed.managerRoots.filter((value): value is string => typeof value === 'string') : []
-    const versions = Array.isArray(parsed.versions) ? parsed.versions.filter((value): value is VersionRegistration => (
-      Boolean(value) && typeof value.id === 'string' && typeof value.freezeRoot === 'string' &&
-      (value.origin === 'Managed' || value.origin === 'External') && typeof value.registeredAt === 'string'
-    )) : []
-    return { schemaVersion: 1, managerRoots, versions }
+    const parsed = parseJson<VersionRegistry>(raw)
+    if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.managerRoots) || !parsed.managerRoots.every(absolute) ||
+      !Array.isArray(parsed.versions) || !parsed.versions.every(value => value && typeof value.id === 'string' && value.id &&
+        absolute(value.freezeRoot) && (value.managerRoot === undefined || absolute(value.managerRoot)) &&
+        (value.origin === 'Managed' || value.origin === 'External') && typeof value.registeredAt === 'string')) throw new Error()
+    return parsed
   } catch {
-    return emptyRegistry()
+    throw new Error('版本登记无法解析。已保留 version-registry.json，请核对文件或从备份恢复。')
   }
 }
-
-const saveRegistry = async (registry: VersionRegistry): Promise<void> => {
-  await atomicWriteJsonIfChanged(getRegistryPath(), registry)
-}
+const readRegistry = () => transactJson(getRegistryPath(), async raw => ({ result: parseRegistry(raw) }), true)
 
 const addManagerRoot = (registry: VersionRegistry, managerRoot: string): boolean => {
   const normalized = normalizeRoot(managerRoot)
@@ -169,9 +161,9 @@ const legacyActiveRoot = async (managerRoot: string | null): Promise<string | nu
   }
 }
 
-const syncRegistry = async (readOnly = false): Promise<{ registry: VersionRegistry; settings: LauncherSettings; activeRoot: string | null }> => {
+const syncRegistry = (readOnly = false) => transactJson(getRegistryPath(), async raw => {
   const settings = await readSettings()
-  const registry = await readRegistry()
+  const registry = parseRegistry(raw)
   let changed = false
   if (settings.managerRoot) changed = addManagerRoot(registry, settings.managerRoot) || changed
 
@@ -198,12 +190,12 @@ const syncRegistry = async (readOnly = false): Promise<{ registry: VersionRegist
     }
   }
 
-  if (!readOnly) {
-    if (changed) await saveRegistry(registry)
-    if (!settings.activeVersionRoot && activeRoot) await saveSettings({ ...settings, activeVersionRoot: activeRoot })
+  if (!readOnly && !settings.activeVersionRoot && activeRoot) {
+    await updateSettings(current => current.managerRoot === settings.managerRoot && !current.activeVersionRoot
+      ? { ...current, activeVersionRoot: activeRoot } : undefined)
   }
-  return { registry, settings: { ...settings, activeVersionRoot: settings.activeVersionRoot ?? activeRoot }, activeRoot }
-}
+  return { result: { registry, settings: { ...settings, activeVersionRoot: activeRoot }, activeRoot }, next: changed ? registry : undefined }
+}, readOnly)
 
 const normalizedVersionConfig = (config: FreezeConfig, freezeRoot: string): FreezeConfig => {
   const gamePath = config.StorageMode === 'ThinReference' ? config.GamePath : path.join(freezeRoot, 'game')
@@ -384,12 +376,14 @@ export const chooseManagerRoot = async (): Promise<LauncherSnapshot> => {
 
   await fs.mkdir(path.join(managerRoot, 'frozen'), { recursive: true })
   await fs.mkdir(path.join(managerRoot, 'logs'), { recursive: true })
-  const previousSettings = await readSettings()
-  const registry = await readRegistry()
-  if (previousSettings.managerRoot) addManagerRoot(registry, previousSettings.managerRoot)
-  addManagerRoot(registry, managerRoot)
-  await saveRegistry(registry)
-  await saveManagerRoot(managerRoot)
+  await transactJson(getRegistryPath(), async raw => {
+    const previousSettings = await readSettings()
+    const registry = parseRegistry(raw)
+    if (previousSettings.managerRoot) addManagerRoot(registry, previousSettings.managerRoot)
+    addManagerRoot(registry, managerRoot)
+    return { result: undefined, next: registry }
+  })
+  await updateSettings(current => ({ ...current, managerRoot }))
   await syncRegistry()
   return getSnapshot()
 }
@@ -430,6 +424,7 @@ const collectVersions = async (readOnly: boolean): Promise<FreezeVersionSummary[
         created: config.Created,
         workshopProjectCount: config.WorkshopProjectCount,
         effectiveModCount: effectiveModCount(config),
+        unresolvedModCount: config.UnresolvedModCount,
         storageMode: config.StorageMode ?? 'FullCopy',
         managerRoot: registration.origin === 'External' ? undefined : registration.managerRoot ?? config.ManagerRoot,
         shareInstallStatus: config.ShareInstallStatus,
@@ -444,7 +439,6 @@ const collectVersions = async (readOnly: boolean): Promise<FreezeVersionSummary[
 
 export const activateVersion = async (versionId: string): Promise<LauncherSnapshot> => {
   if (!versionId) throw new Error('Invalid version identifier.')
-  const settings = await readSettings()
   const versions = await listVersions()
   const version = versions.find((candidate) => (
     candidate.id === versionId || rootKey(candidate.freezeRoot) === rootKey(versionId) || path.basename(candidate.freezeRoot) === versionId
@@ -477,12 +471,12 @@ export const activateVersion = async (versionId: string): Promise<LauncherSnapsh
   }
 
   if (owningManagerRoot) await persistManagedVersionConfig(owningManagerRoot, freezeRoot, nextConfig)
-  await saveSettings({
+  await updateSettings(settings => ({
     ...settings,
     managerRoot: owningManagerRoot ?? settings.managerRoot,
     activeSource: 'Frozen',
     activeVersionRoot: freezeRoot
-  })
+  }))
   return getSnapshot()
 }
 
@@ -506,8 +500,8 @@ export const updateActiveManagedVersionConfig = async (
   return getSnapshot()
 }
 
-export const importVersionPaths = async (selectedPaths: string[]): Promise<VersionImportResult> => {
-  const registry = await readRegistry()
+export const importVersionPaths = (selectedPaths: string[]): Promise<VersionImportResult> => transactJson(getRegistryPath(), async raw => {
+  const registry = parseRegistry(raw)
   let imported = 0
   let skipped = 0
   for (const selectedPath of selectedPaths) {
@@ -533,12 +527,11 @@ export const importVersionPaths = async (selectedPaths: string[]): Promise<Versi
       }
     }
   }
-  await saveRegistry(registry)
   const message = imported
     ? `已登记 ${imported} 个版本${skipped ? `，跳过 ${skipped} 个无效或重复目录` : ''}。`
     : `没有登记新版本；跳过 ${skipped} 个无效或重复目录。请选择包含 metadata\\freeze.json 的版本目录。`
-  return { canceled: false, imported, skipped, message }
-}
+  return { result: { canceled: false, imported, skipped, message }, next: registry }
+})
 
 export const importVersion = async (): Promise<VersionImportResult> => {
   const result = await dialog.showOpenDialog({
@@ -551,7 +544,7 @@ export const importVersion = async (): Promise<VersionImportResult> => {
 }
 
 export const activateSteam = async (): Promise<LauncherSnapshot> => {
-  await saveActiveSource('Steam')
+  await updateSettings(current => ({ ...current, activeSource: 'Steam' }))
   return getSnapshot()
 }
 
@@ -560,6 +553,9 @@ export type CheckedLaunch = LaunchMonitorOptions & {
   session: GameSessionContext; steamPath: string; agents?: AgentLaunch | null
   onProcessEnd?: () => Promise<void>
 }
+
+let prepareExitBackup: ((target: CheckedLaunch) => Promise<void>) | undefined
+export function onFrozenLaunch(prepare: NonNullable<typeof prepareExitBackup>) { prepareExitBackup = prepare }
 
 export const dispatchCheckedLaunch = async (target: CheckedLaunch, beforeStart: (waitedForSteam?: boolean) => Promise<void>): Promise<ActionResult> => {
   const { source, cachePath, executable, args, session, expectedVersion, expectedBuildId, steamPath } = target
@@ -577,6 +573,8 @@ export const dispatchCheckedLaunch = async (target: CheckedLaunch, beforeStart: 
 
     const readiness = await ensureSteamClientRunning(steamPath)
     // A cold start or user login leaves time for Steam to update referenced files.
+    try { await prepareExitBackup?.(target) }
+    catch { session.onExit = async () => '未能锁定自动备份的存档信息，请手动备份。' }
     await beforeStart(readiness.waited)
     const before = await snapshotConsole(cachePath)
     const child = spawn(executable, target.agents ? agentArguments(target.agents, args) : args, {

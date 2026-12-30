@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { app } from 'electron'
 
-import { executeMigration } from '../src/main/migration-service'
+import { migrateFixture } from './confirmed-migration'
 import { listVersions } from '../src/main/vault-service'
 
 const testRoot = process.env.PZ_MIGRATION_INTERRUPT_ROOT
@@ -17,7 +17,7 @@ const main = async (): Promise<void> => {
   const baseRoot = path.join(testRoot, 'frozen', 'interrupt-base')
   const baseVersion = (await listVersions()).find((version) => path.resolve(version.freezeRoot) === path.resolve(baseRoot))
   if (!baseVersion) throw new Error('Interrupt fixture base version was not registered.')
-  const result = await executeMigration({ sourceType: 'Frozen', sourceId: baseVersion.id, mode: 'SafeCopy', label: 'Round6 Forced Stop', protectSaves: false })
+  const result = await migrateFixture({ sourceType: 'Frozen', sourceId: baseVersion.id, mode: 'SafeCopy', label: 'Round6 Forced Stop', protectSaves: false })
   console.log(`MIGRATION_INTERRUPT_WORKER=${JSON.stringify(result)}`)
   if (!result.ok) throw new Error(result.output)
 }

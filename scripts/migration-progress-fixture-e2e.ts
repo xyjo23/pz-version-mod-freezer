@@ -4,7 +4,8 @@ import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { app } from 'electron'
 
-import { executeMigration, previewMigration, type MigrationControl, type MigrationSnapshot } from '../src/main/migration-service'
+import { previewMigration, type MigrationControl, type MigrationSnapshot } from '../src/main/migration-service'
+import { migrateFixture } from './confirmed-migration'
 import { MigrationProgress } from '../src/main/migration-progress'
 import { getSnapshot, listVersions } from '../src/main/vault-service'
 import type { FreezeConfig, MigrationRequest } from '../src/shared/types'
@@ -82,7 +83,7 @@ async function main() {
   const stage = path.join(root, '.staging', path.basename(target) + '.pzvault-stage')
   const snapshotRoot = path.join(root, 'save-backups')
   const stopBackup = controls(s => s.phase === '复制迁移前存档' && s.completedBytes > 0, async () => { throw new Error('用户已取消迁移。') })
-  const partial = await executeMigration({ ...request, label: 'backup-interrupt' }, stopBackup.control)
+  const partial = await migrateFixture({ ...request, label: 'backup-interrupt' }, stopBackup.control)
   assert.equal(partial.ok, false)
   assert(stopBackup.hit())
   const unfinishedBackups = await fs.readdir(snapshotRoot)
@@ -90,7 +91,7 @@ async function main() {
   assert(unfinishedBackups[0].startsWith('.pz-save-'))
   assert(!existsSync(path.join(snapshotRoot, unfinishedBackups[0], 'backup.json')))
   const prior = controls(s => s.phase === '提交前复核', async () => { throw new Error('用户已取消迁移。') })
-  const cancelled = await executeMigration(request, prior.control)
+  const cancelled = await migrateFixture(request, prior.control)
   assert(prior.hit())
   assert.equal(cancelled.ok, false)
   assert.equal(prior.sealed(), false)
@@ -120,7 +121,7 @@ async function main() {
     assert(!existsSync(target))
     await wait(30)
   })
-  const resumed = await executeMigration(request, retry.control)
+  const resumed = await migrateFixture(request, retry.control)
   assert.equal(resumed.ok, true, resumed.output)
   assert.ok(retry.hit() && retry.sealed())
   assert.match(resumed.output, /已核验并复用.*1 个/)
@@ -143,7 +144,7 @@ async function main() {
     const changed = controls(s => s.phase === '提交前复核', async () => {
       await fs.appendFile(path.join(folder, file), 'added while paused')
     })
-    const rejected = await executeMigration(probe, changed.control)
+    const rejected = await migrateFixture(probe, changed.control)
     assert(changed.hit() && !changed.sealed())
     assert.equal(rejected.ok, false)
     assert.match(rejected.output, reason)
@@ -154,7 +155,7 @@ async function main() {
   }
   for (const mode of ['SafeCopy', 'FastLink'] as const) {
     const unchanged = controls(s => s.phase === '提交前复核', async () => { await wait(10) })
-    const committed = await executeMigration({ ...request, mode, label: 'unchanged-' + mode, protectSaves: false }, unchanged.control)
+    const committed = await migrateFixture({ ...request, mode, label: 'unchanged-' + mode, protectSaves: false }, unchanged.control)
     assert.equal(committed.ok, true, committed.output)
     assert(unchanged.hit() && unchanged.sealed())
   }
@@ -166,7 +167,7 @@ async function main() {
       await wait(50)
       assert.equal((await getSnapshot()).config?.FreezeRoot, previous)
     })
-    const result = await executeMigration({ ...request, mode, label: mode, protectSaves: false }, run.control)
+    const result = await migrateFixture({ ...request, mode, label: mode, protectSaves: false }, run.control)
     assert.equal(result.ok, true, result.output)
     assert(run.hit() && run.sealed())
     const complete = run.snapshots.find(s => s.phase === phase && s.totalBytes === s.completedBytes && s.completedBytes > 0)

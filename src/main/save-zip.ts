@@ -116,8 +116,12 @@ async function directoryState(world: World, tree: Inventory) {
   return stamp(keys)
 }
 
+export const exceedsImportLimits = (expanded: number, compressed: number) =>
+  compressed > 64 * 1024 ** 3 || expanded > 64 * 1024 ** 3 ||
+  (expanded > 256 * 1024 ** 2 && expanded > compressed * 300)
+
 export async function writeSaveZip(world: World, tree: Inventory, file: string, destination: () => Promise<void>,
-  recheck: () => Promise<void>, progress?: Progress) {
+  recheck: () => Promise<void>, progress?: Progress, portable = false) {
   const dir = path.dirname(file)
   const prefix = 'Saves/' + world.mode + '/' + world.name + '/'
   const names = new Set<string>()
@@ -144,6 +148,10 @@ export async function writeSaveZip(world: World, tree: Inventory, file: string, 
     } finally { await handle.close() }
     if ((await fileInfo(temp)).id !== owner) throw changed()
     const verified = await verify(temp, tree, prefix, progress)
+    const exceedsLimit = exceedsImportLimits(tree.bytes, verified.bytes)
+    if (portable && exceedsLimit) {
+      throw new Error('此 ZIP 大小或压缩率超过导入限制，未生成回导副本，请选择完整留存。')
+    }
     const checkSource = async () => {
       await recheck()
       // Content rehashing precedes the game-idle probe. Detect files swapped
@@ -164,12 +172,13 @@ export async function writeSaveZip(world: World, tree: Inventory, file: string, 
       if (!['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS', 'EINVAL'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
       await space(dir, verified.bytes)
       await destination()
-      return await copyExclusive(temp, verified, file, async () => {
+      await copyExclusive(temp, verified, file, async () => {
         const copy = await verify(file, tree, prefix, progress)
         await checkSource()
         if (stamp(copy) !== stamp(await fileInfo(file))) throw changed()
         return copy
       })
+      return exceedsLimit
     }
     try {
       if (stamp(await fileInfo(file)) !== stamp({ ...verified, links: 2 })) throw changed()
@@ -177,5 +186,6 @@ export async function writeSaveZip(world: World, tree: Inventory, file: string, 
       await removeOwned(file, owner)
       throw error
     }
+    return exceedsLimit
   } finally { if (owner) await removeOwned(temp, owner) }
 }

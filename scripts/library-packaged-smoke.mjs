@@ -117,6 +117,12 @@ export async function exerciseLibrary({ js, click, until, capture, root, target,
   const [source] = (await api('listVersions')).filter(v => v.isActive)
   assert.equal(source.freezeRoot, target)
   assert.equal(source.storageMode, 'Deduplicated')
+  // Build the load before preflight. A size change must invalidate confirmation.
+  if (process.argv.includes('--p3')) {
+    // Leave enough real copy work for the task list to refresh before the
+    // migration enters its non-pausable commit stage on a fast local disk.
+    for (let i = 0; i < 2600; i++) write(path.join(cache, 'test-copy', String(i)), 'synthetic file ' + i)
+  }
   await click('.maintenance-mode-tabs button:first-child')
   await click('.source-choices button:nth-child(2)')
   await fill('.migration-workflow select', source.id)
@@ -124,11 +130,6 @@ export async function exerciseLibrary({ js, click, until, capture, root, target,
   await fill('.migration-workflow input', 'QA Share')
   await until("!!document.querySelector('.migration-preview.ready') && document.querySelector('.migration-preview-heading em').textContent === '去重冻结版'")
   await shot('dedup-migration', '.mode-choices')
-  if (process.argv.includes('--p3')) {
-    // Leave enough real copy work for the task list to refresh before the
-    // migration enters its non-pausable commit stage on a fast local disk.
-    for (let i = 0; i < 2600; i++) write(path.join(cache, 'test-copy', String(i)), 'synthetic file ' + i)
-  }
   await click('.migration-execute')
   if (process.argv.includes('--p3')) {
     await click('[data-kind=migration] [data-job=pause]')

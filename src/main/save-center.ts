@@ -1,10 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, promises as fs, type Stats } from 'node:fs'
 import path from 'node:path'
-import type { RestoreMode, SaveBackup, SaveCenter, SaveChange, SaveContext, SaveEntry, SaveRestorePreview } from '../shared/save-center'
+import type { InterruptedSaveSwitch, RestoreMode, SaveBackup, SaveCenter, SaveChange, SaveContext, SaveEntry, SaveRestorePreview } from '../shared/save-center'
 import { isPathWithin } from './safe-write'
-import { identity } from './dedup-files'
+import { identity, stamp, validIdentity } from './dedup-files'
 import { writeSaveZip } from './save-zip'
+import { inspectWorldZip, planZip, zipSource, type ExportChoice } from './save-import'
+import { isDictionaryDump } from './save-dictionary'
+import { expireAutomatic } from './save-auto'
+import type { SaveZipImportPreview } from '../shared/save-import'
 import type { Progress } from './personal-backup-files'
 
 // IPC supplies the current trusted context. The renderer can select only an opaque ID.
@@ -26,6 +30,25 @@ const component = (name: string): string => {
     throw new Error(`不安全的文件名：${name}`)
   }
   return name
+}
+
+// Leave room for the suffix and subsequent collision numbers. Never split a
+// surrogate pair, combining character sequence or emoji joined with ZWJ.
+export function worldPrefix(value: string, limit = 180) {
+  let name = ''
+  for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)) {
+    const next = name + segment
+    if (next.length > limit || (process.platform !== 'win32' && Buffer.byteLength(next) > limit)) break
+    name = next
+  }
+  return name || 'World'
+}
+
+async function newWorldPath(parent: string, name: string, suffix: '_restored' | '_imported') {
+  const base = worldPrefix(name) + suffix
+  let target = path.join(parent, base)
+  for (let i = 2; await stat(target); i++) target = path.join(parent, base + '_' + i)
+  return target
 }
 
 const stat = async (file: string): Promise<Stats | null> => {
@@ -65,6 +88,13 @@ const requireDir = async (target: string): Promise<void> => {
   if (!await directory(target)) throw new Error(`目录不存在：${target}`)
 }
 
+async function directoryId(folder: string) {
+  await requireDir(folder)
+  const info = await fs.lstat(folder, { bigint: true })
+  if (!info.isDirectory() || !info.ino) throw new Error('目录身份不明，请重新检查。')
+  return identity(info)
+}
+
 const roots = async (ctx: SaveContext) => {
   await requireDir(ctx.managerRoot)
   await requireDir(ctx.cachePath)
@@ -79,7 +109,7 @@ const roots = async (ctx: SaveContext) => {
 }
 
 type Save = SaveEntry & { folder: string }
-type Backup = SaveBackup & { folder: string; digest?: string }
+type Backup = SaveBackup & { folder: string; digest?: string; autoOwner?: string; skipRotation?: boolean }
 type FileRecord = { name: string; bytes: number; sha256: string }
 export type Inventory = { files: FileRecord[]; directories: string[]; bytes: number; digest: string }
 
@@ -103,9 +133,28 @@ export const listSaves = async (root: string, warnings: string[]): Promise<Save[
   return result.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt))
 }
 
-const collect = async (root: string) => {
+// The total is unknown until traversal finishes. Show real counts and elapsed
+// time, with no fabricated byte rate or ETA during file-oriented phases.
+function fileCounter(progress: Progress | undefined, phase: string, total?: number) {
+  const start = Date.now()
+  let last = -Infinity
+  return (files: number, final = false) => {
+    if (!progress) return
+    const now = Date.now()
+    if (!final && now - last < 350) return
+    last = now
+    progress({
+      phase: phase + ' · ' + files + (total === undefined ? '' : ' / ' + total) + ' 个文件 · ' + Math.floor((now - start) / 1000) + ' 秒',
+      completedBytes: 0, totalBytes: null, bytesPerSecond: null, etaSeconds: null, canControl: false
+    })
+  }
+}
+
+const collect = async (root: string, progress?: Progress, phase = '扫描存档') => {
   const files: string[] = []
   const directories: string[] = []
+  const count = fileCounter(progress, phase)
+  count(0)
   const walk = async (relative: string): Promise<void> => {
     const folder = path.join(root, relative)
     if (!(await stat(folder))?.isDirectory() || !same(folder, await fs.realpath(folder))) throw new Error(`目录异常：${folder}`)
@@ -114,12 +163,13 @@ const collect = async (root: string) => {
       if (entry.isDirectory()) {
         directories.push(name)
         await walk(name)
-      } else if (entry.isFile()) files.push(name)
+      } else if (entry.isFile()) count(files.push(name))
       else throw new Error(`存档中存在链接或特殊文件：${name}`)
     }
   }
   await requireDir(root)
   await walk('')
+  count(files.length, true)
   if (!files.length) throw new Error('空存档不能备份或恢复。')
   return { files: files.sort(), directories: directories.sort() }
 }
@@ -139,8 +189,11 @@ const parallel = async <T, R>(values: T[], work: (value: T) => Promise<R>): Prom
   return results
 }
 
-const inventory = async (root: string): Promise<Inventory> => {
-  const listing = await collect(root)
+export const inventory = async (root: string, progress?: Progress, phase = '扫描存档'): Promise<Inventory> => {
+  const listing = await collect(root, progress, phase)
+  const count = fileCounter(progress, phase + ' · 计算摘要', listing.files.length)
+  let complete = 0
+  count(0)
   const files = await parallel(listing.files, async (name) => {
     const file = path.join(root, name)
     const before = await stat(file)
@@ -154,33 +207,40 @@ const inventory = async (root: string): Promise<Inventory> => {
       else for await (const data of handle.createReadStream({ autoClose: false })) digest.update(data)
       const after = await handle.stat()
       if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.nlink !== 1) throw new Error(`文件正在写入：${name}`)
+      count(++complete)
       return { name, bytes: before.size, sha256: digest.digest('hex') }
     } finally { await handle.close() }
   })
+  count(complete, true)
   const directories = listing.directories
   return { files, directories, bytes: files.reduce((n, f) => n + f.bytes, 0), digest: hash(JSON.stringify({ directories, files })) }
 }
 
-const copyChecked = async (source: string, target: string, expected: Inventory): Promise<void> => {
+const copyChecked = async (source: string, target: string, expected: Inventory, progress?: Progress): Promise<void> => {
   await requireDir(source)
   await requireDir(path.dirname(target))
   const { bsize, bavail } = await fs.statfs(path.dirname(target))
   const block = Math.max(bsize, 1)
   const required = expected.files.reduce((n, file) => n + Math.ceil(file.bytes / block) * block, 0)
   if (required + 16 * 1024 * 1024 > bavail * block) throw new Error('存档快照所需可用空间不足，请释放磁盘空间后重试。')
+  const count = fileCounter(progress, '复制存档', expected.files.length)
+  let complete = 0
+  count(0)
   await fs.mkdir(target)
   for (const name of expected.directories) await fs.mkdir(path.join(target, name))
   await parallel(expected.files, async ({ name }) => {
     const file = path.join(source, name)
     if (!(await stat(file))?.isFile()) throw new Error(`文件已变化：${name}`)
     await fs.copyFile(file, path.join(target, name), constants.COPYFILE_EXCL)
+    count(++complete)
   })
-  await ensureFresh(source, expected)
-  if ((await inventory(target)).digest !== expected.digest) throw new Error('复制后校验未通过，未提交。')
+  count(complete, true)
+  await ensureFresh(source, expected, progress)
+  if ((await inventory(target, progress, '核验备份副本')).digest !== expected.digest) throw new Error('复制后校验未通过，未提交。')
 }
 
-const ensureFresh = async (root: string, expected: Inventory): Promise<void> => {
-  if ((await inventory(root)).digest !== expected.digest) throw new Error('存档或备份内容已变化，请重新预览。')
+const ensureFresh = async (root: string, expected: Inventory, progress?: Progress): Promise<void> => {
+  if ((await inventory(root, progress, '复查原始内容')).digest !== expected.digest) throw new Error('存档或备份内容已变化，请重新预览。')
 }
 
 type Metadata = {
@@ -191,7 +251,11 @@ type Metadata = {
   managed?: boolean
   saveId?: string
   sourceSaveId?: string
-  kind?: 'manual' | 'safety'
+  kind?: 'manual' | 'safety' | 'auto'
+  sourceIdentity?: string
+  dirIdentity?: string
+  undoTarget?: string
+  switchStage?: string
   version?: string
   buildId?: string
   digest?: string
@@ -199,10 +263,19 @@ type Metadata = {
   bytes?: number
 }
 
-const getBackups = async (ctx: SaveContext, saves: Save[], warnings: string[]): Promise<Backup[]> => {
+const getBackups = async (ctx: SaveContext, saves: Save[], warnings: string[], interrupted?: InterruptedSaveSwitch[]): Promise<Backup[]> => {
   const { backupRoot, managed, versionRoot } = await roots(ctx)
   const result: Backup[] = []
-  if (await directory(backupRoot)) for (const entry of await fs.readdir(backupRoot, { withFileTypes: true })) {
+  const children = await directory(backupRoot) ? await fs.readdir(backupRoot, { withFileTypes: true }) : []
+  // Correlate an uncommitted incoming directory with its exact safety receipt.
+  // Entries are discovered locally, never derived from a path in backup.json.
+  const staged = new Map<string, string>()
+  if (interrupted && managed) for (const entry of children) {
+    if (!entry.isDirectory() || !/^\.pz-save-[a-f0-9-]{36}$/.test(entry.name)) continue
+    try { staged.set(await directoryId(path.join(backupRoot, entry.name)), entry.name) }
+    catch { warnings.push('暂存目录无法核对，已保留现场：' + entry.name) }
+  }
+  for (const entry of children) {
     if (entry.isSymbolicLink()) warnings.push(`已跳过备份链接：${entry.name}`)
     if (!entry.isDirectory()) continue
     if (entry.name.startsWith('.')) {
@@ -222,7 +295,7 @@ const getBackups = async (ctx: SaveContext, saves: Save[], warnings: string[]): 
       const manual = entry.name.startsWith('pzsave-')
       if (manual) {
         if (data.schemaVersion !== 2 || !entry.name.endsWith('-' + hash(raw)) || !data.digest || !/^[a-f0-9]{64}$/.test(data.digest) ||
-            !['manual', 'safety'].includes(data.kind ?? '') || typeof data.version !== 'string' || typeof data.buildId !== 'string' ||
+            !['manual', 'safety', 'auto'].includes(data.kind ?? '') || typeof data.version !== 'string' || typeof data.buildId !== 'string' ||
             !Number.isSafeInteger(data.files) || !Number.isSafeInteger(data.bytes)) throw new Error('快照元数据校验失败')
       } else if (data.schemaVersion !== 1) throw new Error('未知备份格式')
       // Discover actual Save directories; never use a path from backup.json to locate files.
@@ -236,15 +309,36 @@ const getBackups = async (ctx: SaveContext, saves: Save[], warnings: string[]): 
         const present = saves.find((s) => s.mode === mode && s.name === name)
         const sourceSaveId = manual && typeof data.sourceSaveId === 'string' && /^[a-f0-9]{64}$/.test(data.sourceSaveId)
           ? data.sourceSaveId : undefined
-        const canReplace = managed && original && !!present && !!ctx.buildId && ctx.buildId !== 'unknown' && !!ctx.version && ctx.version !== 'unknown'
+        // A path may have been reused for a different world. A safety receipt
+        // instead names the exact incoming directory installed by its switch.
+        const current = present && original ? await directoryId(present.folder) : undefined
+        const matches = !!current && !!sourceSaveId && (data.kind === 'safety'
+          ? data.undoTarget === current
+          : sourceSaveId === present?.id && data.sourceIdentity === current)
+        const canReplace = managed && original && matches && !!ctx.buildId && ctx.buildId !== 'unknown' && !!ctx.version && ctx.version !== 'unknown'
+        const autoOwner = data.kind === 'auto' && matches && data.sourceIdentity === current &&
+          validIdentity(data.dirIdentity) && data.dirIdentity === await directoryId(root) ? data.dirIdentity : undefined
+        const skipRotation = data.kind === 'auto' && original && !!present && !autoOwner &&
+          (!sourceSaveId || sourceSaveId === present.id)
         const note = [data.sourceLabel]
         if (!manual) note.push('迁移快照没有原始哈希，只可恢复为副本，请核对版本与 MOD。')
         else if (!exact) note.push('与当前版本或 Build 不同，禁止覆盖，请核对兼容性。')
+        else if (original && present && !matches) note.push('同名存档的目录身份已变化或缺少身份记录，仅可恢复为新副本。')
         else if (!canReplace) note.push('仅可恢复为新副本。')
-        else if (sourceSaveId !== present?.id) note.push('同名存档的目录身份已变化或缺少旧版记录。请先恢复为副本，确认来源。')
+        else if (data.kind === 'safety') note.push('可撤销上一次整档替换，请先核对替换后的存档进度。')
+        if (skipRotation) note.push('自动备份目录或来源身份无法确认，已保留，不参与轮换。')
         if (!managed) note.push('请切换到本库受管冻结版后恢复。')
+        // A copied automatic backup can still be previewed. Its directory
+        // must not inherit a successful exit receipt just by reusing the path.
+        const id = data.kind === 'auto' && !autoOwner ? key(folder, raw, 'unconfirmed') : key(folder, raw)
+        if (interrupted && original && managed && data.kind === 'safety' && !matches && validIdentity(data.undoTarget) &&
+            staged.has(data.undoTarget) && (!data.switchStage || staged.get(data.undoTarget) === data.switchStage) &&
+            data.dirIdentity === await directoryId(root) && data.sourceIdentity === await directoryId(folder)) {
+          interrupted.push({ backupId: id, mode, name, createdAt: data.createdAt })
+          note.push('整档替换中断，预览时将核验恢复前的内容，只能恢复为新副本。')
+        }
         result.push({
-          id: key(folder, raw), sourceSaveId, name, mode, folder, kind: manual ? data.kind! : 'migration',
+          id, sourceSaveId, name, mode, folder, autoOwner, skipRotation, kind: manual ? data.kind! : 'migration',
           createdAt: data.createdAt, bytes: manual ? data.bytes! : null, files: manual ? data.files! : null,
           digest: manual ? data.digest : undefined, canReplace, canCopy: managed, note: note.join(' · ')
         })
@@ -266,11 +360,21 @@ const getBackups = async (ctx: SaveContext, saves: Save[], warnings: string[]): 
   return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
 
+export async function interruptedSaveSwitches(ctx: SaveContext): Promise<InterruptedSaveSwitch[]> {
+  const { savesRoot, backupRoot, managed } = await roots(ctx)
+  const interrupted: InterruptedSaveSwitch[] = []
+  if (managed && await directory(backupRoot) && (await fs.readdir(backupRoot)).some(name => name.startsWith('.pz-save-'))) {
+    await getBackups(ctx, await listSaves(savesRoot, []), [], interrupted)
+  }
+  return interrupted
+}
+
 export const listSaveCenter = async (ctx: SaveContext): Promise<SaveCenter> => {
   const { backupRoot, savesRoot } = await roots(ctx)
   const warnings: string[] = []
   const saves = await listSaves(savesRoot, warnings)
-  const backups = await getBackups(ctx, saves, warnings)
+  const interrupted: InterruptedSaveSwitch[] = []
+  const backups = await getBackups(ctx, saves, warnings, interrupted)
   return {
     saves: await Promise.all(saves.map(async ({ folder, ...row }) => {
       try {
@@ -281,12 +385,13 @@ export const listSaveCenter = async (ctx: SaveContext): Promise<SaveCenter> => {
         return row
       }
     })),
-    backups: backups.map(({ folder, digest, ...row }) => row),
-    backupRoot, warnings
+    backups: backups.map(({ folder, digest, autoOwner, skipRotation, ...row }) => row),
+    backupRoot, warnings, interrupted
   }
 }
 
-const stageReceipt = async (ctx: SaveContext, save: Save, tree: Inventory, kind: 'manual' | 'safety') => {
+const stageReceipt = async (ctx: SaveContext, save: Save, tree: Inventory, kind: 'manual' | 'safety' | 'auto',
+  transaction?: { undoTarget: string; switchStage: string }) => {
   const { backupRoot, managed, versionRoot } = await roots(ctx)
   await directory(backupRoot, true)
   const uuid = randomUUID()
@@ -294,6 +399,7 @@ const stageReceipt = async (ctx: SaveContext, save: Save, tree: Inventory, kind:
   await fs.mkdir(stage)
   const metadata: Metadata = {
     schemaVersion: 2, kind, createdAt: new Date().toISOString(),
+    sourceIdentity: await directoryId(save.folder), dirIdentity: await directoryId(stage), ...transaction,
     sourceCache: ctx.cachePath, managed,
     sourceLabel: `${ctx.source === 'Steam' ? 'Steam' : '冻结版 ' + path.basename(versionRoot)} · ${ctx.version} · Build ${ctx.buildId}`,
     version: ctx.version, buildId: ctx.buildId, saveId: key(save.mode, save.name), sourceSaveId: save.id,
@@ -305,7 +411,7 @@ const stageReceipt = async (ctx: SaveContext, save: Save, tree: Inventory, kind:
   await fs.writeFile(path.join(stage, 'backup.json'), raw, { flag: 'wx', flush: true })
   await directory(path.join(stage, 'Saves', save.mode), true)
   return {
-    stage, finalRoot,
+    stage, finalRoot, metadata,
     working: path.join(stage, 'Saves', save.mode, save.name),
     final: path.join(finalRoot, 'Saves', save.mode, save.name)
   }
@@ -330,7 +436,7 @@ export async function selectedSave(ctx: SaveContext, saveId: string) {
 }
 
 export const exportSaveZip = (ctx: SaveContext, saveId: string, file: string, blocked: string[],
-  check: () => Promise<void>, progress?: Progress): Promise<SaveChange> => exclusively(ctx, async () => {
+  check: () => Promise<void>, progress?: Progress, confirm?: ExportChoice): Promise<SaveChange> => exclusively(ctx, async () => {
   await check()
   const save = await selectedSave(ctx, saveId)
   const { backupRoot, versionRoot } = await roots(ctx)
@@ -354,20 +460,28 @@ export const exportSaveZip = (ctx: SaveContext, saveId: string, file: string, bl
     await ensureAbsent(file)
   }
   await destination()
-  const tree = await inventory(save.folder)
-  await writeSaveZip(save, tree, file, destination, async () => {
+  const tree = await inventory(save.folder, progress)
+  const { compatible, detail } = await planZip(save, tree)
+  const choice = detail && confirm ? await confirm(detail, compatible) : 'full'
+  if (!choice) return { message: '已取消导出，未写入 ZIP。', canceled: true, path: '' }
+  if (choice === 'portable' && !compatible) throw new Error(detail)
+  if (detail && confirm) await check()
+  const files = choice === 'portable' ? tree.files.filter(row => !isDictionaryDump(row.name)) : tree.files
+  const archive = { ...tree, files, bytes: files.reduce((sum, item) => sum + item.bytes, 0) }
+  const exceedsLimit = await writeSaveZip(save, archive, file, destination, async () => {
     await selectedSave(ctx, saveId)
-    await ensureFresh(save.folder, tree)
+    await ensureFresh(save.folder, tree, progress)
     await check()
-  }, progress)
-  return { message: `已导出 ${save.mode} / ${save.name}，已回读并核对 ${tree.files.length} 个文件的 SHA-256。`, path: file }
+  }, progress, choice === 'portable')
+  const note = exceedsLimit ? '此包大小或压缩率超过导入上限，仅可作完整留存。' + detail : choice === 'portable' ? '按确认排除了字典辅助文件。' : detail ? '完整留存。' + detail : ''
+  return { message: '已导出 ' + save.mode + ' / ' + save.name + '，已回读并核对 ' + files.length + ' 个文件的 SHA-256。' + note, path: file }
 })
 
-export const createSaveBackup = async (ctx: SaveContext, saveId: string, beforeCommit?: () => Promise<void>): Promise<SaveChange> => exclusively(ctx, async () => {
+export const createSaveBackup = async (ctx: SaveContext, saveId: string, beforeCommit?: () => Promise<void>, progress?: Progress): Promise<SaveChange> => exclusively(ctx, async () => {
   const save = await selectedSave(ctx, saveId)
-  const tree = await inventory(save.folder)
+  const tree = await inventory(save.folder, progress)
   const receipt = await stageReceipt(ctx, save, tree, 'manual')
-  await copyChecked(save.folder, receipt.working, tree)
+  await copyChecked(save.folder, receipt.working, tree, progress)
   await beforeCommit?.()
   await move(receipt.stage, receipt.finalRoot)
   return { message: `已备份 ${save.mode} / ${save.name}，${tree.files.length} 个文件已通过 SHA-256 校验。`, path: receipt.finalRoot }
@@ -390,6 +504,133 @@ const verifyBackup = async (backup: Backup): Promise<Inventory> => {
   }
   return tree
 }
+
+export const supportsExitBackup = (mode: string) => ['Sandbox', 'Apocalypse', 'Survivor', 'Builder'].includes(mode)
+
+class AutoVerificationError extends Error {
+  constructor(cause?: unknown) { super('新自动备份未通过复核。请到存档中心核对并手动备份。', { cause }) }
+}
+
+export const createAutoBackup = (ctx: SaveContext, saveId: string, keep: number, check: () => Promise<void>): Promise<SaveChange> =>
+  exclusively(ctx, async () => {
+    if (!Number.isInteger(keep) || keep < 1 || keep > 30) throw new Error('自动备份保留份数应为 1 至 30 的整数。')
+    await check()
+    const { backupRoot, managed } = await roots(ctx)
+    if (!managed) throw new Error('自动备份仅适用于本库的受管冻结版。')
+    const save = await selectedSave(ctx, saveId)
+    if (!supportsExitBackup(save.mode)) throw new Error('自动备份只适用于四种受支持的单人模式。')
+    const owner = await directoryId(save.folder)
+    const tree = await inventory(save.folder)
+    const receipt = await stageReceipt(ctx, save, tree, 'auto')
+    await copyChecked(save.folder, receipt.working, tree)
+    await check()
+    if (await directoryId(save.folder) !== owner || receipt.metadata.sourceIdentity !== owner ||
+        await directoryId(receipt.stage) !== receipt.metadata.dirIdentity) throw new Error('世界目录已变化，取消自动备份。')
+    await ensureFresh(save.folder, tree)
+    await move(receipt.stage, receipt.finalRoot)
+
+    // Only rotate after publishing and independently verifying the new copy.
+    // A stale save ID, a new build or damage to a receipt disqualifies it.
+    const records = await getBackups(ctx, [save], [])
+    const skipped = records.filter(row => row.skipRotation).length
+    const own = records.filter(row => row.kind === 'auto' && row.autoOwner &&
+      row.sourceSaveId === saveId && row.name === save.name && row.mode === save.mode)
+    const current = own.find(row => same(row.folder, receipt.final) && row.autoOwner === receipt.metadata.dirIdentity)
+    if (!current) throw new AutoVerificationError()
+    const verifyCurrent = async () => {
+      try {
+        if (await directoryId(receipt.finalRoot) !== current.autoOwner || (await verifyBackup(current)).digest !== tree.digest) {
+          throw new Error('自动备份目录或内容已变化。')
+        }
+        const meta = path.join(receipt.finalRoot, 'backup.json')
+        const info = await stat(meta)
+        if (!info?.isFile() || info.size > 65536 || key(current.folder, await fs.readFile(meta, 'utf8')) !== current.id ||
+            await directoryId(receipt.finalRoot) !== current.autoOwner) throw new Error('自动备份收据已变化。')
+      } catch (cause) { throw new AutoVerificationError(cause) }
+    }
+    await verifyCurrent()
+    let removed = 0
+    let rotationIssue = ''
+    try {
+      for (const row of own.filter(row => row !== current).slice(keep - 1)) {
+        const verified = await verifyBackup(row)
+        await expireAutomatic(backupRoot, row, verified, async folder => {
+          await verifyBackup({ ...row, folder })
+          // While the old copy is detached we can still put it back. Recheck
+          // the new one here, including changes that preserve file lengths.
+          await verifyCurrent()
+          if (await directoryId(save.folder) !== owner) throw new Error('自动备份保留条件已变化。')
+        })
+        removed++
+      }
+    } catch (error) {
+      if (error instanceof AutoVerificationError) throw error
+      // Failures in the old copy are warnings only if the new copy survives.
+      await verifyCurrent()
+      rotationIssue = '已暂停轮换，请核对备份。' + message(error)
+    }
+    return {
+      path: receipt.finalRoot, verifiedId: current.id, retentionWarning: !!rotationIssue || skipped > 0, retentionSkipped: skipped, retentionPaused: !!rotationIssue,
+      message: `已自动备份 ${save.mode} / ${save.name}，移除 ${removed} 份过期自动备份。` +
+        (skipped ? '另有 ' + skipped + ' 份身份不明，已保留并跳过轮换。' : '') + rotationIssue
+    }
+  })
+
+const zipImports = new Map<string, { file: string; world: Awaited<ReturnType<typeof inspectWorldZip>>; fingerprint: string }>()
+
+async function importTarget(ctx: SaveContext, world: Awaited<ReturnType<typeof inspectWorldZip>>) {
+  const { savesRoot, managed } = await roots(ctx)
+  if (!managed) throw new Error('仅可将 ZIP 导入本库的受管冻结版。')
+  const modeRoot = path.join(savesRoot, world.mode)
+  const modeId = await directory(modeRoot) ? await directoryId(modeRoot) : null
+  const targetPath = await newWorldPath(modeRoot, world.name, '_imported')
+  return { targetPath, fingerprint: key(ctx, world, await directoryId(ctx.cachePath), modeId, targetPath) }
+}
+
+export async function previewSaveZipImport(ctx: SaveContext, file: string, progress?: Progress): Promise<SaveZipImportPreview> {
+  if (!(await roots(ctx)).managed) throw new Error('仅可将 ZIP 导入本库的受管冻结版。')
+  const world = await inspectWorldZip(file, ctx.managerRoot, progress)
+  const { targetPath, fingerprint } = await importTarget(ctx, world)
+  const token = randomUUID()
+  if (zipImports.size >= 16) zipImports.delete(zipImports.keys().next().value!)
+  zipImports.set(token, { file, world, fingerprint })
+  const skipped = world.skipped.map(item => item.name)
+  const warnings = ['仅导入为独立存档副本。不会安装 MOD 或切换版本。请确认 ZIP 来源可信，进入世界前核对游戏版本及 MOD。']
+  if (skipped.length) warnings.push('将跳过 B42 字典辅助文件：' + skipped.join('、') + '。保留 WorldDictionary.bin。游戏可重建可读字典，旧日志仅留在原 ZIP 中。')
+  return {
+    token, file, targetPath, mode: world.mode, name: world.name, bytes: world.bytes, files: world.files,
+    warnings, skipped
+  }
+}
+
+export const applySaveZipImport = (ctx: SaveContext, token: string, check: () => Promise<void>, progress?: Progress): Promise<SaveChange> =>
+  exclusively(ctx, async () => {
+    const accepted = zipImports.get(token)
+    zipImports.delete(token)
+    if (!accepted) throw new Error('请先重新预览单世界 ZIP。')
+    await check()
+    const { backupRoot, managed } = await roots(ctx)
+    const source = stamp(accepted.world.source)
+    if (!managed || stamp(await zipSource(accepted.file)) !== source ||
+        (await importTarget(ctx, accepted.world)).fingerprint !== accepted.fingerprint) {
+      throw new Error('ZIP 或目标已变化，请重新预览。')
+    }
+    await directory(backupRoot, true)
+    const stage = path.join(backupRoot, '.pz-save-import-' + randomUUID())
+    await fs.mkdir(stage)
+    const owner = await directoryId(stage)
+    const world = await inspectWorldZip(accepted.file, ctx.managerRoot, progress, stage)
+    const { targetPath, fingerprint } = await importTarget(ctx, world)
+    if (fingerprint !== accepted.fingerprint) throw new Error('ZIP 内容或目标发生变化，请重新预览。')
+    await check()
+    if ((await inventory(stage)).digest !== world.digest || owner !== await directoryId(stage) ||
+        stamp(await zipSource(accepted.file)) !== source ||
+        (await importTarget(ctx, world)).fingerprint !== fingerprint) throw new Error('ZIP 或目标已变化，请重新预览。')
+    await directory(path.dirname(targetPath), true)
+    await move(stage, targetPath)
+    const note = world.skipped.length ? '按确认跳过 ' + world.skipped.length + ' 个字典辅助文件。' : ''
+    return { message: '已核对 ' + world.files + ' 个文件并导入为新副本 ' + path.basename(targetPath) + '，未覆盖原存档。' + note, path: targetPath }
+  })
 
 const planRestore = async (ctx: SaveContext, backupId: string, mode: RestoreMode) => {
   if (!['copy', 'replace'].includes(mode)) throw new Error('无效的恢复方式。')
@@ -418,13 +659,12 @@ const planRestore = async (ctx: SaveContext, backupId: string, mode: RestoreMode
     targetPath = existing.folder
     warnings.push('将整档替换，原存档会先保留为独立的恢复前备份。')
   } else {
-    const base = backup.name.slice(0, 180) + '_restored'
-    targetPath = path.join(modeRoot, base)
-    for (let suffix = 2; await stat(targetPath); suffix++) targetPath = path.join(modeRoot, base + '_' + suffix)
+    targetPath = await newWorldPath(modeRoot, backup.name, '_restored')
   }
-  const fingerprint = key(ctx, backupId, mode, tree.digest, prior?.digest, existing?.id, targetPath)
+  const priorId = existing && await directoryId(existing.folder)
+  const fingerprint = key(ctx, backupId, mode, tree.digest, prior?.digest, existing?.id, priorId, targetPath)
   const preview = { backupId, mode, targetPath, added, changed, unchanged, removed: oldHashes.size, files: tree.files.length, bytes: tree.bytes, warnings }
-  return { backup, backupRoot, existing, tree, prior, preview, fingerprint }
+  return { backup, backupRoot, existing, tree, prior, priorId, preview, fingerprint }
 }
 
 // Keep only one-shot fingerprints. The UI never chooses a source path, destination or manifest.
@@ -443,7 +683,7 @@ export const applySaveRestore = async (ctx: SaveContext, backupId: string, mode:
     const expected = previews.get(token)
     previews.delete(token)
     if (!expected) throw new Error('请先重新预览恢复操作。')
-    const { backup, backupRoot, existing, tree, prior, preview, fingerprint } = await planRestore(ctx, backupId, mode)
+    const { backup, backupRoot, existing, tree, prior, priorId, preview, fingerprint } = await planRestore(ctx, backupId, mode)
     if (expected !== fingerprint) throw new Error('预览后存档或恢复目标发生变化，请重新预览。')
     const { targetPath } = preview
     const stage = path.join(backupRoot, '.pz-save-' + randomUUID())
@@ -457,8 +697,12 @@ export const applySaveRestore = async (ctx: SaveContext, backupId: string, mode:
 
     // Pre-commit a receipt for the entire old directory. Renaming within the
     // managed library keeps every original file, even on a crash between switches.
-    const safety = await stageReceipt(ctx, existing, prior, 'safety')
+    const incomingId = await directoryId(stage)
+    const safety = await stageReceipt(ctx, existing, prior, 'safety', { undoTarget: incomingId, switchStage: path.basename(stage) })
     await beforeCommit?.()
+    if (await directoryId(existing.folder) !== priorId || await directoryId(stage) !== incomingId) {
+      throw new Error('待替换的存档目录已变化，请重新预览。')
+    }
     await move(safety.stage, safety.finalRoot)
     await move(existing.folder, safety.final)
     try {
@@ -466,6 +710,9 @@ export const applySaveRestore = async (ctx: SaveContext, backupId: string, mode:
       // preflight and the rename must also roll back instead of being lost.
       await ensureFresh(safety.final, prior)
       await ensureFresh(stage, tree)
+      if (await directoryId(safety.final) !== priorId || await directoryId(stage) !== incomingId) {
+        throw new Error('切换时存档目录身份已变化。')
+      }
       await move(stage, targetPath)
     } catch (error) {
       try {

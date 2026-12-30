@@ -56,10 +56,11 @@ async function fixture(t: TestContext) {
       detectedFileExtension: 'zip', scannedV2: 'VERIFIED', sizeInBytes: bytes.length }
     return { bytes, meta }
   }))
-  const state = { account: 200, premium: false, clipboard: '', validations: 0, links: 0, hold: undefined as Promise<void> | undefined }
+  const state = { account: 200, user, premium: false, clipboard: '', validations: 0, links: 0, pages: [] as string[],
+    hold: undefined as Promise<void> | undefined, signal: undefined as AbortSignal | undefined }
   const unexpected = async (): Promise<never> => { throw new Error('Unexpected external action') }
   const { api, packageFor } = createModDownloads({
-    root: base, readNxm: () => state.clipboard, steam: unexpected, pickZip: unexpected, openExternal: unexpected,
+    root: base, readNxm: () => state.clipboard, steam: unexpected, pickZip: unexpected, openExternal: async url => { state.pages.push(url) },
     request: async (uri, init) => {
       const url = new URL(uri)
       const key = new Headers(init.headers).get('apikey')
@@ -75,8 +76,13 @@ async function fixture(t: TestContext) {
       assert.equal(key, secret)
       if (url.pathname === '/v1/users/validate.json') {
         state.validations++
+        assert.equal(init.redirect, 'manual')
+        assert.equal(init.credentials, 'omit')
+        assert.equal(init.cache, 'no-store')
+        state.signal = init.signal ?? undefined
         await state.hold
-        return state.account === 200 ? Response.json({ user_id: user, is_premium: state.premium })
+        if (state.account === 0) throw new Error(secret)
+        return state.account === 200 ? Response.json({ user_id: state.user, is_premium: state.premium })
           : new Response(secret, { status: state.account })
       }
       const match = /^\/v1\/games\/projectzomboid\/mods\/77\/files\/(10[01])\/download_link.json$/.exec(url.pathname)
@@ -103,6 +109,95 @@ async function fixture(t: TestContext) {
   assert.equal(await api.connectNexus(secret), 'standard')
   return { api, packageFor, state, base, files, authorize, until }
 }
+
+test('个人密钥管理只打开固定官网地址，核对区分临时错误与身份变化，不保存授权', async t => {
+  const { api, state, base } = await fixture(t)
+  await api.openNexusKeys()
+  assert.deepEqual(state.pages, ['https://www.nexusmods.com/users/myaccount?tab=api+access'])
+  assert.equal(state.validations, 1)
+  assert.equal(await api.recheckNexus(), 'standard')
+  for (const [status, message] of [[0, /网络/], [429, /额度/], [503, /暂不可用/]] as const) {
+    state.account = status
+    await assert.rejects(api.recheckNexus(), error => message.test(String(error)) && !forbidden.test(String(error)))
+    assert.equal(await api.nexusStatus(), 'standard')
+  }
+  state.account = 200
+  state.user++
+  await assert.rejects(api.recheckNexus(), /重新连接/)
+  assert.equal(await api.nexusStatus(), 'unconfigured')
+  await assert.rejects(api.recheckNexus(), /先连接/)
+  for (const [status, message] of [[0, /网络/], [429, /额度/], [401, /失效/]] as const) {
+    state.account = status
+    await assert.rejects(api.connectNexus(secret), error => message.test(String(error)) && !forbidden.test(String(error)))
+  }
+  assert.equal(await api.nexusStatus(), 'unconfigured')
+  assert.deepEqual(await fs.readdir(base), [])
+})
+
+test('手动复查升级和降级使旧结果失效，降级须重新取得单文件授权', async t => {
+  const { api, state, authorize } = await fixture(t)
+  const row = await authorize(100)
+  assert.equal((await api.recheckNexus()), 'standard')
+  assert.equal((await api.search('Nexus', '77'))[0].nexusDownload, 'granted')
+  state.premium = true
+  assert.equal(await api.recheckNexus(), 'premium')
+  await assert.rejects(api.start(row.id), /失效/)
+  const [premium] = await api.search('Nexus', '77')
+  assert.equal(premium.nexusDownload, 'premium')
+  state.premium = false
+  assert.equal(await api.recheckNexus(), 'standard')
+  await assert.rejects(api.start(premium.id), /失效/)
+  assert.equal((await api.search('Nexus', '77'))[0].nexusDownload, 'confirm')
+  assert.equal(state.links, 0)
+})
+
+test('取消个人授权、取消复查和主动断开不能被迟到的账号响应覆盖', async t => {
+  const { api, state, base } = await fixture(t)
+  for (const action of ['review', 'connect', 'disconnect']) {
+    if (action === 'connect') await api.disconnectNexus()
+    if (action === 'disconnect') await api.connectNexus(secret)
+    const count = state.validations
+    let release!: () => void
+    state.hold = new Promise<void>(resolve => { release = resolve })
+    const pending = assert.rejects(action === 'connect' ? api.connectNexus(secret) : api.recheckNexus(), /已取消/)
+    await wait(0)
+    assert.equal(state.validations, count + 1)
+    await assert.rejects(api.connectNexus(secret), /取消/)
+    await assert.rejects(api.recheckNexus(), /取消/)
+    if (action === 'disconnect') await api.disconnectNexus()
+    else await api.cancelNexusCheck()
+    assert.equal(state.signal?.aborted, true)
+    await pending
+    state.account = action === 'review' ? 401 : 200
+    state.premium = true
+    release()
+    await wait(0)
+    assert.equal(await api.nexusStatus(), action === 'review' ? 'standard' : 'unconfigured')
+    state.account = 200
+    state.premium = false
+    state.hold = undefined
+  }
+  assert.deepEqual(await fs.readdir(base), [])
+})
+
+test('手动复查失效时停止运行中和等待中的 Nexus 下载', async t => {
+  const { api, state, authorize, until } = await fixture(t)
+  const first = await authorize(100), second = await authorize(101)
+  const before = state.validations
+  let release!: () => void
+  state.hold = new Promise<void>(resolve => { release = resolve })
+  const taskA = await api.start(first.id)
+  const taskB = await api.start(second.id)
+  for (let i = 0; i < 100 && state.validations === before; i++) await wait(10)
+  assert.equal(state.validations, before + 1)
+  state.signal!.addEventListener('abort', release, { once: true })
+  state.hold = undefined
+  state.account = 403
+  await assert.rejects(api.recheckNexus(), /重新连接/)
+  assert.equal(await api.nexusStatus(), 'unconfigured')
+  for (const task of [taskA, taskB]) assert.equal((await until(task.id, 'paused')).nexusRequired, 'connect')
+  assert.equal(state.links, 0)
+})
 
 test('文件复核时账号权限变化会刷新队列，失去 Premium 时不请求未授权文件', async t => {
   const { api, state, until } = await fixture(t)

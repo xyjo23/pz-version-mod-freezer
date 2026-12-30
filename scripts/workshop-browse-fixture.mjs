@@ -68,7 +68,12 @@ async function run() {
         subscribers: 46578, updated: 1750000000, cover: true
       }
     })
-    vault.workshopBrowse = async request => {
+    vault.cancelWorkshopBrowse = async id => { window.cancelled = id }
+    vault.workshopBrowse = async (request, id) => {
+      if (request.query === 'hanging') {
+        window.browseId = id
+        return new Promise(resolve => { window.finish = () => resolve({ page: 1, items: [entry('1')], official: entry('0') }) })
+      }
       window.record.browse.push(request)
       const official = { ...entry('0'), id: 'official', workshopId: undefined }
       if (request.query === 'offline') return { items: [], official, warning: '模拟网络异常', page: 1 }
@@ -185,9 +190,16 @@ async function run() {
   await until("document.querySelector('[data-download=required-panel]')?.innerText.includes('必需项目')")
   await js("document.querySelector('.dl-req-panel').scrollIntoView({block: 'start'})")
   await capture('workshop-required-compact')
+  await js("window.query('hanging')")
+  await click('search')
+  await click('workshop-cancel')
+  await until("window.browseId && window.cancelled === window.browseId && !!document.querySelector('[data-download=search]:enabled')")
   await js("window.query('offline')")
   await click('search')
   await until("document.querySelector('.dl-workshop-nav')?.innerText.includes('模拟网络异常')")
+  await js("window.finish()")
+  await wait(100)
+  assert.ok(await js("document.querySelector('.dl-workshop-nav')?.innerText.includes('模拟网络异常')"))
   await click('workshop-official')
   assert.deepEqual(await js('window.record.open'), ['checked-200', 'official'])
   await js("window.query('')")

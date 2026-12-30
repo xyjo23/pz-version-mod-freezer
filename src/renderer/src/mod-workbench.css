@@ -76,6 +76,13 @@
   display: grid; align-items: center; gap: 5px; min-height: 58px; padding: 8px 6px;
   border-bottom: 1px solid var(--border); border-radius: 0;
 }
+/* Keep the native Tab order and drag targets, but skip layout and paint of
+   distant rows. A search toggles visibility without rebuilding their controls. */
+.mw-list article, .mw-columns .world-order li {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 58px;
+}
+.mw-list article[hidden], .mw-columns .world-order li[hidden] { display: none; }
 .mw-list article { grid-template-columns: minmax(0,1fr) auto; }
 .mw-columns .world-order li { grid-template-columns: 15px 32px minmax(0,1fr) repeat(3,28px); }
 .mw-columns .world-order li > span { font-variant-numeric: tabular-nums; color: var(--view-accent); font-size: 11px; }

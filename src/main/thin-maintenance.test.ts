@@ -6,6 +6,7 @@ import test, { type TestContext } from 'node:test'
 import type { FreezeConfig, FreezeVersionSummary } from '../shared/types'
 import { sha, assertPackagesSettled } from './incremental-files'
 import { createThinMaintenance } from './thin-maintenance'
+import { createInterruptedMaintenance } from './interrupted-maintenance'
 import { metadata, type Options } from './thin-maintenance-index'
 
 const join = path.join
@@ -176,6 +177,33 @@ test('rebind verifies every dependent before writing and rolls back an injected 
   assert.equal((await read(metadata(other))).BaseFreezeRoot, origin)
   await assertPackagesSettled(thin)
   await assertPackagesSettled(moved)
+})
+
+test('interrupted multi-version rebind is one recovery and rolls back only the exact changed files', async t => {
+  const { api, create, thin, origin, options, moved } = await fixture(t)
+  const second = await create('second', true)
+  await fs.rename(origin, moved)
+  const files = [moved, second, thin].map(metadata)
+  const before = await Promise.all(files.map(file => fs.readFile(file)))
+  const plan = await api.preview('rebind', thin, moved)
+  assert.deepEqual(plan.blockers, [])
+  const rename = fs.rename
+  let interrupted = false
+  const stop = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === metadata(thin)) interrupted = true
+    if (interrupted) throw new Error('injected')
+    return rename(from, to)
+  })
+  await assert.rejects(api.apply(plan.token, true), /未完整恢复/)
+  stop.mock.restore()
+  for (const root of [moved, second, thin]) await assert.rejects(assertPackagesSettled(root), /薄版/)
+  const restart = createInterruptedMaintenance(options)
+  const items = await restart.scan()
+  assert.deepEqual(items.map(item => item.action), ['rollback'], JSON.stringify(items))
+  await restart.apply(items[0].token, true)
+  for (const root of [moved, second, thin]) await assertPackagesSettled(root)
+  assert.deepEqual(await Promise.all(files.map(file => fs.readFile(file))), before)
+  assert.deepEqual(await restart.scan(), [])
 })
 
 test('archive lists external and managed dependents, refuses active and unreadable versions, reruns checks after consent', async t => {

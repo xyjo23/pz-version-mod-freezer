@@ -111,7 +111,8 @@ export type NexusPackageReport = {
 export type DownloadApi = {
   nexusPackage(taskId: string, gameVersion?: string): Promise<NexusPackageReport>
   workshopUpdates(entryIds: string[]): Promise<WorkshopUpdate[]>
-  workshopBrowse(options: WorkshopBrowseOptions): Promise<WorkshopBrowsePage>
+  workshopBrowse(options: WorkshopBrowseOptions, requestId?: string): Promise<WorkshopBrowsePage>
+  cancelWorkshopBrowse(requestId: string): Promise<void>
   workshopCover(entryId: string): Promise<string | null>
   workshopRequired(entryId: string): Promise<WorkshopRequirements>
   workshop(includeIncomplete?: boolean): Promise<DownloadEntry[]>
@@ -120,7 +121,10 @@ export type DownloadApi = {
   nexusSsoStatus(): Promise<NexusSsoStatus>
   connectNexusSso(): Promise<NexusAccess>
   cancelNexusSso(): Promise<void>
+  openNexusKeys(): Promise<void>
   connectNexus(key: string): Promise<NexusAccess>
+  recheckNexus(): Promise<NexusAccess>
+  cancelNexusCheck(): Promise<void>
   disconnectNexus(): Promise<void>
   nexusLink(expectedEntryId?: string): Promise<DownloadEntry[]>
   search(source: DownloadSource, query: string): Promise<DownloadEntry[]>

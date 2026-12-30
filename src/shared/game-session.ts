@@ -1,5 +1,6 @@
 /** Main-process only. Never accept the history directory from a renderer. */
 export type GameSessionContext = {
+  onExit?: (session: GameSession) => Promise<string | undefined>
   monitorVram?: boolean
   directory: string
   /** Ordered IDs from preflight. An unselected (inventory-only) scope has no enabled ID claims. */
@@ -46,6 +47,10 @@ export type WorldLoad = {
 }
 
 export type GameSession = {
+  /** Opaque save directory identities only. A missing list is never evidence of a successful backup. */
+  backedUpSaveIds?: string[]
+  verifiedBackupIds?: string[]
+  backupNote?: string
   vram?: import('./vram').SessionVram | null
   id: string
   source: 'Steam' | 'Frozen'

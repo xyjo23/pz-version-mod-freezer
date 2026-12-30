@@ -3,7 +3,7 @@ import { availableParallelism } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import type { FileVersion, ScanDigests } from './scan-digests'
-import { assertScanActive, bindScanProgress, trackScanDrain } from './scan-activity'
+import { assertScanActive, bindScanProgress, scanReaders, trackScanDrain } from './scan-activity'
 
 type Result = 'missing' | 'unreadable' | { version: FileVersion; sha256: string | null }
 const workerFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/main/scan-worker.cjs')
@@ -40,15 +40,6 @@ function validResult(row: Result, hashBytes: boolean) {
 class Reader {
   readonly stats = { openMs: 0, readMs: 0, hashMs: 0, bytesRead: 0 }
   private readonly touch = bindScanProgress()
-  // Multiple catalog entries can be ready while another is waiting on I/O.
-  // Admit one batch at a time per reader and give other entries a turn
-  // before claiming the next batch. Never start two reads on a worker.
-  private tail: Promise<void> = Promise.resolve()
-  enqueue(batch: () => Promise<void>) {
-    const work = this.tail.then(batch)
-    this.tail = work.catch(() => undefined)
-    return work
-  }
   private readonly thread: Worker
   private failure?: Error
   private pending?: { resolve: (rows: Result[]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout; progress: number }
@@ -90,8 +81,12 @@ class Reader {
     })
   }
 
-  async read(files: string[], hashBytes: boolean) {
+  assertHealthy() {
     if (this.failure) throw this.failure
+  }
+
+  async read(files: string[], hashBytes: boolean) {
+    this.assertHealthy()
     const timer = setTimeout(() => this.fail(new Error(files.length ? '文件校验长时间无进展。' : '校验线程启动超时。')), files.length ? this.idleMs : 8000)
     try {
       const rows = await new Promise<Result[]>((resolve, reject) => {
@@ -116,6 +111,45 @@ class Reader {
 
 export class ScanPool {
   private readonly readers: Reader[] = []
+  private readonly free: Reader[] = []
+  private readonly waiting: Array<(reader: Reader) => void> = []
+
+  // A small MOD must not wait for a slow, unrelated file on a specific
+  // worker. Only real batches join this FIFO, with one owner per reader.
+  private acquire() {
+    return new Promise<Reader>(resolve => {
+      const reader = this.free.pop()
+      if (reader) resolve(reader)
+      else this.waiting.push(resolve)
+    })
+  }
+
+  private release(reader: Reader) {
+    const next = this.waiting.shift()
+    if (next) next(reader)
+    else this.free.push(reader)
+  }
+
+  // Starting workers can overlap the first inventory. The guard owns their
+  // shutdown even if that inventory fails before the first batch.
+  static warm(scan: ScanDigests) {
+    const scope = scanReaders()
+    if (scope) scope.pool ??= ScanPool.open(scan)
+  }
+
+  // Game, MOD and catalog stages run consecutively in a guarded inspection.
+  // Reuse the workers (never file results), keeping per-stage diagnostics.
+  // Standalone callers continue to own and close their pool immediately.
+  static async stage(scan: ScanDigests): Promise<Pick<ScanPool, 'run' | 'timing' | 'close'> | undefined> {
+    const scope = scanReaders()
+    if (!scope) return ScanPool.open(scan)
+    const pool = await (scope.pool ??= ScanPool.open(scan))
+    if (!pool) return
+    for (const reader of pool.readers) {
+      reader.stats.openMs = reader.stats.readMs = reader.stats.hashMs = reader.stats.bytesRead = 0
+    }
+    return { run: pool.run.bind(pool), timing: pool.timing.bind(pool), close: async () => {} }
+  }
 
   timing() {
     const sum = (key: keyof Reader['stats']) => Math.round(this.readers.reduce((total, reader) => total + reader.stats[key], 0))
@@ -131,6 +165,7 @@ export class ScanPool {
       const count = process.versions.electron ? scanConcurrency(availableParallelism()) : 4
       for (let i = 0; i < count; i++) pool.readers.push(new Reader(file, idleMs))
       await Promise.all(pool.readers.map(reader => reader.read([], true)))
+      pool.free.push(...pool.readers)
       return pool
     } catch {
       await pool.close()
@@ -141,25 +176,36 @@ export class ScanPool {
 
   async run(files: string[], hashBytes: boolean, accept: (index: number, row: Result) => void, sizes?: readonly number[]) {
     if (sizes && files.length !== sizes.length) throw new Error('文件校验长度列表不完整。')
+    // A worker can exit between stages, even if this MOD has fewer batches
+    // than there are readers. Never silently continue with a partial pool.
+    for (const reader of this.readers) reader.assertHealthy()
     let next = 0, ended = false
-    const consume = async (reader: Reader) => {
+    const consume = async () => {
       while (!ended && next < files.length) {
         assertScanActive()
-        await reader.enqueue(async () => {
-          if (ended || next >= files.length) return
+        const start = next
+        next = batchEnd(start, files.length, sizes, this.readers.length)
+        const end = next
+        const reader = await this.acquire()
+        try {
+          if (ended) return
           assertScanActive()
-          const start = next
-          next = batchEnd(start, files.length, sizes, this.readers.length)
-          const rows = await reader.read(files.slice(start, next), hashBytes)
+          const rows = await reader.read(files.slice(start, end), hashBytes)
           if (ended) return
           assertScanActive()
           for (let i = 0; i < rows.length; i++) accept(start + i, rows[i])
-        })
+        } catch (error) {
+          ended = true
+          throw error
+        } finally { this.release(reader) }
       }
     }
     // On rejection outstanding native reads can finish after the caller has
     // discarded this run. Never deliver late rows to that caller.
-    try { await Promise.all(this.readers.map(consume)) }
+    try {
+      await Promise.all(this.readers.map(consume))
+      for (const reader of this.readers) reader.assertHealthy()
+    }
     finally { ended = true }
   }
 

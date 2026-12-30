@@ -1,5 +1,6 @@
 import { Archive, ArrowRight, ArrowUpRight, CheckCircle2, Download, FolderOpen, LoaderCircle, PackageCheck, Pause, Play, RefreshCw, RotateCcw, Search, ShieldCheck, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { watchWorkshop } from './workshop-tracker'
 import type { DownloadCommand, DownloadEntry, DownloadSource, DownloadStatus, DownloadTask, NexusAccess, NexusSsoStatus, WorkshopBrowsePage, WorkshopClient } from '../../shared/mod-download'
 import { defaultFilters, WorkshopCover, WorkshopDescription, WorkshopFilters, WorkshopPagination } from './WorkshopBrowse'
 import { reviewBatch, reviewUpdate, selectWithDependencies, updateQuery } from '../../shared/mod-download-plan'
@@ -104,6 +105,18 @@ function InstallPreview({ plan, label, busy, dismiss, install, dependencies, loo
 }) {
   const [selected, setSelected] = useState<string[]>([])
   const [trusted, setTrusted] = useState(false)
+  const [checked, setChecked] = useState<{ ids: string[]; issue: string | null }>()
+  useEffect(() => {
+    if (!selected.length) return
+    let active = true
+    void window.vault.packages.selection(plan.token, selected).then(
+      issue => { if (active) setChecked({ ids: selected, issue }) },
+      error => { if (active) setChecked({ ids: selected, issue: errorText(error) }) }
+    )
+    return () => { active = false }
+  }, [selected, plan.token])
+  const checking = selected.length > 0 && checked?.ids !== selected
+  const issue = checked?.ids === selected ? checked.issue : null
   const choices = plan.items.filter(item => selected.includes(item.id))
   const required = [...new Set(choices.flatMap(item => item.bundled))].filter(id => !choices.some(choice => choice.modId === id))
   const missing = [...new Set(plan.items.flatMap(item => item.missing))]
@@ -160,10 +173,12 @@ function InstallPreview({ plan, label, busy, dismiss, install, dependencies, loo
       </div>
     </section>}
     {!!required.length && <p className="caution">请同时勾选所需依赖 {required.join('、')}</p>}
+    {!required.length && checking && <p role="status">正在核对已选项目的依赖与顺序…</p>}
+    {!required.length && issue && <p role="alert" className="bad" data-download="selection-issue">{issue}</p>}
     {!!plan.luaFiles && <label className="la-accept"><input type="checkbox" data-download="trust" disabled={busy || !selected.length} checked={trusted} onChange={e => setTrusted(e.target.checked)} />
       包内含 {plan.luaFiles} 个 Lua 文件，游戏可能执行其中的代码。我已核对来源并信任此包。</label>}
     <div className="la-row">
-      <button className="la-main" data-download="apply" disabled={busy || !choices.length || !!required.length || (plan.luaFiles > 0 && !trusted)}
+      <button className="la-main" data-download="apply" disabled={busy || !choices.length || !!required.length || checking || !!issue || (plan.luaFiles > 0 && !trusted)}
         onClick={() => install(selected, trusted)}><PackageCheck />{choices.some(item => item.update) ? '确认安装与更新' : '确认安装'} {selected.length} 项</button>
       <span>请先退出游戏。安装后需在 MOD 中心单独启用。</span>
     </div>
@@ -181,49 +196,39 @@ const clientLabels: Record<WorkshopClient, string> = {
   unknown: '无法确认客户端用户状态'
 }
 
-function WorkshopTracker({ id, stop, update }: {
-  id: string
-  stop: () => void
+type Tracking = { id: string; until: number }
+
+function WorkshopTracker({ tracking, stop, update }: {
+  tracking: Tracking
+  stop: (tracking: Tracking) => void
   update: (item: DownloadEntry) => void
 }) {
   const [last, setLast] = useState('')
   const [pending, setPending] = useState(false)
-  const refresh = useRef<() => void>(() => undefined)
-  useEffect(() => {
-    let disposed = false
-    let working = false
-    const until = Date.now() + 600_000
-    const check = async () => {
-      if (disposed || working) return
-      if (Date.now() >= until) { stop(); return }
-      working = true
-      setPending(true)
-      try {
-        const item = await window.vault.downloads.workshopRefresh(id)
-        if (disposed || item.id !== id) return
+  const tracker = useRef<ReturnType<typeof watchWorkshop> | null>(null)
+  useLayoutEffect(() => {
+    const current = watchWorkshop({
+      ...tracking,
+      refresh: id => window.vault.downloads.workshopRefresh(id),
+      pending: setPending,
+      update: item => {
         update(item)
         setLast('已检查 ' + new Date().toLocaleTimeString())
-      } catch {
-        if (!disposed) setLast('复查失败，仍显示上次结果，请重新检索')
-      } finally {
-        working = false
-        if (!disposed) setPending(false)
-      }
-    }
-    refresh.current = check
-    const timer = window.setInterval(check, 5000)
-    window.addEventListener('focus', check)
-    void check()
+      },
+      failed: () => setLast('复查失败，仍显示上次结果，请重新检索'),
+      expired: () => stop(tracking)
+    })
+    tracker.current = current
+    window.addEventListener('focus', current.check)
     return () => {
-      disposed = true
-      window.clearInterval(timer)
-      window.removeEventListener('focus', check)
+      current.dispose()
+      window.removeEventListener('focus', current.check)
     }
-  }, [id, stop, update])
+  }, [tracking, stop, update])
   return <div className="dl-actions dl-steam" data-download="tracking">
     <small>每 5 秒复查 · 最长 10 分钟　{last}</small>
-    <button className="la-link" data-download="refresh-local" disabled={pending} onClick={() => refresh.current()}>立即复查</button>
-    <button className="la-link" data-download="stop-tracking" onClick={stop}>停止跟踪</button>
+    <button className="la-link" data-download="refresh-local" disabled={pending} onClick={() => void tracker.current?.check()}>立即复查</button>
+    <button className="la-link" data-download="stop-tracking" onClick={() => { tracker.current?.dispose(); stop(tracking) }}>停止跟踪</button>
   </div>
 }
 
@@ -234,6 +239,8 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   const [access, setAccess] = useState<NexusAccess>('unconfigured')
   const [sso, setSso] = useState<NexusSsoStatus>('unavailable')
   const startedSso = useRef(false)
+  const [checkingNexus, setCheckingNexus] = useState(false)
+  const startedCheck = useRef(false)
   const accountRevision = useRef(0)
   const keyInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -245,7 +252,9 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       }, () => { if (!disposed) setError('无法读取 Nexus 会话。') })
     return () => {
       disposed = true
+      accountRevision.current++
       if (startedSso.current) void window.vault.downloads.cancelNexusSso().catch(() => undefined)
+      if (startedCheck.current) void window.vault.downloads.cancelNexusCheck().catch(() => undefined)
     }
   }, [source])
   const [query, setQuery] = useState(missingMod)
@@ -270,13 +279,14 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
   const [filters, setFilters] = useState(defaultFilters)
   const [page, setPage] = useState<Omit<WorkshopBrowsePage, 'items'>>()
   const detailQuery = /^\d+$/.test(query.trim()) || /[:/\\]/.test(query)
-  const [tracking, setTracking] = useState<string>()
-  const stopTracking = useCallback(() => setTracking(undefined), [])
+  const [tracking, setTracking] = useState<Tracking>()
+  const startTracking = (id: string) => setTracking({ id, until: Date.now() + 600_000 })
+  const stopTracking = useCallback((current: Tracking) => setTracking(prev => prev === current ? undefined : prev), [])
   const refreshRow = useCallback((item: DownloadEntry) => {
     setResults(rows => rows?.map(row => row.id === item.id ? { ...item, workshopPreview: row.workshopPreview } : row))
   }, [])
   const clearResults = () => {
-    setPage(undefined); setResults(undefined); stopTracking()
+    setPage(undefined); setResults(undefined); setTracking(undefined)
     setSelectedNexus(undefined); setNxmError('')
   }
   const [tasks, setTasks] = useState<DownloadTask[]>([])
@@ -391,12 +401,32 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     setResults(rows)
     reveal(top.current)
   })
-  const browse = (page: number) => run('正在读取 Steam 公开工坊…', async () => {
+  const browseTitle = '正在读取 Steam 公开工坊…'
+  const browsing = useRef<{ requestId: string; stop(): void } | null>(null)
+  const cancelBrowse = useCallback(() => {
+    const current = browsing.current
+    if (!current) return
+    browsing.current = null
+    current.stop()
+    void window.vault.downloads.cancelWorkshopBrowse(current.requestId).catch(() => undefined)
+  }, [])
+  useLayoutEffect(() => cancelBrowse, [cancelBrowse])
+  const browse = (page: number) => run(browseTitle, async () => {
     reset()
     clearResults()
-    const { items, ...metadata } = await window.vault.downloads.workshopBrowse({ ...filters, query, page })
-    setPage(metadata)
-    setResults(items)
+    const requestId = crypto.randomUUID()
+    const cancelled = new Promise<null>(resolve => {
+      browsing.current = { requestId, stop: () => resolve(null) }
+    })
+    try {
+      const response = await Promise.race([window.vault.downloads.workshopBrowse({ ...filters, query, page }, requestId), cancelled])
+      if (!response || browsing.current?.requestId !== requestId) return
+      const { items, ...metadata } = response
+      setPage(metadata)
+      setResults(items)
+    } catch (error) {
+      if (browsing.current?.requestId === requestId) throw error
+    } finally { if (browsing.current?.requestId === requestId) browsing.current = null }
   })
   const verify = (row: DownloadEntry) => run('正在核对工坊项目与本机记录…', async () => {
     const [checked] = await window.vault.downloads.search('Steam', row.workshopId!)
@@ -407,11 +437,11 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       if (!checked.workshopVerified) checked.title = row.title
     }
     setResults(rows => rows?.map(entry => entry.id === row.id ? checked : entry))
-    setTracking(id => id === row.id ? checked.id : id)
+    setTracking(prev => prev?.id === row.id ? { ...prev, id: checked.id } : prev)
   })
   const open = (row: DownloadEntry) => run('正在打开官方页面…', async () => {
     if (await window.vault.downloads.open(row.id) === false) return
-    if (row.workshopId) setTracking(row.id)
+    if (row.workshopId) startTracking(row.id)
   })
   const checkUpdates = () => run('正在核对 GitHub 与 Nexus 来源…', async () => {
     const start = checks && checks.checked < checks.total ? checks.checked : 0
@@ -468,13 +498,46 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
     try { await window.vault.downloads.cancelNexusSso(); setSso('ready') }
     catch { setError('无法取消 Nexus 授权，请稍后重试。') }
   }
+  const validateSession = async (request: () => Promise<NexusAccess>) => {
+    const revision = ++accountRevision.current
+    startedCheck.current = true
+    setCheckingNexus(true)
+    try {
+      const next = await request()
+      if (revision === accountRevision.current) return next
+    } catch (e) {
+      if (revision !== accountRevision.current) return
+      if (errorText(e).includes('已取消')) { setNotice('已取消本次 Nexus 授权核对。'); return }
+      throw e
+    } finally { startedCheck.current = false; setCheckingNexus(false) }
+  }
+  const cancelCheck = async () => {
+    try { await window.vault.downloads.cancelNexusCheck() }
+    catch { setError('无法取消授权核对，请稍后重试。') }
+  }
+  const manageKeys = () => run('正在打开 Nexus 账户设置…', async () => {
+    if (keyInput.current) keyInput.current.value = ''
+    await window.vault.downloads.openNexusKeys()
+    setNotice('请在 Nexus 官网的 API Access 页面管理个人密钥。')
+  })
   const connect = () => run('正在向 Nexus 验证本次授权…', async () => {
     const input = keyInput.current
     if (!input) return
     const key = input.value.trim()
     input.value = ''
-    accountRevision.current++
-    await connected(await window.vault.downloads.connectNexus(key))
+    const next = await validateSession(() => window.vault.downloads.connectNexus(key))
+    if (next) await connected(next)
+  })
+  const recheck = () => run('正在向 Nexus 核对账号权限…', async () => {
+    const next = await validateSession(() => window.vault.downloads.recheckNexus())
+    if (!next) return
+    setAccess(next)
+    if (next !== access) {
+      clearResults()
+      setNotice(next === 'premium' ? '权限已更新为 Premium，请重新检索文件。暂停的任务仍需手动继续。'
+        : '权限已变为普通账号。请重新检索并在官网逐个确认文件，再继续暂停的任务。')
+    } else setNotice('已核对本次授权，账号权限没有变化。')
+    await readTasks()
   })
   const disconnect = () => run('正在断开 Nexus…', async () => {
     accountRevision.current++
@@ -666,17 +729,25 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
                 : <button className="la-filter" data-download="start-sso" disabled={!!busy} onClick={() => void login()}>
                   通过 Nexus 官网登录 <ArrowUpRight /></button>}
           </div>
-          <details ref={nexusForm}>
+          <details ref={nexusForm} onToggle={e => { if (!e.currentTarget.open && keyInput.current) keyInput.current.value = '' }}>
           <summary>使用临时个人授权 · 可选</summary>
-          <p>仅接受你自己的个人 API Key。验证时仅发送给 Nexus，不写入磁盘，关闭启动器后失效。</p>
+          <p>个人密钥只发送给 Nexus，启动器不会保存。退出启动器后需重新连接。</p>
+          <div className="dl-actions">
+            <button className="la-link" data-download="nexus-keys" disabled={!!busy} onClick={() => void manageKeys()}>
+              管理个人 API Key <ArrowUpRight /></button>
+            <small>在官网 API Access 中找到 Personal API Key，仅在下方输入。</small>
+          </div>
           <div className="dl-form">
-            <input type="password" ref={keyInput} autoComplete="off" maxLength={1024} aria-label="Nexus 个人 API Key" placeholder="个人 API Key" disabled={!!busy} />
+            <input type="password" ref={keyInput} autoComplete="off" spellCheck={false} maxLength={1024} aria-label="Nexus 个人 API Key" placeholder="个人 API Key" disabled={!!busy}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void connect() } }} />
             <button className="la-filter" data-download="nexus-connect" disabled={!!busy} onClick={() => void connect()}>验证并连接</button>
           </div>
           </details>
         </> : <>
           <div className="dl-actions">
             <b>{access === 'premium' ? 'Nexus Premium' : 'Nexus 普通账号'} · 已连接</b>
+            <button className="la-link" data-download="nexus-review" disabled={!!busy} onClick={() => void recheck()}>重新核对授权</button>
+            <button className="la-link" data-download="nexus-keys" disabled={!!busy} onClick={() => void manageKeys()}>管理个人 API Key <ArrowUpRight /></button>
             <button className="la-link" data-download="nexus-disconnect" disabled={!!busy} onClick={() => void disconnect()}>断开并清除授权</button>
           </div>
           {nexusFile && access === 'standard' && (nexusFile.nexusDownload === 'confirm' || expiredNxm(nexusFile, now)) ?
@@ -695,6 +766,17 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
           </div>}
           {nxmError && <p role="alert" className="bad" data-download="nexus-error">{nxmError}</p>}
         </>}
+        {checkingNexus && <div className="dl-actions" role="status">
+          <LoaderCircle className="spin" /> 正在核对 Nexus 授权
+          <button className="la-link" data-download="nexus-cancel-check" onClick={() => void cancelCheck()}>取消核对</button>
+        </div>}
+      </div>}
+      {busy === browseTitle && <div className="dl-actions" role="status">
+        <LoaderCircle className="spin" />正在检索工坊。每次最多 20 秒，连接异常时稍候重试一次。
+        <button className="la-link" data-download="workshop-cancel" onClick={() => {
+          cancelBrowse()
+          setNotice('已取消工坊检索。')
+        }}>取消检索</button>
       </div>}
       {page && <WorkshopPagination page={page} disabled={!!busy} browse={browse} open={() => void open(page.official)} />}
       {results && !page?.warning && <div className={page ? 'dl-scroll dl-workshop-list' : 'dl-scroll'} aria-label="检索结果">
@@ -723,7 +805,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
                 本机日志 · {row.workshopActivity.at} {row.workshopActivity.kind === 'subscribe' ? '订阅' : '退订'}（未区分账号）
               </small>}
             </details>}
-            {row.id === tracking && <WorkshopTracker id={row.id} stop={stopTracking} update={refreshRow} />}
+            {row.id === tracking?.id && <WorkshopTracker tracking={tracking} stop={stopTracking} update={refreshRow} />}
           </div>
           <div className="dl-actions">
             {(row.nexusDownload === 'confirm' || expired) ?
@@ -733,8 +815,8 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
                 {source === 'GitHub' ? '来源页' : row.workshopId ? '在 Steam 管理订阅' : source === 'Steam' ? '在 Steam 打开' : '打开官网'}<ArrowUpRight /></button>}
             {row.nexusDownload === 'connect' && <button className="la-filter" data-download="nexus-select" disabled={!!busy}
               onClick={() => selectNexus(row)}>连接后下载</button>}
-            {row.workshopId && row.id !== tracking && <button className="la-filter" data-download="track" disabled={!!busy}
-              onClick={() => setTracking(row.id)}>跟踪下载</button>}
+            {row.workshopId && row.id !== tracking?.id && <button className="la-filter" data-download="track" disabled={!!busy}
+              onClick={() => startTracking(row.id)}>跟踪下载</button>}
             {row.query && <button className="la-filter" disabled={!!busy} onClick={() => void search(row.query!)}>{source === 'Nexus' ? '查看文件' : '查看发行版'}</button>}
             {row.workshopId && <button className="la-filter" data-download="recheck" disabled={!!busy} onClick={() => void verify(row)}>核对详情</button>}
             {row.workshopId && row.workshopState === 'installed' && <button className="la-filter" data-download="migrate-workshop"
@@ -746,7 +828,7 @@ function DownloadPanel({ missingMod, target, label, versions, changed, onMods, o
       </div>}
     </article>
     <div className="dl-target" ref={actions}>
-      {busy && <div className="la-message" role="status"><LoaderCircle className="spin" />{busy}</div>}
+      {busy && busy !== browseTitle && <div className="la-message" role="status"><LoaderCircle className="spin" />{busy}</div>}
       {error && <div className="la-message bad" role="alert">{error}</div>}
       {notice && <div className="la-message ok" role="status">{notice}</div>}
       {reviewed && <NexusPackageReview {...reviewed} busy={!!busy} canInstall={canInstall}

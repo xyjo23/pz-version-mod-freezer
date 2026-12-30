@@ -1,3 +1,6 @@
+import { VolumeReminder, type OpenRecovery } from './ProtectionStatus'
+import { countModInventory } from '../../shared/mod-inventory'
+import { settingsStore } from './preferences'
 import {
   Activity,
   Download,
@@ -16,6 +19,7 @@ import {
   FolderOpen,
   Gamepad2,
   HardDrive,
+  History as HistoryIcon,
   FileCode2,
   GitBranch,
   LayoutDashboard,
@@ -41,7 +45,7 @@ import {
   Zap,
   X
 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { LauncherTools, useUpdates } from './LauncherTools'
 import { RuntimeComponents, RuntimeMemory } from './RuntimeWorkspace'
@@ -60,6 +64,7 @@ import { ServerWorkspace } from './ServerWorkspace'
 import { ShareV2Workspace } from './ShareV2Workspace'
 import { GameRepairWorkspace } from './GameRepairWorkspace'
 import { ModRepairWorkspace } from './ModRepairWorkspace'
+import { CareWorkspace, ExitBackupSettings } from './CareWorkspace'
 import { ThinMaintenanceWorkspace } from './ThinMaintenanceWorkspace'
 import { contextLabel } from './WorldOrder'
 import { WorldLibrary } from './WorldLibrary'
@@ -68,11 +73,29 @@ import type { WorldRef, WorldRow } from '../../shared/world-library'
 import { ModWorkbench, hasModDraft } from './ModWorkbench'
 import { DedupWorkspace } from './DedupWorkspace'
 import './library-tools.css'
+import './vault-access.css'
 import { DownloadWorkspace } from './DownloadWorkspace'
 import { GuardWorkspace, SessionWorkspace } from './LaunchWorkspace'
 import { VaultMark } from './VaultMark'
 import { layoutRadarItems } from './radar-layout'
 
+const utilities = [
+  ['version-control', '版本控制', Boxes, '完整复制、迁移、去重冻结、快速薄版'],
+  ['integrity', '完整性与兼容性', ClipboardCheck, '校验文件、MOD 冲突分析和配置档案'],
+  ['share', '共享包 v1', PackageOpen, '制作、核验和安装 pzshare'],
+  ['saves', '存档中心', Archive, '备份、恢复旧档、整档替换与 ZIP 导入导出'],
+  ['care', '中断恢复与空间', ShieldCheck, '上次没完成、回退、清理备份、腾空间'],
+  ['increment', '增量迁移', GitBranch, '迁入 MOD、撤销和中断核查'],
+  ['servers', '服务器管理', Server, '地图、端口和沙盒设置'],
+  ['shareV2', '配置共享 v2', ShieldCheck, '签名、信任与同步服务器配置'],
+  ['dedup', '去重仓库', Database, '转换、回收、审计、恢复中断'],
+  ['thin', '薄版维护', Boxes, '独立、重绑基础版和归档'],
+  ['repair', '游戏补缺', Wrench, '补齐缺失游戏文件、复核中断'],
+  ['mod-repair', 'MOD 修复', Wrench, '修复缺失或损坏的模组、撤回与中断恢复'],
+  ['memory', '内存与显存', MemoryStick, '堆内存、画面和硬件加速'],
+  ['targeted', '定向维护', Activity, '按当前环境选择维护操作']
+] as const
+type Utility = typeof utilities[number][0]
 type Notice = { kind: 'success' | 'error'; text: string } | null
 type AppView = 'tasks' | 'downloads' | 'guard' | 'sessions' | 'console' | 'mods' | 'versions' | 'maintenance' | 'help' | 'settings' | 'zombiebuddy'
 type VersionDetailSelection = { kind: 'Steam' } | { kind: 'Frozen'; id: string }
@@ -159,7 +182,8 @@ const helpTutorials: HelpTutorial[] = [
         { title: '核对迁移预览', detail: '输入版本名称，确认目标目录、预计写入量和可用空间，再点「确认并创建受管版本」。可在「任务中心」查看进度，完成后核对当前版本。' }
       ] },
       { title: '按需要选择备份', intro: '单档适合保留游戏进度。要回到相同的 MOD 组合，请连同环境一起保存。', steps: [
-        { title: '只保留世界', detail: '在「维护工具 → 存档中心」选择世界并备份。需要单独的压缩文件时选「导出世界 ZIP」，该文件不含游戏和 MOD，恢复时需手动解压。' },
+        { title: '只保留世界', detail: '在「维护工具 → 存档中心」选择世界并备份。需要单独的压缩文件时选「导出世界 ZIP」，该文件不含游戏和 MOD，可以在受管冻结版用「导入世界 ZIP」恢复副本。' },
+        { title: '日常保护', detail: '在「设置 → 存档保护」开启退出自动备份。到「维护工具 → 中断恢复与空间」核对异常退出时的安装记录，或查看和清理旧备份。' },
         { title: '保留更新前的环境', detail: '在「控制台」选中世界，打开「环境快照」并点「预览创建快照」。核对目标和空间后确认，保存所选世界、游戏、MOD 和配置。' },
         { title: '换电脑或另存一份', detail: '在「控制台 → 个人备份包」选择「导出当前世界」，将完整的 .pzbackup 文件保存在另一块磁盘上。' }
       ] },
@@ -320,7 +344,6 @@ const VersionRadar = ({ versions, steam, activeSource, onFrozenActivate, onSteam
             key={itemKey}
             className={`radar-blip ${item.current ? 'current' : ''} ${item.kind === 'Steam' ? 'steam' : ''} ${item.healthy ? '' : 'unhealthy'} ${selectedKey === itemKey ? 'selected' : ''}`}
             style={{ left: `${position.left}%`, top: `${position.top}%`, animationDelay: `${index * 180}ms` }}
-            aria-disabled={!item.healthy}
             aria-pressed={selectedKey === itemKey}
             onClick={() => setSelectedKey(itemKey)}
             onDoubleClick={() => { if (item.healthy && !item.current) item.kind === 'Steam' ? onSteamActivate() : onFrozenActivate(item.id) }}
@@ -331,8 +354,8 @@ const VersionRadar = ({ versions, steam, activeSource, onFrozenActivate, onSteam
         {!items.length && <div className="radar-no-versions">尚无可扫描版本</div>}
       </div>
       <aside className="radar-inspector" aria-live="polite">
-        <div className="radar-inspector-head"><div><span className="eyebrow">RADAR INSPECTOR</span><h2>版本定位</h2></div><div className="radar-count"><b>{items.length}</b><span>已登记</span></div></div>
-        <p className="radar-guide">横向表示登记时间，纵向表示游戏版本。位置只用于快速区分，不代表兼容性结论。</p>
+        <div className="radar-inspector-head"><div><span className="eyebrow">RADAR INSPECTOR</span><h2>版本定位</h2></div><div className="radar-count"><b>{items.length}</b><span>本页</span></div></div>
+        <p className="radar-guide">横向为登记时间，纵向为游戏版本。以当前版本为中心，若它不在本页，则以首项为中心。</p>
         <div className="radar-legend"><span><i className="current" />当前版本</span><span><i className="steam" />Steam</span><span><i />冻结版</span><span><i className="unhealthy" />不可用</span></div>
         {selectedItem ? <div className={`radar-selection ${selectedItem.healthy ? '' : 'unhealthy'}`}>
           <div className="radar-selection-status"><span>{selectedItem.kind === 'Steam' ? 'STEAM MANAGED' : 'FROZEN BUILD'}</span><b>{selectedItem.current ? '当前使用' : selectedItem.healthy ? '可以切换' : '暂不可用'}</b></div>
@@ -346,18 +369,25 @@ const VersionRadar = ({ versions, steam, activeSource, onFrozenActivate, onSteam
   </section>
 }
 
-const ConsoleVersionRadar = ({ versions, steam, activeSource, onFrozenActivate, onSteamActivate }: VersionRadarProps): React.JSX.Element => {
+const ConsoleVersionRadar = ({ versions, steam, activeSource, onFrozenActivate, onSteamActivate, showAll }: VersionRadarProps & { showAll(): void }): React.JSX.Element => {
+  const total = versions.length + Number(!!steam?.detected)
   const items = useMemo(() => {
     const frozen = versions.map((version) => ({ id: version.id, kind: 'Frozen' as const, name: version.name, version: version.version, created: version.created, current: version.isActive, healthy: version.isHealthy }))
-    return steam?.detected
+    const all = steam?.detected
       ? [{ id: 'steam-original', kind: 'Steam' as const, name: 'Steam 原版', version: steam.version, created: steam.installedAt ?? undefined, current: activeSource === 'Steam', healthy: true }, ...frozen]
       : frozen
+    // Bound the miniature target count before laying out. Keep the active
+    // version, then the original game, followed by the most recent builds.
+    if (all.length <= 12) return all
+    return all.sort((a, b) => Number(b.current) - Number(a.current) ||
+      Number(b.kind === 'Steam') - Number(a.kind === 'Steam') ||
+      (b.created ?? '').localeCompare(a.created ?? '')).slice(0, 12)
   }, [activeSource, steam, versions])
   const positions = useMemo(() => layoutRadarItems(items.map((item) => ({ key: `${item.kind}-${item.id}`, version: item.version, created: item.created, current: item.current }))), [items])
-  return <div className="console-radar-visual"><div className="console-radar-top"><span>VERSION RADAR</span><b>{items.length} 个版本</b></div><div className="console-radar"><div className="radar-grid-ring ring-a" /><div className="radar-grid-ring ring-b" /><div className="radar-axis horizontal"><i /></div><div className="radar-axis vertical"><i /></div><div className="radar-sweep" />{items.map((item, index) => {
+  return <div className="console-radar-visual"><div className="console-radar-top"><span>VERSION RADAR</span><b>{total} 个版本</b></div><div className="console-radar"><div className="radar-grid-ring ring-a" /><div className="radar-grid-ring ring-b" /><div className="radar-axis horizontal"><i /></div><div className="radar-axis vertical"><i /></div><div className="radar-sweep" />{items.map((item, index) => {
     const position = positions[index] ?? { left: 50, top: 50 }
     return <button key={`${item.kind}-${item.id}`} className={`radar-blip ${item.current ? 'current' : ''} ${item.kind === 'Steam' ? 'steam' : ''} ${item.healthy ? '' : 'unhealthy'}`} style={{ left: `${position.left}%`, top: `${position.top}%`, animationDelay: `${index * 180}ms` }} aria-disabled={!item.healthy} onDoubleClick={() => { if (item.healthy) item.kind === 'Steam' ? onSteamActivate() : onFrozenActivate(item.id) }} onKeyDown={(event) => { if (event.key === 'Enter' && item.healthy) item.kind === 'Steam' ? onSteamActivate() : onFrozenActivate(item.id) }} aria-label={`${item.name}，${item.healthy ? '双击或按 Enter 切换' : '当前版本不可切换'}`}><span className="radar-dot" /><span className="radar-tooltip"><b>{item.name}</b><small>版本 {item.version}</small><em>{item.current ? '当前中心' : item.healthy ? formatDate(item.created) : '不可切换'}</em></span></button>
-  })}</div><small className="console-radar-hint">悬停识别 · 双击或按 Enter 切换</small></div>
+  })}</div>{items.length < total ? <button className="va-all" onClick={showAll}>显示 {items.length} 个 · 检索全部 {total} 个版本</button> : <small className="console-radar-hint">悬停识别 · 双击或按 Enter 切换</small>}</div>
 }
 
 const compatibilityLabels: Record<CompatibilitySeverity, string> = {
@@ -783,7 +813,7 @@ const ModCenterWorkspace = ({ scope, select, route, search }: WorldLinks & { sea
         <div className="mod-center-index">
           <div className="mod-center-controls"><label><Search /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称、Mod ID、Workshop ID 或路径" />{query && <button className="mod-search-clear" aria-label="清空搜索" onClick={() => setQuery('')}><X /></button>}</label><div className="mod-center-filters">{([
             ['all', '全部'], ['active', '启用'], ['inactive', '未启用'], ['issues', '有问题'], ['binary', '含代码'], ['workshop', 'Workshop'], ['local', '本地']
-          ] as Array<[ModCenterFilter, string]>).map(([id, label]) => <button className={filter === id ? 'active' : ''} key={id} onClick={() => setFilter(id)}><span>{label}</span><b>{filterCounts[id]}</b></button>)}</div></div>
+          ] as Array<[ModCenterFilter, string]>).map(([id, label]) => <button className={filter === id ? 'active' : ''} aria-pressed={filter === id} key={id} onClick={() => setFilter(id)}><span>{label}</span><b>{filterCounts[id]}</b></button>)}</div></div>
           <div className="mod-center-result-count"><span>显示 {filtered.length} / {snapshot.mods.length} 个 MOD</span><small>↑ ↓ 选择 · Enter 查看</small></div>
           <div className="mod-center-list">{filtered.map((mod, index) => <article className={`mod-center-row ${selected?.catalogId === mod.catalogId ? 'selected' : ''}`} data-mod-index={index} key={mod.catalogId} role="button" tabIndex={selected?.catalogId === mod.catalogId ? 0 : -1} aria-current={selected?.catalogId === mod.catalogId ? 'true' : undefined} onClick={() => setSelectedId(mod.catalogId)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelectedId(mod.catalogId) } else if (event.key === 'ArrowDown') { event.preventDefault(); selectAdjacentMod(mod.catalogId, 1) } else if (event.key === 'ArrowUp') { event.preventDefault(); selectAdjacentMod(mod.catalogId, -1) } }}><span className={`mod-center-state ${mod.active ? 'active' : ''}`} /><div><b>{mod.name}</b><code>{mod.modId ?? '未声明 Mod ID'}</code><small>{mod.source === 'Workshop' ? `Workshop ${mod.workshopId ?? '未知'}` : '本地 MOD'} · {mod.content.totalFiles} 文件</small></div><span className="mod-center-flags">{mod.dependencies.missingRequired.length > 0 && <i className="danger">缺依赖</i>}{mod.dependencies.activeIncompatible.length > 0 && <i className="danger">启用互斥</i>}{mod.flags.duplicateModId && <i className="danger">重复 ID</i>}{mod.flags.unresolved && <i>{mod.version.resolutionIssue ? '不适用' : '待核对'}</i>}{mod.flags.hasBinaryCode && <i className="code">代码</i>}</span></article>)}{!filtered.length && <div className="mod-center-no-results"><Search /><b>没有符合条件的 MOD</b><span>调整搜索内容或筛选条件。</span><button className="secondary-button" onClick={() => { setQuery(''); setFilter('all') }}>清除筛选</button></div>}</div>
         </div>
@@ -808,6 +838,10 @@ const ModCenterWorkspace = ({ scope, select, route, search }: WorldLinks & { sea
 export const App = (): React.JSX.Element => {
   const [snapshot, setSnapshot] = useState<LauncherSnapshot | null>(null)
   const [versions, setVersions] = useState<FreezeVersionSummary[]>([])
+  const [versionQuery, searchVersions] = useState('')
+  const [versionFilter, filterVersions] = useState('all')
+  const [versionPage, setVersionPage] = useState(0)
+  const clearVersionSearch = () => { searchVersions(''); filterVersions('all'); setVersionPage(0) }
   const [busyAction, setBusyAction] = useState<LauncherAction | null>(null)
   const [switchingId, setSwitchingVersion] = useState<string | null>(null)
   const [lastResult, setLastResult] = useState<ActionResult | null>(null)
@@ -819,16 +853,18 @@ export const App = (): React.JSX.Element => {
   const [activeView, setActiveView] = useState<AppView>(['tasks', 'downloads', 'guard', 'sessions', 'mods', 'versions', 'maintenance', 'help', 'settings', 'zombiebuddy'].includes(previewView ?? '') ? previewView as AppView : 'console')
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [commandQuery, setCommandQuery] = useState('')
+  const temporaryPreferences = useSyncExternalStore(settingsStore.subscribe, settingsStore.limited)
   const appearance = useAppearance()
   const { motionEnabled } = appearance
-  const tasks = useTaskFeed(activeView === 'tasks')
+  const [maintenanceSection, setMaintenanceSection] = useState<Utility>('version-control')
+  const tasks = useTaskFeed(activeView === 'tasks' || (activeView === 'maintenance' && ['saves', 'care'].includes(maintenanceSection)))
   const activeJobs = tasks.jobs.filter(isOngoing)
   const currentMigration = activeJobs.find(job => job.kind === 'migration')
-  const [quickStart, setQuickStart] = useState(() => window.localStorage.getItem('pz-quick-start') === 'true')
+  const [quickStart, setQuickStart] = useState(() => settingsStore.getItem('pz-quick-start') === 'true')
   const [quickRequested, requestQuick] = useState(false)
   const updates = useUpdates()
-  const [overlay, setOverlay] = useState(() => localStorage.getItem('vault-game-overlay') === 'true')
-  const [secondary, setSecondary] = useState(() => localStorage.getItem('vault-overlay-secondary') === 'true')
+  const [overlay, setOverlay] = useState(() => settingsStore.getItem('vault-game-overlay') === 'true')
+  const [secondary, setSecondary] = useState(() => settingsStore.getItem('vault-overlay-secondary') === 'true')
   useEffect(() => {
     void window.vault.overlay.configure(overlay, secondary).catch(() => setNotice({ kind: 'error', text: '无法设置游戏浮窗。' }))
   }, [overlay, secondary])
@@ -848,6 +884,7 @@ export const App = (): React.JSX.Element => {
   const [detailSelection, setDetailSelection] = useState<VersionDetailSelection | null>(null)
   const [isModsDrawerOpen, setModsDrawerOpen] = useState(previewMode?.get('mods') === 'open')
   const [currentMods, setCurrentMods] = useState<ModSummary[]>([])
+  const modTotals = useMemo(() => countModInventory(currentMods), [currentMods])
   const [modsLoading, setModsLoading] = useState(false)
   const [analysisMode, setAnalysisMode] = useState<'integrity' | 'compatibility'>('integrity')
   const [integrityReport, setIntegrityReport] = useState<IntegrityReport | null>(null)
@@ -856,30 +893,33 @@ export const App = (): React.JSX.Element => {
   const [compatibilityLoading, setCompatibilityLoading] = useState(false)
   const [showAnalysisResponsibilities, setShowAnalysisResponsibilities] = useState(false)
   const [isTerminalOpen, setTerminalOpen] = useState(previewMode?.get('terminal') === 'open')
-  const [showTerminal, setShowTerminal] = useState(() => previewMode?.get('terminal') === 'open' || window.localStorage.getItem('pz-vault-show-terminal') === 'true' || window.localStorage.getItem('pz-vault-show-recent-activity') === 'true')
-  const [showVersionRadar, setShowVersionRadar] = useState(() => previewMode?.get('versionView') === 'radar' || window.localStorage.getItem('pz-vault-version-registry-view') === 'radar')
+  const [showTerminal, setShowTerminal] = useState(() => previewMode?.get('terminal') === 'open' || (settingsStore.getItem('pz-vault-show-terminal') ?? settingsStore.getItem('pz-vault-show-recent-activity')) === 'true')
+  const [showVersionRadar, setShowVersionRadar] = useState(() => previewMode?.get('versionView') === 'radar' || settingsStore.getItem('pz-vault-version-registry-view') === 'radar')
   const [steam, setSteam] = useState<SteamInstallation | null>(null)
-  const [maintenanceSection, setMaintenanceSection] = useState<'version-control' | 'integrity' | 'share' | 'saves' | 'increment' | 'servers' | 'shareV2' | 'dedup' | 'thin' | 'repair' | 'mod-repair' | 'memory' | 'targeted'>('version-control')
   const [shareSource, setShareSource] = useState<{ target: string; server?: string }>()
   const [migrationMode, setMigrationMode] = useState<MigrationMode>('SafeCopy')
   const [migrationSourceType, setMigrationSourceType] = useState<MigrationSourceType>('Steam')
   const [migrationSourceId, setMigrationSourceId] = useState('')
   const [migrationLabel, setMigrationLabel] = useState('')
   const [migrationPreview, setMigrationPreview] = useState<MigrationPreview | null>(null)
+  const [choosingRoot, setChoosingRoot] = useState(false)
   const [migrationBusy, setMigrationBusy] = useState(false)
   const [versionImportBusy, setVersionImportBusy] = useState(false)
   const [shareBusy, setShareBusy] = useState<'create' | 'inspect' | 'install' | null>(null)
   const [shareInspection, setShareInspection] = useState<SharePackageInspection | null>(null)
-  const [saveProtection, setSaveProtection] = useState(() => window.localStorage.getItem('pz-vault-save-protection') === 'true')
+  const [saveProtection, setSaveProtection] = useState(() => settingsStore.getItem('pz-vault-save-protection') === 'true')
   const [showWelcome, setShowWelcome] = useState(() => previewMode?.get('onboarding') === 'open' ||
-    (!import.meta.env.DEV && localStorage.getItem('pz-vault-save-onboarding-seen') !== 'true'))
+    (!import.meta.env.DEV && settingsStore.getItem('pz-vault-save-onboarding-seen') !== 'true'))
   const [environmentError, setEnvironmentError] = useState('')
   const [openBackup, requestBackup] = useState(false)
   const isHelpOpen = Boolean(activeHelpTopic)
   const hasBlockingModal = showWelcome || isHelpOpen || isModsDrawerOpen || isDrawerOpen || commandPaletteOpen
 
+  const environmentSerial = useRef(0)
   const refresh = useCallback(async () => {
+    const serial = ++environmentSerial.current
     const [nextSnapshot, nextVersions, nextSteam] = await Promise.all([window.vault.getSnapshot(), window.vault.listVersions(), window.vault.detectSteam()])
+    if (serial !== environmentSerial.current) return
     setSnapshot(nextSnapshot)
     setVersions(nextVersions)
     setSteam(nextSteam)
@@ -888,7 +928,11 @@ export const App = (): React.JSX.Element => {
 
   const loadEnvironment = useCallback(async () => {
     try { await refresh() }
-    catch { setEnvironmentError('环境读取失败。请确认磁盘和版本库可以访问，再重新检测。') }
+    catch (error) {
+      setEnvironmentError(error instanceof Error && /登记无法解析|版本库设置无法解析|version-registry|launcher-settings/.test(error.message)
+        ? '已停止更新登记。请保留原文件、检查权限和备份，再重新检测。' + error.message
+        : '环境读取失败。请确认磁盘和版本库可以访问，再重新检测。')
+    }
   }, [refresh])
   useEffect(() => { void loadEnvironment() }, [loadEnvironment])
   useEffect(() => { if (activeView !== 'console') requestBackup(false) }, [activeView])
@@ -953,7 +997,7 @@ export const App = (): React.JSX.Element => {
           setCommandQuery('')
           return
         }
-        if (document.querySelector('[aria-modal="true"]')) return
+        if (hasBlockingModal || document.querySelector('dialog[open]')) return
         setCommandPaletteOpen(true)
         setCommandQuery('')
         return
@@ -971,31 +1015,49 @@ export const App = (): React.JSX.Element => {
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [])
+  }, [hasBlockingModal])
+  const [preflightRound, renewPreflight] = useState(0)
   useEffect(() => {
-    if (!snapshot?.managerRoot) {
+    if (!migrationPreview?.confirmationToken) return
+    const timer = window.setTimeout(() => {
+      setMigrationPreview(null)
+      renewPreflight(round => round + 1)
+      setNotice({ kind: 'success', text: '迁移预览即将过期，正在重新检查。请按新结果确认。' })
+    }, 9 * 60_000)
+    return () => window.clearTimeout(timer)
+  }, [migrationPreview])
+  const showingMigration = activeView === 'maintenance' && maintenanceSection === 'version-control'
+  useLayoutEffect(() => {
+    if (!showingMigration || choosingRoot || migrationBusy || !snapshot?.managerRoot) {
       setMigrationPreview(null)
       return
     }
     const request = { sourceType: migrationSourceType, sourceId: migrationSourceType === 'Frozen' ? migrationSourceId : undefined, mode: migrationMode, label: migrationLabel || undefined, protectSaves: saveProtection }
     let active = true
     setMigrationPreview(null)
-    void window.vault.previewMigration(request).then((preview) => { if (active) setMigrationPreview(preview) }).catch(error => {
-      if (active) setMigrationPreview({ mode: migrationMode, canRun: false, sourceLabel: '', sourcePath: null, targetPath: null, warnings: [String(error)], steps: [] })
-    })
-    return () => { active = false }
-  }, [snapshot?.managerRoot, migrationSourceType, migrationSourceId, migrationMode, migrationLabel, saveProtection, versions])
+    const timer = setTimeout(() => {
+      void window.vault.previewMigration(request).then((preview) => { if (active) setMigrationPreview(preview) }).catch(error => {
+        if (active) setMigrationPreview({ mode: migrationMode, canRun: false, sourceLabel: '', sourcePath: null, targetPath: null, warnings: [String(error)], steps: [] })
+      })
+    }, 180)
+    return () => { active = false; clearTimeout(timer) }
+  }, [preflightRound, showingMigration, choosingRoot, migrationBusy, snapshot?.managerRoot, migrationSourceType, migrationSourceId, migrationMode, migrationLabel, saveProtection, versions])
 
   const chooseRoot = async (): Promise<void> => {
-    const next = await window.vault.chooseManagerRoot()
-    setSnapshot(next)
-    setVersions(await window.vault.listVersions())
-    if (next.isHealthy) {
-      setNotice({ kind: 'success', text: '冻结环境已连接' })
-      setDrawerOpen(true)
-    } else if (next.managerRoot) {
-      setNotice({ kind: 'success', text: '版本库目录已就绪，可以从 Steam 原版创建首个受管版本' })
-    }
+    if (choosingRoot || migrationBusy) return
+    setChoosingRoot(true)
+    setMigrationPreview(null)
+    ++environmentSerial.current
+    try {
+      const next = await window.vault.chooseManagerRoot()
+      await refresh()
+      if (next.managerRoot && next.managerRoot !== snapshot?.managerRoot) {
+        setNotice({ kind: 'success', text: '已更新迁移目标。请重新核对目标目录和空间。' })
+      }
+    } catch (error) {
+      await loadEnvironment()
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : '未能设置管理目录，请重新检测。' })
+    } finally { setChoosingRoot(false) }
   }
 
   const importExternalVersion = async (): Promise<void> => {
@@ -1096,23 +1158,25 @@ export const App = (): React.JSX.Element => {
     if (!next) {
       setTerminalOpen(false)
     }
-    window.localStorage.setItem('pz-vault-show-terminal', String(next))
+    settingsStore.setItem('pz-vault-show-terminal', String(next))
   }
 
   const toggleVersionRadar = (): void => {
     const next = !showVersionRadar
     setShowVersionRadar(next)
-    window.localStorage.setItem('pz-vault-version-registry-view', next ? 'radar' : 'list')
+    settingsStore.setItem('pz-vault-version-registry-view', next ? 'radar' : 'list')
   }
 
   const updateSaveProtection = (enabled: boolean): void => {
     setSaveProtection(enabled)
-    window.localStorage.setItem('pz-vault-save-protection', String(enabled))
-    window.localStorage.setItem('pz-vault-save-onboarding-seen', 'true')
+    settingsStore.setItem('pz-vault-save-protection', String(enabled))
+    settingsStore.setItem('pz-vault-save-onboarding-seen', 'true')
     setShowWelcome(false)
   }
 
   const migrateVersion = async (): Promise<void> => {
+    if (!migrationPreview?.canRun || !migrationPreview.confirmationToken || choosingRoot || migrationBusy) return
+    setMigrationPreview(null)
     const action: LauncherAction = migrationMode === 'Deduplicate' ? 'MigrateDedup' : migrationMode === 'SafeCopy' ? 'MigrateSafe' : 'MigrateFast'
     setMigrationBusy(true)
     setBusyAction(action)
@@ -1120,7 +1184,7 @@ export const App = (): React.JSX.Element => {
     setTerminalOpen(false)
     setActiveView('tasks')
     try {
-      const result = await window.vault.executeMigration({ sourceType: migrationSourceType, sourceId: migrationSourceType === 'Frozen' ? migrationSourceId : undefined, mode: migrationMode, label: migrationLabel || undefined, protectSaves: saveProtection })
+      const result = await window.vault.executeMigration({ confirmationToken: migrationPreview.confirmationToken, sourceType: migrationSourceType, sourceId: migrationSourceType === 'Frozen' ? migrationSourceId : undefined, mode: migrationMode, label: migrationLabel || undefined, protectSaves: saveProtection })
       setLastResult(result)
       setNotice({ kind: result.ok ? 'success' : 'error', text: result.message })
       if (result.ok) {
@@ -1216,6 +1280,20 @@ export const App = (): React.JSX.Element => {
   const isBusy = busyAction !== null
   const terminalAction = busyAction ?? lastResult?.action ?? null
   const terminalPlan = terminalAction ? actionPlans[terminalAction] : []
+  const versionNeedle = versionQuery.trim().toLowerCase()
+  const matches = useMemo(() => versions.filter(v => {
+    if (versionFilter === 'Managed' || versionFilter === 'External') {
+      if ((v.origin ?? 'Managed') !== versionFilter) return false
+    } else if (versionFilter === 'unavailable' ? v.isHealthy : versionFilter !== 'all') return false
+    return !versionNeedle || [v.name, v.version, v.buildId, v.freezeRoot].some(value => value?.toLowerCase().includes(versionNeedle))
+  }), [versions, versionFilter, versionNeedle])
+  const includeSteam = (versionFilter === 'all' || versionFilter === 'Steam' || (versionFilter === 'unavailable' && !steam?.detected))
+    && (!versionNeedle || ['steam 原版', steam?.version, steam?.buildId].some(value => value?.toLowerCase().includes(versionNeedle)))
+  const versionTotal = matches.length + Number(includeSteam && (!showVersionRadar || steam?.detected))
+  const pageSize = 60
+  const lastPage = Math.max(0, Math.ceil(matches.length / pageSize) - 1)
+  const page = Math.min(versionPage, lastPage)
+  const listed = useMemo(() => matches.slice(page * pageSize, (page + 1) * pageSize), [matches, page])
   const activeVersion = versions.find((version) => version.isActive)
   const legacyVersionName = snapshot?.config?.FreezeRoot?.split(/[\\/]/).filter(Boolean).pop()
   const currentDisplayName = snapshot?.activeSource === 'Steam' ? 'Steam 原版' : activeVersion?.name ?? snapshot?.config?.DisplayName ?? legacyVersionName ?? '尚未选择版本'
@@ -1311,7 +1389,7 @@ export const App = (): React.JSX.Element => {
     setModsDrawerOpen(true)
     setModsLoading(true)
     try {
-      setCurrentMods(await window.vault.listCurrentMods())
+      setCurrentMods((await window.vault.listCurrentMods()).sort((a, b) => Number(!!a.modId) - Number(!!b.modId)))
     } catch (error) {
       setCurrentMods([])
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : '无法读取当前版本的模组列表。' })
@@ -1330,7 +1408,8 @@ export const App = (): React.JSX.Element => {
       {snapshot?.isConfigured ? <PanelRightOpen /> : <ChevronRight />}
     </button>
   )
-  const consoleVersionTools = <section className="console-version-tools single enter delay-3"><button onClick={openSaveCenter}><div className="console-tool-icon blue"><Database /></div><span><b>存档中心</b><small>选择世界、备份与恢复</small></span><ChevronRight /></button></section>
+  const consoleVersionTools = <section className="console-version-tools enter delay-3"><button onClick={openSaveCenter}><div className="console-tool-icon blue"><Database /></div><span><b>存档中心</b><small>选择世界、备份与恢复</small></span><ChevronRight /></button>
+    <button onClick={() => openRecovery('care')}><div className="console-tool-icon"><HistoryIcon /></div><span><b>中断恢复与空间</b><small>汇总未完成的操作、检查容量</small></span><ChevronRight /></button></section>
   const steamMetricGrid = steam?.detected ? <section className="metric-grid enter delay-2">
     <article className="metric-card"><div className="metric-icon safe"><ShieldCheck /></div><div><span>环境状态</span><strong>Steam 托管</strong><small>游戏、Workshop 与用户目录已识别</small></div><CheckCircle2 className="ok" /></article>
     <button className="metric-card interactive" onClick={() => void openMods()}><div className="metric-icon"><Database /></div><div><span>Workshop 项目</span><strong>{steam.workshopProjectCount ?? '—'}</strong><small>点击查看当前可识别模组</small></div><Gamepad2 className="muted" /></button>
@@ -1351,21 +1430,33 @@ export const App = (): React.JSX.Element => {
     help: { label: '帮助中心', context: 'SURVIVOR GUIDE' },
     settings: { label: '设置', context: 'PREFERENCES' }
   }
-  const navigationCommands = [
+  const selectUtility = (key: Utility) => {
+    if (key === 'shareV2') setShareSource(undefined)
+    setMaintenanceSection(key)
+  }
+  const navigationCommands: Array<{ view: AppView; label: string; detail: string; icon: typeof Boxes; section?: Utility; personal?: boolean }> = [
     { view: 'console' as const, label: '控制台', detail: '当前版本、启动与环境状态', icon: LayoutDashboard },
     { view: 'mods' as const, label: 'MOD 中心', detail: '浏览证据、依赖与启用清单', icon: Database },
-    { view: 'versions' as const, label: '版本集合', detail: '切换、导入与检查登记版本', icon: Boxes },
+    { view: 'versions' as const, label: '版本集合', detail: '找不到版本、切换、导入与检查登记版本', icon: Boxes },
     { view: 'zombiebuddy' as const, label: '组件管理', detail: 'ZombieBuddy、Java 扩展和内存设置', icon: Puzzle },
     { view: 'tasks' as const, label: '任务中心', detail: '后台进度、暂停、恢复与历史记录', icon: ListChecks },
     { view: 'downloads' as const, label: 'MOD 下载', detail: '查找来源、导入 ZIP 和管理安装', icon: Download },
-    { view: 'sessions' as const, label: '会话诊断', detail: '启动记录、退出状态和闪退证据', icon: Activity },
+    { view: 'sessions' as const, label: '会话诊断', detail: '启动记录、退出状态、闪退证据和脱敏诊断摘要', icon: Activity },
     { view: 'maintenance' as const, label: '维护工具', detail: '迁移、完整性、兼容性与共享包', icon: Wrench },
     { view: 'help' as const, label: '帮助中心', detail: '查看完整操作教程', icon: BookOpen },
-    { view: 'settings' as const, label: '设置', detail: '界面、存档保护与日志', icon: Settings2 }
+    { view: 'settings' as const, label: '设置', detail: '界面、存档保护与日志', icon: Settings2 },
+    { view: 'console', personal: true, label: '个人备份包', detail: '完整备份、pzbackup、快照补登记与排查中断记录', icon: Archive },
+    ...utilities.map(([section, label, icon, detail]) => ({ view: 'maintenance' as const, section, label, icon, detail }))
   ]
-  const normalizedCommandQuery = commandQuery.trim().toLocaleLowerCase('zh-CN')
-  const filteredCommands = normalizedCommandQuery
-    ? navigationCommands.filter((command) => `${command.label} ${command.detail} ${command.view}`.toLocaleLowerCase('zh-CN').includes(normalizedCommandQuery))
+  const normalizeSearch = (text: string) => text.toLowerCase().replace(/\s/g, '')
+  const needle = normalizeSearch(commandQuery)
+  const priority = ({ label }: typeof navigationCommands[number]) => {
+    const name = normalizeSearch(label)
+    return name === needle ? 0 : name.startsWith(needle) ? 1 : name.includes(needle) ? 2 : 3
+  }
+  const filteredCommands = needle
+    ? navigationCommands.filter(command => [command.label, command.detail, command.view].some(text => normalizeSearch(text).includes(needle)))
+      .sort((a, b) => priority(a) - priority(b))
     : navigationCommands
   const navigateTo = (view: AppView, query = ''): void => {
     setWorkshopId(undefined)
@@ -1373,6 +1464,20 @@ export const App = (): React.JSX.Element => {
     setActiveView(view)
     setCommandPaletteOpen(false)
     setCommandQuery('')
+  }
+  const openRecovery: OpenRecovery = (route, version) => {
+    if (route === 'personal') { navigateTo('console'); requestBackup(true) }
+    else if (route === 'tasks') navigateTo('tasks')
+    else if (route === 'versions') { clearVersionSearch(); searchVersions(version ?? ''); navigateTo('versions') }
+    else { selectUtility(route); navigateTo('maintenance') }
+    mainContentRef.current?.scrollTo({ top: 0, behavior: 'instant' })
+  }
+  const runCommand = (command: typeof navigationCommands[number]) => {
+    if (command.section) selectUtility(command.section)
+    if (command.section === 'integrity') setAnalysisMode(commandQuery.includes('兼容') || commandQuery.includes('冲突') ? 'compatibility' : 'integrity')
+    if (command.personal) requestBackup(true)
+    navigateTo(command.view)
+    mainContentRef.current?.scrollTo({ top: 0, behavior: 'instant' })
   }
   const guideAction = (action: GuideAction): void => {
     switch (action) {
@@ -1394,7 +1499,7 @@ export const App = (): React.JSX.Element => {
   const finishWelcome = (route?: WelcomeRoute, protection?: boolean) => {
     if (protection !== undefined) updateSaveProtection(protection)
     else {
-      localStorage.setItem('pz-vault-save-onboarding-seen', 'true')
+      settingsStore.setItem('pz-vault-save-onboarding-seen', 'true')
       setShowWelcome(false)
     }
     if (route === 'copy') guideAction('version-control')
@@ -1430,7 +1535,7 @@ export const App = (): React.JSX.Element => {
   const migrationSources = versions.filter(v => v.isHealthy && v.storageMode !== 'ThinReference' && v.shareInstallStatus !== 'Quarantined')
   const migrationSourceReady = migrationSourceType === 'Steam' ? Boolean(steam?.detected) : migrationSources.some(v => v.id === migrationSourceId)
   const migrationDestinationReady = Boolean(snapshot?.managerRoot && migrationLabel.trim())
-  const migrationCanRun = Boolean(migrationPreview?.canRun)
+  const migrationCanRun = Boolean(!choosingRoot && !migrationBusy && migrationPreview?.canRun && migrationPreview.confirmationToken)
   const migrationStepClass = (step: number): string => {
     const complete = step === 1 ? migrationSourceReady : step === 2 ? migrationSourceReady : migrationCanRun
     const current = !migrationSourceReady ? step === 1 : !migrationDestinationReady || !migrationCanRun ? step === 3 : false
@@ -1477,11 +1582,13 @@ export const App = (): React.JSX.Element => {
         </aside>
 
         <main className="main-content" ref={mainContentRef}>
+          {temporaryPreferences && <div className="va-warning" role="status">本机偏好存储不可用。部分界面设置仅在当前窗口生效，重启后请重新核对。游戏存档和退出备份设置单独保存。</div>}
           <div className="view-stage" key={activeView}>
           {activeView === 'console' ? (
             <>
               <section className="page-heading console-heading enter"><div><span className="eyebrow">PROJECT ZOMBOID / BUILD VAULT</span><h1>幸存者控制台</h1></div>{environmentButton}</section>
-              {snapshot && <WorldLibrary key={workspaceTarget} requestedBackup={openBackup ? () => requestBackup(false) : undefined} target={workspaceTarget} preferredPath={worldPath} preferredSaveId={activeWorld?.saveId}
+              {snapshot?.managerRoot && <VolumeReminder key={snapshot.managerRoot} manager={snapshot.managerRoot} open={() => openRecovery('care')} />}
+              {snapshot && <WorldLibrary key={workspaceTarget} openSaves={() => openRecovery('saves')} requestedBackup={openBackup ? () => requestBackup(false) : undefined} target={workspaceTarget} preferredPath={worldPath} preferredSaveId={activeWorld?.saveId}
                 quickStart={quickStart} onOpen={openWorld} changed={refreshPreservation} />}
               {snapshot && <RuntimeGuide snapshot={snapshot} versions={versions} steam={steam} saveProtection={saveProtection} open={guideAction} />}
               {!snapshot ? (
@@ -1489,18 +1596,18 @@ export const App = (): React.JSX.Element => {
                   <button className="secondary-button" onClick={() => void loadEnvironment()}><RefreshCw/>重新检测</button></> :
                   <><LoaderCircle className="spin" />正在读取环境</>}</div>
               ) : snapshot.activeSource === 'Steam' ? steam?.detected ? (
-                <><section className="hero-panel enter delay-1"><div className="hero-glow" /><div className="hero-content"><div className="status-pill success"><span />当前版本 · STEAM</div><h2>Steam 原版</h2><div className="build-line"><span>版本 {steam.version}</span><i /><span>Build {steam.buildId}</span></div><p className="hero-description">用 Steam 原版进入游戏，在游戏内新建或选择世界。</p><div className="hero-actions"><button className="launch-button" disabled={isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>STEAM MANAGED</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div><ConsoleVersionRadar versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} /></section>{steamMetricGrid}{consoleVersionTools}</>
+                <><section className="hero-panel enter delay-1"><div className="hero-glow" /><div className="hero-content"><div className="status-pill success"><span />当前版本 · STEAM</div><h2>Steam 原版</h2><div className="build-line"><span>版本 {steam.version}</span><i /><span>Build {steam.buildId}</span></div><p className="hero-description">用 Steam 原版进入游戏，在游戏内新建或选择世界。</p><div className="hero-actions"><button className="launch-button" disabled={isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>STEAM MANAGED</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div><ConsoleVersionRadar showAll={() => { clearVersionSearch(); navigateTo('versions') }} versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} /></section>{steamMetricGrid}{consoleVersionTools}</>
               ) : (
                 <section className="empty-state enter delay-1"><div className="radar"><span /><span /><span /><ShieldAlert /></div><span className="eyebrow">STEAM NOT DETECTED</span><h2>没有找到 Project Zomboid 原版</h2><p>{steam?.issue ?? '正在检测 Steam 与 AppID 108600。'}</p><button className="primary-button" onClick={() => void refresh()}><RefreshCw />重新检测</button></section>
               ) : (
                 <>
                   <section className="hero-panel enter delay-1">
                     <div className="hero-glow" /><div className="hero-content"><div className={`status-pill ${status.tone}`}><span />{status.text}</div><VersionName name={currentDisplayName} variant="hero" /><div className="build-line"><span>版本 {snapshot.config?.Version ?? '未知'}</span><i /><span>Build {snapshot.config?.BuildID ?? '—'}</span></div><p className="hero-description">启动此版本，在游戏内新建或手动选择世界。</p>{snapshot.issue && <div className="issue-line"><CircleAlert />{snapshot.issue}</div>}<div className="hero-actions"><button className="launch-button" disabled={!snapshot.isHealthy || isBusy} onClick={() => openGuard()}>{busyAction === 'Launch' ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}<span><b>启动当前版本</b><small>ISOLATED MODE</small></span></button><button className="secondary-button" onClick={() => setDrawerOpen(true)}><PanelRightOpen />版本详情</button></div></div>
-                    <ConsoleVersionRadar versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} />
+                    <ConsoleVersionRadar showAll={() => { clearVersionSearch(); navigateTo('versions') }} versions={versions} steam={steam} activeSource={snapshot.activeSource} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} />
                   </section>
                   <section className="metric-grid enter delay-2">
                     <article className="metric-card"><div className="metric-icon safe"><ShieldCheck /></div><div><span>环境状态</span><strong>{snapshot.isHealthy ? '安全隔离' : '配置异常'}</strong><small>{snapshot.isHealthy ? '核心路径检查通过' : '需要重新定位环境'}</small></div><CheckCircle2 className={snapshot.isHealthy ? 'ok' : 'muted'} /></article>
-                    <button className="metric-card interactive" onClick={() => void openMods()}><div className="metric-icon"><Database /></div><div><span>有效模组</span><strong>{snapshot.config?.EffectiveModCount ?? '—'}</strong><small>点击查看模组名称与标识</small></div><Gamepad2 className="muted" /></button>
+                    <button className="metric-card interactive" onClick={() => void openMods()}><div className="metric-icon"><Database /></div><div><span>{snapshot.config?.UnresolvedModCount === undefined ? '登记模组数' : '已识别 MOD ID'}</span><strong>{snapshot.config?.EffectiveModCount ?? '—'}</strong><small>{snapshot.config?.UnresolvedModCount ? snapshot.config.UnresolvedModCount + ' 个目录待核对 · 查看' : '点击核对实际目录与标识'}</small></div><Gamepad2 className="muted" /></button>
                     <button className="metric-card interactive" onClick={openSaveCenter}><div className="metric-icon amber"><Archive /></div><div><span>备份与恢复</span><strong>备份历史</strong><small>手动备份 · 迁移快照</small></div><FileClock className="muted" /></button>
                   </section>
                   {consoleVersionTools}
@@ -1530,27 +1637,33 @@ export const App = (): React.JSX.Element => {
             <ModCenterWorkspace key={workspaceTarget} scope={worldPath} select={selectWorld} route={routeWorld} search={id => navigateTo('downloads', id)} />
           ) : activeView === 'versions' ? (
             <>
-              <section className="page-heading enter"><div><span className="eyebrow">GLOBAL VERSION REGISTRY</span><h1>版本集合</h1><p>集中登记 Steam 原版、所有管理器制作版本和外部导入版本；迁移目标目录不再限制这里的可见范围。</p></div><div className="page-heading-actions"><button className="secondary-button" disabled={versionImportBusy} onClick={() => void importExternalVersion()}>{versionImportBusy ? <LoaderCircle className="spin" /> : <PackageOpen />}导入外部版本</button><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />设置迁移目标目录</button></div></section>
-              {showVersionRadar ? <VersionRadar versions={versions} steam={steam} activeSource={snapshot?.activeSource ?? 'Steam'} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} /> : <section className="version-grid enter delay-1">
-                <article className={`version-card version-list-card ${steam?.detected ? '' : 'unavailable'} ${snapshot?.activeSource === 'Steam' ? 'active' : ''}`} role={steam?.detected ? 'button' : undefined} tabIndex={steam?.detected ? 0 : -1} aria-disabled={!steam?.detected} onClick={steam?.detected ? () => openVersionDetails({ kind: 'Steam' }) : undefined} onKeyDown={steam?.detected ? (event) => { if (event.key === 'Enter') openVersionDetails({ kind: 'Steam' }) } : undefined}><div className="version-list-main"><div className="version-badge">ST</div><div className="version-identity"><VersionName name="Steam 原版" /><div className="version-build">版本 {steam?.version ?? '未知'} · Build {steam?.buildId ?? '—'}</div></div><div className="version-hover-details"><span>来源 <b>Steam 自动登记</b></span><span>Workshop <b>{steam?.workshopProjectCount ?? '—'}</b></span><span>更新时间 <b>{formatDate(steam?.installedAt)}</b></span></div><button className={`tool-action ${snapshot?.activeSource === 'Steam' ? '' : 'primary'}`} disabled={!steam?.detected || snapshot?.activeSource === 'Steam' || switchingId !== null} onClick={(event) => { event.stopPropagation(); void activateSteam() }}>{switchingId === 'steam-original' ? <LoaderCircle className="spin" /> : snapshot?.activeSource === 'Steam' ? <CheckCircle2 /> : <RefreshCw />}{snapshot?.activeSource === 'Steam' ? '当前' : '切换'}</button><ChevronRight className="version-open-icon" /></div></article>
-                {versions.map((version) => <article className={`version-card version-list-card ${version.isActive ? 'active' : ''} ${version.isHealthy ? '' : 'unavailable'} ${version.shareInstallStatus === 'Quarantined' ? 'quarantined' : ''}`} key={version.id} role="button" tabIndex={0} onClick={() => openVersionDetails({ kind: 'Frozen', id: version.id })} onKeyDown={(event) => { if (event.key === 'Enter') openVersionDetails({ kind: 'Frozen', id: version.id }) }}><div className="version-list-main"><div className="version-badge">PZ</div><div className="version-identity"><VersionName name={version.name} /><div className="version-build">版本 {version.version} · Build {version.buildId ?? '—'}</div></div><div className="version-hover-details"><span>来源 <b>{version.shareInstallStatus === 'Verified' ? '共享包验证安装' : version.shareInstallStatus === 'Quarantined' ? '共享包隔离' : version.origin === 'External' ? '外部导入' : '管理器制作'}</b></span><span>有效模组 <b>{version.effectiveModCount ?? '—'}</b></span><span>登记时间 <b>{formatDate(version.registeredAt ?? version.created)}</b></span></div><button className={`tool-action ${version.isActive ? '' : 'primary'}`} disabled={version.isActive || !version.isHealthy || switchingId !== null} onClick={(event) => { event.stopPropagation(); void activateVersion(version.id) }}>{switchingId === version.id ? <LoaderCircle className="spin" /> : version.isActive ? <CheckCircle2 /> : <RefreshCw />}{version.shareInstallStatus === 'Quarantined' ? '已隔离' : version.isActive ? '当前' : '切换'}</button><ChevronRight className="version-open-icon" /></div></article>)}
-                {!versions.length && <div className="version-empty compact"><Boxes /><h2>还没有登记冻结版本</h2><p>可以从 Steam 创建第一个版本，或导入包含 metadata\\freeze.json 的外部冻结版本目录。</p><div className="version-empty-actions"><button className="primary-button" onClick={() => { setMaintenanceSection('version-control'); setActiveView('maintenance') }}><ArrowRight />开始版本控制</button><button className="secondary-button" onClick={() => void importExternalVersion()}><PackageOpen />导入外部版本</button></div></div>}
+              <section className="page-heading enter"><div><span className="eyebrow">GLOBAL VERSION REGISTRY</span><h1>版本集合</h1><p>集中登记 Steam 原版、所有管理器制作版本和外部导入版本；迁移目标目录不再限制这里的可见范围。</p></div><div className="page-heading-actions"><button className="secondary-button" disabled={versionImportBusy} onClick={() => void importExternalVersion()}>{versionImportBusy ? <LoaderCircle className="spin" /> : <PackageOpen />}导入外部版本</button><button className="secondary-button" disabled={choosingRoot || migrationBusy} onClick={() => void chooseRoot()}><FolderCog />设置迁移目标目录</button></div></section>
+              <div className="va-filters" role="search" aria-label="检索版本">
+                <label><Search size={16}/><input type="search" aria-label="搜索版本" value={versionQuery} placeholder="名称、版本、Build 或目录"
+                  onChange={e => { searchVersions(e.target.value); setVersionPage(0) }} /></label>
+                <select aria-label="版本来源或状态" value={versionFilter} onChange={e => { filterVersions(e.target.value); setVersionPage(0) }}>
+                  <option value="all">全部来源</option><option value="Steam">Steam 原版</option><option value="Managed">管理器制作</option>
+                  <option value="External">外部导入</option><option value="unavailable">不可用或隔离</option>
+                </select>
+                <span aria-live="polite">{versionTotal} 项</span>
+                {lastPage > 0 && <><button disabled={!page} onClick={() => setVersionPage(page - 1)}>上一页</button>
+                  <span>{page + 1} / {lastPage + 1}</span><button disabled={page === lastPage} onClick={() => setVersionPage(page + 1)}>下一页</button></>}
+                <button onClick={toggleVersionRadar}>{showVersionRadar ? '列表视图' : '雷达视图'}</button>
+              </div>
+              {!versionTotal && (versionNeedle || versionFilter !== 'all') ? <div className="va-warning">没有匹配的版本。<button className="va-all" onClick={clearVersionSearch}>清除筛选</button></div> :
+              showVersionRadar ? <VersionRadar versions={listed} steam={includeSteam && page === 0 ? steam : null} activeSource={snapshot?.activeSource ?? 'Steam'} onFrozenActivate={(id) => void activateVersion(id)} onSteamActivate={() => void activateSteam()} /> : <section className="version-grid enter delay-1">
+                {includeSteam && page === 0 && <article className={`version-card version-list-card ${steam?.detected ? '' : 'unavailable'} ${snapshot?.activeSource === 'Steam' ? 'active' : ''}`} role={steam?.detected ? 'button' : undefined} tabIndex={steam?.detected ? 0 : -1} aria-disabled={!steam?.detected} onClick={steam?.detected ? () => openVersionDetails({ kind: 'Steam' }) : undefined} onKeyDown={steam?.detected ? (event) => { if (event.key === 'Enter') openVersionDetails({ kind: 'Steam' }) } : undefined}><div className="version-list-main"><div className="version-badge">ST</div><div className="version-identity"><VersionName name="Steam 原版" /><div className="version-build">版本 {steam?.version ?? '未知'} · Build {steam?.buildId ?? '—'}</div></div><div className="version-hover-details"><span>来源 <b>Steam 自动登记</b></span><span>Workshop <b>{steam?.workshopProjectCount ?? '—'}</b></span><span>更新时间 <b>{formatDate(steam?.installedAt)}</b></span></div><button className={`tool-action ${snapshot?.activeSource === 'Steam' ? '' : 'primary'}`} disabled={!steam?.detected || snapshot?.activeSource === 'Steam' || switchingId !== null} onClick={(event) => { event.stopPropagation(); void activateSteam() }}>{switchingId === 'steam-original' ? <LoaderCircle className="spin" /> : snapshot?.activeSource === 'Steam' ? <CheckCircle2 /> : <RefreshCw />}{snapshot?.activeSource === 'Steam' ? '当前' : '切换'}</button><ChevronRight className="version-open-icon" /></div></article>}
+                {listed.map((version) => <article className={`version-card version-list-card ${version.isActive ? 'active' : ''} ${version.isHealthy ? '' : 'unavailable'} ${version.shareInstallStatus === 'Quarantined' ? 'quarantined' : ''}`} key={version.id} role="button" tabIndex={0} onClick={() => openVersionDetails({ kind: 'Frozen', id: version.id })} onKeyDown={(event) => { if (event.key === 'Enter') openVersionDetails({ kind: 'Frozen', id: version.id }) }}><div className="version-list-main"><div className="version-badge">PZ</div><div className="version-identity"><VersionName name={version.name} /><div className="version-build">版本 {version.version} · Build {version.buildId ?? '—'}</div></div><div className="version-hover-details"><span>来源 <b>{version.shareInstallStatus === 'Verified' ? '共享包验证安装' : version.shareInstallStatus === 'Quarantined' ? '共享包隔离' : version.origin === 'External' ? '外部导入' : '管理器制作'}</b></span><span>{version.unresolvedModCount === undefined ? '登记模组' : '已识别 ID'} <b>{version.effectiveModCount ?? '—'}{version.unresolvedModCount ? ' · 待核 ' + version.unresolvedModCount : ''}</b></span><span>登记时间 <b>{formatDate(version.registeredAt ?? version.created)}</b></span></div><button className={`tool-action ${version.isActive ? '' : 'primary'}`} disabled={version.isActive || !version.isHealthy || switchingId !== null} onClick={(event) => { event.stopPropagation(); void activateVersion(version.id) }}>{switchingId === version.id ? <LoaderCircle className="spin" /> : version.isActive ? <CheckCircle2 /> : <RefreshCw />}{version.shareInstallStatus === 'Quarantined' ? '已隔离' : version.isActive ? '当前' : '切换'}</button><ChevronRight className="version-open-icon" /></div></article>)}
+                {!versions.length && !versionNeedle && versionFilter === 'all' && <div className="version-empty compact"><Boxes /><h2>还没有登记冻结版本</h2><p>可以从 Steam 创建第一个版本，或导入包含 metadata\\freeze.json 的外部冻结版本目录。</p><div className="version-empty-actions"><button className="primary-button" onClick={() => { setMaintenanceSection('version-control'); setActiveView('maintenance') }}><ArrowRight />开始版本控制</button><button className="secondary-button" onClick={() => void importExternalVersion()}><PackageOpen />导入外部版本</button></div></div>}
               </section>}
             </>
           ) : activeView === 'maintenance' ? (
             <>
-              <section className="page-heading enter"><div><span className="eyebrow">VAULT OPERATIONS</span><h1>维护工具</h1><p>管理版本、保护存档、检查 MOD 组合与共享清单。</p></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />{snapshot?.managerRoot ? '更换管理目录' : '选择管理目录'}</button></section>
-              <div className="maintenance-mode-tabs p1-tabs enter delay-1"><button className={maintenanceSection === 'version-control' ? 'active' : ''} onClick={() => setMaintenanceSection('version-control')}><Boxes />版本控制</button><button className={maintenanceSection === 'integrity' ? 'active' : ''} onClick={() => setMaintenanceSection('integrity')}><ClipboardCheck />完整性与兼容性</button><button className={maintenanceSection === 'share' ? 'active' : ''} onClick={() => setMaintenanceSection('share')}><PackageOpen />共享包 v1</button>
-                <button data-utility="saves" className={maintenanceSection === 'saves' ? 'active' : ''} onClick={() => setMaintenanceSection('saves')}><Archive />存档中心</button>
-                <button data-utility="increment" className={maintenanceSection === 'increment' ? 'active' : ''} onClick={() => setMaintenanceSection('increment')}><GitBranch />增量迁移</button>
-                <button data-utility="servers" className={maintenanceSection === 'servers' ? 'active' : ''} onClick={() => setMaintenanceSection('servers')}><Server />服务器管理</button>
-                <button data-utility="shareV2" className={maintenanceSection === 'shareV2' ? 'active' : ''} onClick={() => { setShareSource(undefined); setMaintenanceSection('shareV2') }}><ShieldCheck />配置共享 v2</button>
-                <button data-utility="dedup" className={maintenanceSection === 'dedup' ? 'active' : ''} onClick={() => setMaintenanceSection('dedup')}><Database />去重仓库</button>
-                <button data-utility="thin" className={maintenanceSection === 'thin' ? 'active' : ''} onClick={() => setMaintenanceSection('thin')}><Boxes />薄版维护</button>
-                <button data-utility="repair" className={maintenanceSection === 'repair' ? 'active' : ''} onClick={() => setMaintenanceSection('repair')}><Wrench />游戏补缺</button>
-                <button data-utility="mod-repair" className={maintenanceSection === 'mod-repair' ? 'active' : ''} onClick={() => setMaintenanceSection('mod-repair')}><Wrench />MOD 修复</button>
-                <button data-utility="memory" className={maintenanceSection === 'memory' ? 'active' : ''} onClick={() => setMaintenanceSection('memory')}><MemoryStick />内存与显存</button>
-                <button data-utility="targeted" className={maintenanceSection === 'targeted' ? 'active' : ''} onClick={() => setMaintenanceSection('targeted')}><Activity />定向维护</button>
+              <section className="page-heading enter"><div><span className="eyebrow">VAULT OPERATIONS</span><h1>维护工具</h1><p>管理版本、保护存档、检查 MOD 组合与共享清单。</p></div><button className="secondary-button" disabled={choosingRoot || migrationBusy} onClick={() => void chooseRoot()}><FolderCog />{snapshot?.managerRoot ? '更换管理目录' : '选择管理目录'}</button></section>
+              <div className="maintenance-mode-tabs p1-tabs enter delay-1" role="group" aria-label="维护功能">
+                {utilities.map(([key, label, Icon]) => <button key={key} data-utility={key}
+                  className={maintenanceSection === key ? 'active' : ''} aria-pressed={maintenanceSection === key}
+                  onClick={() => selectUtility(key)}><Icon />{label}</button>)}
               </div>
               {maintenanceSection === 'targeted' ? (
                 <RuntimeMaintenance snapshot={snapshot} active={activeVersion} label={currentDisplayName} open={guideAction} />
@@ -1575,8 +1688,10 @@ export const App = (): React.JSX.Element => {
                 <ShareV2Workspace key={workspaceTarget} initialServer={shareSource?.target === workspaceTarget ? shareSource.server : undefined} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} onServer={() => setMaintenanceSection('servers')} />
               ) : maintenanceSection === 'dedup' ? (
                 <DedupWorkspace key={snapshot?.managerRoot} managerRoot={snapshot?.managerRoot ?? ''} versions={versions} changed={refreshPreservation} />
+              ) : maintenanceSection === 'care' ? (
+                <CareWorkspace scanJob={activeJobs.find(job => job.kind === 'storage' && job.title === '统计备份和快照空间')} key={snapshot?.managerRoot} manager={snapshot?.managerRoot ?? ''} target={workspaceTarget} open={openRecovery} changed={refreshPreservation} />
               ) : maintenanceSection === 'saves' ? (
-                <SaveWorkspace scope={worldPath} initialSaveId={activeWorld?.saveId} select={selectWorld} route={routeWorld} key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} cache={isSteamCurrent ? steam?.cachePath ?? undefined : snapshot?.config?.CachePath} legacy={snapshot?.config?.BackupPath} />
+                <SaveWorkspace progress={activeJobs.find(job => job.kind === 'preservation' && job.state === 'running')} scope={worldPath} initialSaveId={activeWorld?.saveId} select={selectWorld} route={routeWorld} key={workspaceTarget} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} cache={isSteamCurrent ? steam?.cachePath ?? undefined : snapshot?.config?.CachePath} legacy={snapshot?.config?.BackupPath} />
               ) : maintenanceSection === 'increment' ? (
                 <IncrementWorkspace workshopId={workshopId} key={workspaceTarget + (workshopId ?? '')} target={workspaceTarget} label={currentDisplayName} changed={refreshPreservation} versions={versions} workshop={!!steam?.workshopPath} />
               ) : maintenanceSection === 'version-control' ? <section className="migration-workflow enter delay-2">
@@ -1586,7 +1701,7 @@ export const App = (): React.JSX.Element => {
                 <div className={`workflow-step ${migrationStepClass(1)}`}><div className="step-index">{migrationSourceReady ? <CheckCircle2 /> : '1'}</div><div className="step-body"><h3>选择迁移来源</h3><p>来源可以是实时 Steam 原版，也可以是健康的完整或去重冻结版。</p><div className="choice-grid source-choices"><button className={migrationSourceType === 'Steam' ? 'selected' : ''} onClick={() => { setMigrationSourceType('Steam'); setMigrationSourceId('') }}><div className="choice-icon steam"><span>ST</span></div><div><b>Steam 原版</b><small>{steam?.detected ? `${steam.version} · Build ${steam.buildId}` : steam?.issue ?? '正在检测'}</small></div>{migrationSourceType === 'Steam' && <CheckCircle2 />}</button><button className={migrationSourceType === 'Frozen' ? 'selected' : ''} disabled={!migrationSources.length} onClick={() => { setMigrationSourceType('Frozen'); setMigrationSourceId((current) => migrationSources.some(v => v.id === current) ? current : migrationSources[0]?.id || '') }}><div className="choice-icon"><Boxes /></div><div><b>已有冻结版本</b><small>{migrationSources.length ? `${migrationSources.length} 个版本可选` : '暂无可用来源'}</small></div>{migrationSourceType === 'Frozen' && <CheckCircle2 />}</button></div>{migrationSourceType === 'Frozen' && <label className="field-label">具体来源<select value={migrationSourceId} onChange={(event) => setMigrationSourceId(event.target.value)}><option value="">请选择冻结版本</option>{migrationSources.map((version) => <option value={version.id} key={version.id}>{version.name} · {version.version} · Build {version.buildId ?? '—'}{version.isActive ? '（当前）' : ''}</option>)}</select></label>}</div></div>
                 <div className={`workflow-step ${migrationStepClass(2)}`}><div className="step-index">{migrationSourceReady ? <CheckCircle2 /> : '2'}</div><div className="step-body"><h3>选择迁移模式</h3><p>薄版本依赖基础版本。去重版在同一库中共享只读游戏资源，可恢复为独立副本。</p><div className="choice-grid mode-choices"><button className={migrationMode === 'SafeCopy' ? 'selected' : ''} onClick={() => setMigrationMode('SafeCopy')}><div className="choice-icon"><Copy /></div><div><b>安全完整复制</b><small>游戏、MOD、配置和存档全部独立</small><em>可独立归档</em></div>{migrationMode === 'SafeCopy' && <CheckCircle2 />}</button><button className={migrationMode === 'FastLink' ? 'selected risk' : 'risk'} onClick={() => setMigrationMode('FastLink')}><div className="choice-icon amber"><Zap /></div><div><b>快速薄版本</b><small>引用游戏核心与启用 MOD，仅复制存档和配置</small><em>低空间占用</em></div>{migrationMode === 'FastLink' && <CheckCircle2 />}</button>
                   <button data-migration="dedup" className={migrationMode === 'Deduplicate' ? 'selected' : ''} onClick={() => setMigrationMode('Deduplicate')}><div className="choice-icon"><Database /></div><div><b>去重冻结版</b><small>共享相同游戏文件，MOD 和存档独立</small><em>多版本节省空间</em></div>{migrationMode === 'Deduplicate' && <CheckCircle2 />}</button></div></div></div>
-                <div className={`workflow-step ${migrationStepClass(3)}`}><div className="step-index">{migrationCanRun ? <CheckCircle2 /> : '3'}</div><div className="step-body"><h3>命名并确认迁移位置</h3><p>名称是所有页面显示的主标题；游戏版本号和 Build 只作为技术信息。完成后会自动登记并切换到新版本。</p><div className="destination-row"><div><span>版本管理目录</span><code>{snapshot?.managerRoot ?? '尚未选择'}</code></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />更换</button></div><label className="field-label">版本名称（必填）<input value={migrationLabel} onChange={(event) => setMigrationLabel(event.target.value)} placeholder="例如：长期生存主档、怀旧模组服" required /></label>{migrationPreview && <div className={`migration-preview ${migrationPreview.canRun ? 'ready' : 'blocked'}`}><div className="migration-preview-heading"><div><span>{migrationPreview.canRun ? <CheckCircle2 /> : <ShieldAlert />}</span><p><b>{migrationPreview.canRun ? '执行前检查已经通过' : '还有条件需要处理'}</b><small>{migrationPreview.canRun ? '以下内容是本次操作将实际执行的范围。' : '阅读黄色提示，修正后系统会自动重新预检。'}</small></p></div><em>{migrationMode === 'SafeCopy' ? '完整复制' : migrationMode === 'Deduplicate' ? '去重冻结版' : '快速薄版本'}</em></div><div className="preview-path"><span>计划目标</span><code>{migrationPreview.targetPath ?? '尚未生成'}</code></div>{migrationPreview.analysis && <div className="migration-storage-analysis"><div><span>预计新增</span><b>{formatBytes(migrationPreview.analysis.estimatedWriteBytes)}</b><small>{migrationPreview.analysis.copiedMutableFiles} 个独立文件</small></div><div><span>引用游戏核心</span><b>{formatBytes(migrationPreview.analysis.sourceGameBytes)}</b><small>{migrationPreview.analysis.sourceGameFiles} 个文件</small></div><div><span>挂接启用 MOD</span><b>{formatBytes(migrationPreview.analysis.referencedModBytes)}</b><small>{migrationPreview.analysis.referencedModRoots} 个根目录</small></div><div className="saved"><span>预计节省</span><b>{formatBytes(migrationPreview.analysis.estimatedSavedBytes)}</b><small>相对完整复制</small></div></div>}{migrationPreview.space && <div className={`migration-space-check ${migrationPreview.space.sufficient ? 'sufficient' : 'insufficient'}`}><HardDrive /><div><b>{migrationPreview.space.sufficient ? '磁盘空间满足要求' : '磁盘空间不足，已阻止执行'}</b><span>预计写入 {formatBytes(migrationPreview.space.requiredBytes)} · 安全余量 {formatBytes(migrationPreview.space.reserveBytes)} · 当前可用 {formatBytes(migrationPreview.space.availableBytes)}</span></div></div>}<div className="preview-plan"><span>执行顺序</span>{migrationPreview.steps.map((step, index) => <div className="preview-step" key={step}><span>{index + 1}</span>{step}</div>)}</div>{migrationPreview.warnings.map((warning) => <div className="preview-warning" key={warning}><ShieldAlert />{warning}</div>)}</div>}<button className={`migration-execute ${migrationPreview?.canRun ? 'ready' : ''}`} disabled={!migrationPreview?.canRun || migrationBusy} onClick={() => void migrateVersion()}>{migrationBusy ? <LoaderCircle className="spin" /> : migrationPreview?.canRun ? <Play /> : <ArrowRight />}{migrationBusy ? '正在创建版本，请勿关闭启动器' : migrationPreview?.canRun ? '确认并创建受管版本' : '完成上方配置后即可执行'}</button></div></div>
+                <div className={`workflow-step ${migrationStepClass(3)}`}><div className="step-index">{migrationCanRun ? <CheckCircle2 /> : '3'}</div><div className="step-body"><h3>命名并确认迁移位置</h3><p>名称是所有页面显示的主标题；游戏版本号和 Build 只作为技术信息。完成后会自动登记并切换到新版本。</p><div className="destination-row"><div><span>版本管理目录</span><code>{snapshot?.managerRoot ?? '尚未选择'}</code></div><button className="secondary-button" disabled={choosingRoot || migrationBusy} onClick={() => void chooseRoot()}><FolderCog />更换</button></div><label className="field-label">版本名称（必填）<input value={migrationLabel} onChange={(event) => setMigrationLabel(event.target.value)} placeholder="例如：长期生存主档、怀旧模组服" required /></label>{migrationPreview && <div className={`migration-preview ${migrationPreview.canRun ? 'ready' : 'blocked'}`}><div className="migration-preview-heading"><div><span>{migrationPreview.canRun ? <CheckCircle2 /> : <ShieldAlert />}</span><p><b>{migrationPreview.canRun ? '执行前检查已经通过' : '还有条件需要处理'}</b><small>{migrationPreview.canRun ? '以下内容是本次操作将实际执行的范围。' : '阅读黄色提示，修正后系统会自动重新预检。'}</small></p></div><em>{migrationMode === 'SafeCopy' ? '完整复制' : migrationMode === 'Deduplicate' ? '去重冻结版' : '快速薄版本'}</em></div><div className="preview-path"><span>计划目标</span><code>{migrationPreview.targetPath ?? '尚未生成'}</code></div>{migrationPreview.analysis && <div className="migration-storage-analysis"><div><span>预计新增</span><b>{formatBytes(migrationPreview.analysis.estimatedWriteBytes)}</b><small>{migrationPreview.analysis.copiedMutableFiles} 个独立文件</small></div><div><span>引用游戏核心</span><b>{formatBytes(migrationPreview.analysis.sourceGameBytes)}</b><small>{migrationPreview.analysis.sourceGameFiles} 个文件</small></div><div><span>挂接启用 MOD</span><b>{formatBytes(migrationPreview.analysis.referencedModBytes)}</b><small>{migrationPreview.analysis.referencedModRoots} 个根目录</small></div><div className="saved"><span>预计节省</span><b>{formatBytes(migrationPreview.analysis.estimatedSavedBytes)}</b><small>相对完整复制</small></div></div>}{migrationPreview.space && <div className={`migration-space-check ${migrationPreview.space.sufficient ? 'sufficient' : 'insufficient'}`}><HardDrive /><div><b>{migrationPreview.space.sufficient ? '磁盘空间满足要求' : '磁盘空间不足，已阻止执行'}</b><span>预计写入 {formatBytes(migrationPreview.space.requiredBytes)} · 安全余量 {formatBytes(migrationPreview.space.reserveBytes)} · 当前可用 {formatBytes(migrationPreview.space.availableBytes)}</span></div></div>}<div className="preview-plan"><span>执行顺序</span>{migrationPreview.steps.map((step, index) => <div className="preview-step" key={step}><span>{index + 1}</span>{step}</div>)}</div>{migrationPreview.warnings.map((warning) => <div className="preview-warning" key={warning}><ShieldAlert />{warning}</div>)}</div>}<button className={`migration-execute ${migrationPreview?.canRun ? 'ready' : ''}`} disabled={!migrationCanRun} onClick={() => void migrateVersion()}>{migrationBusy ? <LoaderCircle className="spin" /> : migrationPreview?.canRun ? <Play /> : <ArrowRight />}{migrationBusy ? '正在创建版本，请勿关闭启动器' : migrationPreview?.canRun ? '确认并创建受管版本' : '完成上方配置后即可执行'}</button></div></div>
               </section> : maintenanceSection === 'integrity' ? <div className="compatibility-workspace enter delay-2">
                 <div className="analysis-workspace-heading">
                   <div><span className="eyebrow">VERSION READINESS</span><h2>完整性与兼容性</h2><p>先确认版本实体可信，再判断当前 MOD 组合能否协同运行。</p></div>
@@ -1649,13 +1764,13 @@ export const App = (): React.JSX.Element => {
               <AppearanceSettings {...appearance} />
               <LauncherTools target={workspaceTarget} label={currentDisplayName} updates={updates} quick={quickStart} overlay={overlay}
                 openZombieBuddy={() => navigateTo('zombiebuddy')}
-                secondary={secondary} toggleSecondary={() => { localStorage.setItem('vault-overlay-secondary', String(!secondary)); setSecondary(!secondary) }}
-                toggleQuick={() => { localStorage.setItem('pz-quick-start', String(!quickStart)); setQuickStart(!quickStart) }}
-                toggleOverlay={() => { localStorage.setItem('vault-game-overlay', String(!overlay)); setOverlay(!overlay) }} />
-              <section className="settings-panel enter delay-1"><div className="settings-heading"><div className="settings-icon"><SlidersHorizontal /></div><div><h2>界面模块</h2><p>选择启动器中需要显示的附加信息。</p></div></div><button className={`setting-row ${showVersionRadar ? 'enabled' : ''}`} role="switch" aria-checked={showVersionRadar} onClick={toggleVersionRadar}><div><b>版本管理使用雷达</b><span>开启时显示相对版本雷达；关闭后改用单列版本清单。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><button className={`setting-row ${showTerminal ? 'enabled' : ''}`} role="switch" aria-checked={showTerminal} onClick={toggleTerminal}><div><b>启用“终端”抽屉</b><span>显示终端按钮，按需查看操作进度和输出。</span></div><span className="toggle" aria-hidden="true"><i /></span></button></section>
-              <section className="settings-panel enter delay-2"><div className="settings-heading"><div className="settings-icon amber"><Archive /></div><div><h2>存档保护</h2><p>控制版本迁移前是否额外保存可恢复的安全快照。</p></div></div><button className={`setting-row ${saveProtection ? 'enabled' : ''}`} role="switch" aria-checked={saveProtection} onClick={() => updateSaveProtection(!saveProtection)}><div><b>迁移前创建存档安全快照</b><span>开启后，在复制或复用开始前备份 Saves、数据库与根配置。无论是否开启，可变数据都不会参与硬链接或共享。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><div className="retention-note"><ShieldAlert /><span><b>快照不会自动清理</b><small>迁移前请确认版本库有足够空间。</small></span></div></section>
+                secondary={secondary} toggleSecondary={() => { settingsStore.setItem('vault-overlay-secondary', String(!secondary)); setSecondary(!secondary) }}
+                toggleQuick={() => { settingsStore.setItem('pz-quick-start', String(!quickStart)); setQuickStart(!quickStart) }}
+                toggleOverlay={() => { settingsStore.setItem('vault-game-overlay', String(!overlay)); setOverlay(!overlay) }} />
+              <section className="settings-panel enter delay-1"><div className="settings-heading"><div className="settings-icon"><SlidersHorizontal /></div><div><h2>界面模块</h2><p>界面、引导和快捷偏好仅保存在此设备。退出备份设置及版本登记由启动器单独保存，复制版本库不会迁移这些设置。</p></div></div><button className={`setting-row ${showVersionRadar ? 'enabled' : ''}`} role="switch" aria-checked={showVersionRadar} onClick={toggleVersionRadar}><div><b>版本管理使用雷达</b><span>开启时显示相对版本雷达；关闭后改用单列版本清单。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><button className={`setting-row ${showTerminal ? 'enabled' : ''}`} role="switch" aria-checked={showTerminal} onClick={toggleTerminal}><div><b>启用“终端”抽屉</b><span>显示终端按钮，按需查看操作进度和输出。</span></div><span className="toggle" aria-hidden="true"><i /></span></button></section>
+              <section className="settings-panel enter delay-2"><div className="settings-heading"><div className="settings-icon amber"><Archive /></div><div><h2>存档保护</h2><p>控制版本迁移前是否额外保存可恢复的安全快照。</p></div></div><button className={`setting-row ${saveProtection ? 'enabled' : ''}`} role="switch" aria-checked={saveProtection} onClick={() => updateSaveProtection(!saveProtection)}><div><b>迁移前创建存档安全快照</b><span>开启后，在复制或复用开始前备份 Saves、数据库与根配置。无论是否开启，可变数据都不会参与硬链接或共享。</span></div><span className="toggle" aria-hidden="true"><i /></span></button><div className="retention-note"><ShieldAlert /><span><b>快照不会自动清理</b><small>迁移前请确认版本库有足够空间。</small></span></div><ExitBackupSettings /></section>
               <section className="settings-panel compact enter delay-3"><div className="settings-heading"><div className="settings-icon"><ScrollText /></div><div><h2>操作日志</h2><p>查看创建、校验、启动和备份的历史日志文件。</p></div></div><button className="secondary-button" onClick={() => void window.vault.openLogs()}><FolderOpen />打开日志目录</button></section>
-              <section className="settings-panel compact enter delay-3"><div className="settings-heading"><div className="settings-icon neutral"><ShieldCheck /></div><div><h2>版本管理目录</h2><p>当前目录：{snapshot?.managerRoot ?? '尚未配置'}</p></div></div><button className="secondary-button" onClick={() => void chooseRoot()}><FolderCog />重新选择管理器目录</button></section>
+              <section className="settings-panel compact enter delay-3"><div className="settings-heading"><div className="settings-icon neutral"><ShieldCheck /></div><div><h2>版本管理目录</h2><p>当前目录：{snapshot?.managerRoot ?? '尚未配置'}</p></div></div><button className="secondary-button" disabled={choosingRoot || migrationBusy} onClick={() => void chooseRoot()}><FolderCog />重新选择管理器目录</button></section>
             </>
           )}
           </div>
@@ -1684,14 +1799,20 @@ export const App = (): React.JSX.Element => {
 
       {commandPaletteOpen && <div className="command-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) { setCommandPaletteOpen(false); setCommandQuery('') } }}>
         <section className="command-palette" ref={commandDialogRef} role="dialog" aria-modal="true" aria-label="快速导航" tabIndex={-1}>
-          <header><Search /><input data-autofocus value={commandQuery} onChange={(event) => setCommandQuery(event.target.value)} placeholder="搜索页面或功能…" aria-label="搜索页面或功能" /><kbd>ESC</kbd></header>
-          <div className="command-results"><span className="command-group-label">导航到</span>{filteredCommands.length ? filteredCommands.map((command) => { const Icon = command.icon; return <button key={command.view} className={activeView === command.view ? 'current' : ''} onClick={() => navigateTo(command.view)}><span className="command-icon"><Icon /></span><span><b>{command.label}</b><small>{command.detail}</small></span>{activeView === command.view ? <i>当前</i> : <ArrowRight />}</button> }) : <div className="command-empty"><Search /><b>没有匹配的功能</b><span>试试“版本”“MOD”或“维护”。</span></div>}</div>
+          <header><Search /><input data-autofocus value={commandQuery} onKeyDown={e => {
+            if (e.nativeEvent.isComposing || !filteredCommands.length) return
+            if (e.key === 'Enter' && commandQuery.trim()) runCommand(filteredCommands[0])
+            if (e.key === 'ArrowDown') { e.preventDefault(); commandDialogRef.current?.querySelector<HTMLButtonElement>('.command-results button')?.focus() }
+          }} onChange={(event) => setCommandQuery(event.target.value)} placeholder="搜索页面或功能…" aria-label="搜索页面或功能" /><kbd>ESC</kbd></header>
+          <div className="command-results"><span className="command-group-label">导航到</span>{filteredCommands.length ? filteredCommands.map((command) => { const Icon = command.icon
+            const current = !command.personal && activeView === command.view && (!command.section || maintenanceSection === command.section)
+            return <button key={command.section ?? (command.personal ? 'personal' : command.view)} className={current ? 'current' : ''} onClick={() => runCommand(command)}><span className="command-icon"><Icon /></span><span><b>{command.label}</b><small>{command.detail}</small></span>{current ? <i>当前</i> : <ArrowRight />}</button> }) : <div className="command-empty"><Search /><b>没有匹配的功能</b><span>试试“版本”“MOD”或“维护”。</span></div>}</div>
           <footer><span><kbd>Ctrl</kbd><kbd>K</kbd> 随时打开</span><small>所有导航都不会自动执行文件操作</small></footer>
         </section>
       </div>}
 
       <div className={`drawer-backdrop ${isDrawerOpen ? 'open' : ''}`} aria-hidden={!isDrawerOpen} inert={!isDrawerOpen} onMouseDown={(event) => { if (event.currentTarget === event.target) { setDrawerOpen(false); setDetailSelection(null) } }}>
-        <aside className="environment-drawer" ref={detailDrawerRef} role="dialog" aria-modal="true" aria-label="版本详情" tabIndex={-1}>
+        <aside className="environment-drawer" ref={detailDrawerRef} role="dialog" aria-modal={isDrawerOpen || undefined} aria-label="版本详情" tabIndex={-1}>
           <header className="drawer-header"><div><span className="eyebrow">VERSION DETAILS</span><h2>版本详情</h2></div><button className="icon-button" onClick={() => { setDrawerOpen(false); setDetailSelection(null) }} aria-label="关闭详情"><X /></button></header>
           {detailIsCurrent && detailHealthy && detailFrozen?.origin === 'Managed' && detailFrozen.storageMode !== 'ThinReference' &&
             <button className="secondary-button zb-drawer-link" data-zb="open" onClick={() => {
@@ -1699,16 +1820,16 @@ export const App = (): React.JSX.Element => {
               setDetailSelection(null)
               navigateTo('zombiebuddy')
             }}><Puzzle />管理本版 ZombieBuddy</button>}
-          <div className="drawer-scroll"><div className={`drawer-health ${detailHealthy ? 'healthy' : 'warning'}`}><ShieldCheck /><div><b>{detailHealthTitle}</b><span>{detailHealthText}</span></div></div><div className="drawer-version"><div className={`drawer-monogram ${detailIsSteam ? 'steam' : ''}`}>{detailIsSteam ? 'ST' : 'PZ'}</div><div><span>{detailBuildKind}</span><h3>{detailName}</h3><small>版本 {detailTechnicalVersion ?? '未知'} · Build {detailBuildId ?? '—'}</small></div></div><section className="drawer-section"><h4>版本摘要</h4><dl><div><dt>有效模组</dt><dd>{detailIsSteam ? '由 Steam 管理' : detailFrozen?.effectiveModCount ?? '—'}</dd></div><div><dt>Workshop 项目</dt><dd>{detailIsSteam ? steam?.workshopProjectCount ?? '—' : detailFrozen?.workshopProjectCount ?? '—'}</dd></div><div><dt>{detailIsSteam ? '清单更新' : '冻结时间'}</dt><dd>{formatDate(detailIsSteam ? steam?.installedAt : detailFrozen?.created)}</dd></div></dl></section><section className="drawer-section"><h4>文件位置</h4>{detailIsSteam ? <><div className="path-item"><span>Steam 游戏</span><code>{compactPath(steam?.gamePath)}</code></div><div className="path-item"><span>Workshop</span><code>{compactPath(steam?.workshopPath)}</code></div><div className="path-item"><span>用户数据</span><code>{compactPath(steam?.cachePath)}</code></div></> : <><div className="path-item"><span>版本目录</span><code>{compactPath(detailFrozen?.freezeRoot)}</code></div><div className="path-item"><span>{detailFrozen?.storageMode === 'ThinReference' ? '引用游戏' : '冻结游戏'}</span><code>{compactPath(detailFrozen?.gamePath)}</code></div><div className="path-item"><span>独立缓存</span><code>{compactPath(detailFrozen?.cachePath)}</code></div><div className="path-item"><span>备份目录</span><code>{compactPath(detailFrozen?.backupPath)}</code></div></>}</section></div>
+          <div className="drawer-scroll"><div className={`drawer-health ${detailHealthy ? 'healthy' : 'warning'}`}><ShieldCheck /><div><b>{detailHealthTitle}</b><span>{detailHealthText}</span></div></div><div className="drawer-version"><div className={`drawer-monogram ${detailIsSteam ? 'steam' : ''}`}>{detailIsSteam ? 'ST' : 'PZ'}</div><div><span>{detailBuildKind}</span><h3>{detailName}</h3><small>版本 {detailTechnicalVersion ?? '未知'} · Build {detailBuildId ?? '—'}</small></div></div><section className="drawer-section"><h4>版本摘要</h4><dl><div><dt>{detailFrozen?.unresolvedModCount === undefined ? '登记模组' : '已识别 MOD ID'}</dt><dd>{detailIsSteam ? '由 Steam 管理' : detailFrozen?.effectiveModCount ?? '—'}</dd></div>{!!detailFrozen?.unresolvedModCount && <div><dt>待核对目录</dt><dd>{detailFrozen.unresolvedModCount}</dd></div>}<div><dt>Workshop 项目</dt><dd>{detailIsSteam ? steam?.workshopProjectCount ?? '—' : detailFrozen?.workshopProjectCount ?? '—'}</dd></div><div><dt>{detailIsSteam ? '清单更新' : '冻结时间'}</dt><dd>{formatDate(detailIsSteam ? steam?.installedAt : detailFrozen?.created)}</dd></div></dl></section><section className="drawer-section"><h4>文件位置</h4>{detailIsSteam ? <><div className="path-item"><span>Steam 游戏</span><code>{compactPath(steam?.gamePath)}</code></div><div className="path-item"><span>Workshop</span><code>{compactPath(steam?.workshopPath)}</code></div><div className="path-item"><span>用户数据</span><code>{compactPath(steam?.cachePath)}</code></div></> : <><div className="path-item"><span>版本目录</span><code>{compactPath(detailFrozen?.freezeRoot)}</code></div><div className="path-item"><span>{detailFrozen?.storageMode === 'ThinReference' ? '引用游戏' : '冻结游戏'}</span><code>{compactPath(detailFrozen?.gamePath)}</code></div><div className="path-item"><span>独立缓存</span><code>{compactPath(detailFrozen?.cachePath)}</code></div><div className="path-item"><span>备份目录</span><code>{compactPath(detailFrozen?.backupPath)}</code></div></>}</section></div>
           <footer className="drawer-footer"><button className="secondary-button" disabled={!detailHealthy} onClick={openCurrentVersionPath}><FolderOpen />打开版本目录</button><button className="launch-button compact" disabled={!detailHealthy || isBusy || switchingId !== null} onClick={() => { if (detailIsCurrent) openGuard(); else if (detailIsSteam) void activateSteam(); else if (detailFrozen) void activateVersion(detailFrozen.id) }}>{detailIsCurrent ? <Play fill="currentColor" /> : <RefreshCw />}{detailIsCurrent ? '启动当前版本' : '切换到此版本'}</button></footer>
         </aside>
       </div>
       <div className={`drawer-backdrop ${isModsDrawerOpen ? 'open' : ''}`} aria-hidden={!isModsDrawerOpen} inert={!isModsDrawerOpen} onMouseDown={(event) => { if (event.currentTarget === event.target) setModsDrawerOpen(false) }}>
-        <aside className="environment-drawer mods-drawer" ref={modsDrawerRef} role="dialog" aria-modal="true" aria-label="有效模组" tabIndex={-1}>
-          <header className="drawer-header"><div><span className="eyebrow">ACTIVE MODS</span><h2>有效模组</h2><small>{currentDisplayName}</small></div><button className="icon-button" onClick={() => setModsDrawerOpen(false)} aria-label="关闭模组列表"><X /></button></header>
+        <aside className="environment-drawer mods-drawer" ref={modsDrawerRef} role="dialog" aria-modal={isModsDrawerOpen || undefined} aria-label="模组目录" tabIndex={-1}>
+          <header className="drawer-header"><div><span className="eyebrow">ACTIVE MODS</span><h2>模组目录</h2><small>{currentDisplayName}</small></div><button className="icon-button" onClick={() => setModsDrawerOpen(false)} aria-label="关闭模组列表"><X /></button></header>
           <div className="drawer-scroll mods-drawer-scroll">
-            <div className="mods-overview"><div className="drawer-monogram"><Boxes /></div><div><b>{modsLoading ? '正在识别模组…' : `${currentMods.length} 个模组`}</b><span>名称来自模组自身的 mod.info；Workshop 编号仅作为辅助标识。</span></div></div>
-            {modsLoading ? <div className="drawer-loading"><LoaderCircle className="spin" />正在读取模组名称</div> : currentMods.length ? <div className="mod-list">{currentMods.map((mod, index) => <article className="mod-list-item" key={mod.key}><div className="mod-index">{String(index + 1).padStart(2, '0')}</div><div className="mod-copy"><b>{mod.name}</b><span>{mod.modId ? `MOD ID · ${mod.modId}` : '未声明 MOD ID'}</span></div><div className={`mod-source ${mod.source === 'Local' ? 'local' : ''}`}>{mod.workshopId ? `WS ${mod.workshopId}` : '本地'}</div></article>)}</div> : <div className="mods-empty"><Boxes /><b>没有识别到模组</b><span>当前版本的模组目录为空，或其中没有可读取的模组。</span></div>}
+            <div className="mods-overview"><div className="drawer-monogram"><Boxes /></div><div><b>{modsLoading ? '正在识别模组…' : `${modTotals.identified} 个已识别 ID · ${modTotals.unresolved} 个目录待核对${modTotals.duplicate ? " · 重复来源 " + modTotals.duplicate : ""}`}</b><span>按 mod.info 的 ID 去重统计。没有 ID 的目录列在前面，安装状态与实际启用清单分开。</span></div></div>
+            {modsLoading ? <div className="drawer-loading"><LoaderCircle className="spin" />正在读取模组名称</div> : currentMods.length ? <div className="mod-list">{currentMods.map((mod, index) => <article className="mod-list-item" key={mod.key}><div className="mod-index">{String(index + 1).padStart(2, '0')}</div><div className="mod-copy"><b>{mod.name}</b><span>{mod.modId ? `MOD ID · ${mod.modId}` : '待核对 · 未读取到 MOD ID'}</span></div><div className={`mod-source ${mod.source === 'Local' ? 'local' : ''}`}>{mod.workshopId ? `WS ${mod.workshopId}` : '本地'}</div></article>)}</div> : <div className="mods-empty"><Boxes /><b>没有识别到模组</b><span>当前版本的模组目录为空，或其中没有可读取的模组。</span></div>}
           </div>
           <footer className="drawer-footer mods-footer"><span>快速列表只显示名称与标识；完整关系请进入 MOD 中心。</span><button className="secondary-button" onClick={() => { setModsDrawerOpen(false); setActiveView('mods') }}><Database />MOD 中心</button><button className="secondary-button" onClick={() => void openMods()}><RefreshCw />重新扫描</button></footer>
         </aside>
@@ -1716,7 +1837,7 @@ export const App = (): React.JSX.Element => {
       {showTerminal && <><button className={`terminal-float-button ${isTerminalOpen ? 'open' : ''}`} aria-hidden={hasBlockingModal} inert={hasBlockingModal} aria-expanded={isTerminalOpen} aria-controls="operation-terminal" onClick={() => setTerminalOpen((value) => !value)} aria-label={isTerminalOpen ? '关闭终端' : '打开终端'}><SquareTerminal /><span>终端</span></button><aside id="operation-terminal" className={`terminal-drawer ${isTerminalOpen ? 'open' : ''}`} aria-hidden={!isTerminalOpen || hasBlockingModal} inert={!isTerminalOpen || hasBlockingModal} aria-label="操作终端"><header><div><span className="eyebrow">VAULT TERMINAL</span><h2>操作终端</h2></div><div className="terminal-header-actions"><button className="icon-button" onClick={() => setTerminalOpen(false)} aria-label="关闭终端"><X /></button></div></header><div className="terminal-body"><div className="terminal-status"><span className={`terminal-dot ${isBusy ? 'running' : lastResult?.ok === false ? 'error' : ''}`} /><div><b>{isBusy ? '正在执行' : lastResult ? '操作已结束' : '终端待命'}</b><small>{terminalAction ?? '等待选择操作'}</small></div></div><div className="terminal-screen"><div className="terminal-command"><span className="prompt">pz-vault&gt;</span> {terminalAction ? terminalAction.toLowerCase() : 'idle'}</div>{terminalAction ? <>{terminalPlan.map((step, index) => <div className="terminal-plan" key={step}><span>[PLAN {String(index + 1).padStart(2, '0')}]</span>{step}</div>)}{isBusy && <div className="terminal-running"><span>[RUNNING]</span>正在执行，请稍候……</div>}{lastResult && <><div className={lastResult.ok ? 'terminal-complete' : 'terminal-error'}><span>[{lastResult.ok ? 'DONE' : 'ERROR'}]</span>{lastResult.message} · {formatDate(lastResult.finishedAt)}</div><pre>{lastResult.output || '操作完成，没有额外输出。'}</pre></>}</> : <div className="terminal-idle">[IDLE] 请选择启动、校验或备份操作。</div>}</div></div><footer><button className="secondary-button" onClick={() => void refresh()}><RefreshCw />刷新环境</button><button className="secondary-button" onClick={() => setActiveView('settings')}><Settings2 />终端设置</button></footer></aside></>}
       {showWelcome && <WelcomeGuide dialogRef={onboardingDialogRef} snapshot={snapshot} steam={steam}
         registered={versions.filter(v => v.origin === 'Managed').length}
-        initial={localStorage.getItem('pz-vault-save-protection') === null ? true : saveProtection}
+        initial={settingsStore.getItem('pz-vault-save-protection') === null ? true : saveProtection}
         locked={isBusy || !!activeJobs.length} failure={environmentError}
         refresh={async pick => {
           if (pick) setSnapshot(await window.vault.chooseManagerRoot())

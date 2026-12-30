@@ -1,7 +1,7 @@
 import { Archive, Copy, Link2, RefreshCw, ShieldCheck } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { ThinAction, ThinCatalog, ThinPlan } from '../../shared/thin-maintenance'
-import { useOperation } from './Preservation'
+import { readOnOpen, useInitialRead, useOperation } from './Preservation'
 
 const titles = { archive: '移入归档', materialize: '生成独立完整版', rebind: '重新绑定全部关联薄版' }
 const modes = { FullCopy: '完整版', ThinReference: '薄版', Deduplicated: '去重版' }
@@ -24,13 +24,13 @@ export function ThinMaintenanceWorkspace({ changed }: { changed(): Promise<void>
     confirm(false)
     setPlan(undefined)
   }
-  const scan = () => run('正在核对版本登记和关联目录…', async () => {
+  const scan = (current?: () => boolean) => run('正在核对版本登记和关联目录…', async () => {
     reset()
     choose('')
     setCatalog(undefined)
-    setCatalog(await api.scan())
+    setCatalog(current ? await readOnOpen(current, () => api.scan()) : await api.scan())
   })
-  useEffect(() => { void scan() }, [])
+  const cancelInitialRead = useInitialRead(scan)
 
   const preview = (action: ThinAction) => run('正在核对依赖和文件，较大版本可能需要几分钟…', async () => {
     reset()
@@ -50,7 +50,10 @@ export function ThinMaintenanceWorkspace({ changed }: { changed(): Promise<void>
   return <section className="preserve lib-tools enter" data-library="thin" aria-busy={busy}>
     <header><div><span className="eyebrow">STORAGE / REFERENCES</span><h2>薄版与基础版</h2>
       <p>生成独立副本，或在基础版搬迁后修复引用。移出版本前先检查全部已登记的依赖。</p></div>
-      <button data-thin="scan" disabled={busy} className="secondary-button" onClick={scan}><RefreshCw />重新检查</button>
+      <button data-thin="scan" disabled={busy} className="secondary-button" onClick={() => {
+        cancelInitialRead()
+        void scan()
+      }}><RefreshCw />重新检查</button>
     </header>
     {status}
     <fieldset disabled={busy}>

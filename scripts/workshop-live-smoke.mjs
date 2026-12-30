@@ -7,7 +7,7 @@ import { app, net } from 'electron'
 
 const root = mkdtempSync(path.join(tmpdir(), 'vault-workshop-public-'))
 app.setPath('userData', root)
-const timer = setTimeout(() => { console.error('PUBLIC_WORKSHOP_TIMEOUT'); app.exit(1) }, 85000)
+const timer = setTimeout(() => { console.error('PUBLIC_WORKSHOP_TIMEOUT'); app.exit(1) }, 160000)
 
 async function run() {
   assert.deepEqual(process.argv.slice(2), ['--public'], 'Use --public to allow public Workshop lookups.')

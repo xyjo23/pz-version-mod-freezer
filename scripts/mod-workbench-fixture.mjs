@@ -1,14 +1,14 @@
 // Standalone renderer only. No preload, filesystem-backed game data or network services.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { app, BrowserWindow } from 'electron'
 import { createServer } from 'vite'
 import react from '@vitejs/plugin-react'
 
 const project = path.resolve(import.meta.dirname, '..')
-const output = path.join(project, '.qa', 'mod-workbench')
-mkdirSync(output, { recursive: true })
+const output = mkdtempSync(path.join(tmpdir(), 'vault-mod-workbench-'))
 app.setPath('userData', mkdtempSync(path.join(output, 'user-')))
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 let server

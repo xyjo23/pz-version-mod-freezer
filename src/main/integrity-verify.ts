@@ -124,6 +124,8 @@ async function verifyFile(file: string, row: ManifestEntry, buffer: Buffer, scan
 export async function verifyRoot(root: string, manifestPath: string, scan?: ScanDigests, kind: 'mods' | 'game' = 'mods'): Promise<RootVerification> {
   const start = performance.now()
   const { rows, stat } = await parseManifest(manifestPath)
+  const threaded = scan && rows.length >= scan.workerThreshold
+  if (threaded) ScanPool.warm(scan)
   const parsed = performance.now()
   const files = await inventory(root)
   const listed = performance.now()
@@ -148,7 +150,7 @@ export async function verifyRoot(root: string, manifestPath: string, scan?: Scan
       scanProgress()
     }
   }
-  const pool = scan && rows.length >= scan.workerThreshold ? await ScanPool.open(scan) : undefined
+  const pool = threaded ? await ScanPool.stage(scan) : undefined
   if (pool && scan) {
     try {
       const names: string[] = []

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useRowAction } from './mod-workbench-action'
 import { CheckCircle2, ChevronDown, CircleAlert, FolderOpen, GitBranch, ListOrdered, LoaderCircle, Plus, Redo2, RotateCcw, Search, ShieldAlert, ShieldCheck, Undo2 } from 'lucide-react'
-import type { CompatibilityContext, ModCenterSnapshot, ModLoadoutPlan } from '../../shared/types'
+import type { CompatibilityContext, ModCenterEntry, ModCenterSnapshot, ModLoadoutPlan } from '../../shared/types'
 import type { DownloadEntry } from '../../shared/mod-download'
 import type { LoadoutIssue } from '../../shared/mod-loadout-planner'
 import { contextLabel, WorldOrder } from './WorldOrder'
@@ -95,6 +96,47 @@ function VerifiedPreview({ plan, busy, apply }: { plan: ModLoadoutPlan; busy: bo
   </section>
 }
 
+type AddMod = (mod: ModCenterEntry) => void
+const AvailableControls = memo(function AvailableControls({ mod, busy, add }: {
+  mod: ModCenterEntry; busy: boolean; add: AddMod
+}) {
+  const disabled = !mod.modId || mod.flags.unresolved
+  const reason = mod.version.resolutionIssue || mod.version.sourceUncertainty || (!mod.modId ? '未声明 Mod ID' : '')
+  return <>
+    <div className="mw-label"><b>{mod.name}</b>
+      <code>{mod.modId || '无 ID'} · {mod.workshopId ? 'Workshop ' + mod.workshopId : '本地'}</code>
+      {reason ? <span>{reason}</span> : mod.flags.duplicateModId ? <span>重复 ID · 可模拟此来源</span> :
+        !!mod.dependencies.require.length && <span className="mw-deps">需要 {mod.dependencies.require.join('、')}</span>}
+    </div>
+    <button aria-label={'启用 ' + mod.name} title={reason || '加入启用清单'} disabled={busy || disabled}
+      onClick={() => add(mod)}><Plus /></button>
+  </>
+})
+
+type AvailableProps = { mods: ModCenterEntry[]; busy: boolean; add: AddMod }
+
+const AvailableMods = memo(function AvailableMods({ mods, busy, add }: AvailableProps) {
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const rows = useMemo(() => mods.map(mod => ({
+    mod,
+    search: [mod.name, mod.modId, mod.workshopId, mod.rootPath].join('\n').toLowerCase(),
+    title: mod.version.resolutionIssue || mod.version.sourceUncertainty || (!mod.modId ? '未声明 Mod ID' : mod.rootPath)
+  })), [mods])
+  const found = rows.some(row => row.search.includes(needle))
+  return <section className="mw-available">
+    <header><h3>未启用 <b>{mods.length}</b></h3><span>本地与 Workshop 来源</span>
+      <input type="search" aria-label="查找未启用的 MOD" placeholder="查找名称、Mod ID、工坊号或路径" value={query} onChange={e => setQuery(e.target.value)} />
+    </header>
+    <div className="mw-list">
+      {rows.map(({ mod, search, title }) => <article key={mod.catalogId} title={title} hidden={!search.includes(needle)}>
+        <AvailableControls mod={mod} busy={busy} add={add} />
+      </article>)}
+      {!found && <p>{mods.length ? '没有匹配项' : '没有其他已安装的 MOD'}</p>}
+    </div>
+  </section>
+}, (a, b) => a.busy === b.busy && a.add === b.add && a.mods.length === b.mods.length && a.mods.every((mod, i) => mod === b.mods[i]))
+
 export function ModWorkbench({ snapshot, context, search, exit, applied }: Props) {
   const [initial] = useState(() => loadDraft(snapshot, context))
   const key = initial.key
@@ -104,7 +146,6 @@ export function ModWorkbench({ snapshot, context, search, exit, applied }: Props
   const [busy, setBusy] = useState<'trial' | 'preview' | 'apply' | null>(null)
   const [preview, setPreview] = useState<ModLoadoutPlan | null>(null)
   const [error, setError] = useState('')
-  const [query, setQuery] = useState('')
   const [panel, setPanel] = useState<'issues' | 'diff' | null>(null)
   const [inspect, setInspect] = useState('')
   const issuePanel = useRef<HTMLDivElement>(null)
@@ -114,11 +155,9 @@ export function ModWorkbench({ snapshot, context, search, exit, applied }: Props
   const workshop = useWorkshopCandidates(check.issues.some(issue => issue.kind === 'missing'))
   const active = useMemo(() => new Set(draft.ids), [draft.ids])
   const available = useMemo(() => snapshot.mods.filter(mod => !mod.modId || !active.has(mod.modId)), [snapshot, active])
-  const needle = query.trim().toLowerCase()
-  const filtered = available.filter(mod => !needle || [mod.name, mod.modId, mod.workshopId, mod.rootPath].some(value => value?.toLowerCase().includes(needle)))
-  const dirty = serializeDraft(context, draft)
+  const dirty = useMemo(() => serializeDraft(context, draft), [context, draft])
   const relevant = inspect && check.byIssue.has(inspect) ? check.byIssue.get(inspect)! : check.issues
-  const changed = diffOrder(context.modIds, draft.ids)
+  const changed = useMemo(() => diffOrder(context.modIds, draft.ids), [context.modIds, draft.ids])
   const edited = history.past.length > 0 || history.future.length > 0
   useEffect(() => {
     if (!edited) return
@@ -145,6 +184,9 @@ export function ModWorkbench({ snapshot, context, search, exit, applied }: Props
     else choices.delete(id)
     change({ ...draft, ids, choices })
   }
+  const add = useRowAction((mod: ModCenterEntry) => {
+    if (mod.modId && !active.has(mod.modId)) updateSources(mod.modId, mod.catalogId, [...draft.ids, mod.modId])
+  })
   const remove = (id: string) => updateSources(id, '', draft.ids.filter(value => value !== id))
   const inspectIssue = (id: string) => {
     setInspect(id)
@@ -265,27 +307,7 @@ export function ModWorkbench({ snapshot, context, search, exit, applied }: Props
       })}
     </div>}
     <div className="mw-columns">
-      <section className="mw-available">
-        <header><h3>未启用 <b>{available.length}</b></h3><span>本地与 Workshop 来源</span>
-          <input type="search" aria-label="查找未启用的 MOD" placeholder="查找名称、Mod ID、工坊号或路径" value={query} onChange={e => setQuery(e.target.value)} />
-        </header>
-        <div className="mw-list">
-          {filtered.map(mod => {
-            const disabled = !mod.modId || mod.flags.unresolved
-            const reason = mod.version.resolutionIssue || mod.version.sourceUncertainty || (!mod.modId ? '未声明 Mod ID' : '')
-            return <article key={mod.catalogId} title={reason || mod.rootPath}>
-              <div className="mw-label"><b>{mod.name}</b>
-                <code>{mod.modId || '无 ID'} · {mod.workshopId ? 'Workshop ' + mod.workshopId : '本地'}</code>
-                {reason ? <span>{reason}</span> : mod.flags.duplicateModId ? <span>重复 ID · 可模拟此来源</span> :
-                  !!mod.dependencies.require.length && <span className="mw-deps">需要 {mod.dependencies.require.join('、')}</span>}
-              </div>
-              <button aria-label={'启用 ' + mod.name} title={reason || '加入启用清单'} disabled={!!busy || disabled}
-                onClick={() => updateSources(mod.modId!, mod.catalogId, [...draft.ids, mod.modId!])}><Plus /></button>
-            </article>
-          })}
-          {!filtered.length && <p>{available.length ? '没有匹配项' : '没有其他已安装的 MOD'}</p>}
-        </div>
-      </section>
+      <AvailableMods mods={available} busy={!!busy} add={add} />
       <WorldOrder ids={draft.ids} busy={!!busy} selected={check.selected} issues={check.byIssue}
         inspect={inspectIssue} remove={remove} change={ids => change({ ...draft, ids })} />
     </div>

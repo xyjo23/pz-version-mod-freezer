@@ -20,12 +20,14 @@ type SessionStart = {
   session: GameSessionContext
 }
 
-type Stored = { schemaVersion: 1; scope: string; session: GameSession }
+type Stored = { schemaVersion: 1; scope: string; installation?: string; session: GameSession }
 type Completion = 'exit' | 'early-exit' | 'launch-failed' | 'interrupted'
-const watched = new Map<string, Stored & { directory: string }>()
+const watched = new Map<string, Stored & { directory: string; finishing?: boolean }>()
+let notifyChange: (() => void) | undefined
+export function onSessionChange(notify?: () => void) { notifyChange = notify }
 const activeStatus = (status: SessionStatus): boolean => status === 'starting' || status === 'running'
 export const liveSession = () => [...watched.values()].find(item => activeStatus(item.session.status))?.session
-export const isSessionRunning = (): boolean => watched.size > 0
+export const isSessionRunning = (): boolean => [...watched.values()].some(row => !row.finishing)
 const now = (): string => new Date().toISOString()
 const recordLimit = 80
 
@@ -51,6 +53,11 @@ const valid = (item: Stored, id: string): boolean => {
     [s.startedAt, s.updatedAt].every(t => Number.isFinite(Date.parse(t))) &&
     [s.version, s.buildId, s.summary, s.suggestion].every(v => typeof v === 'string') &&
     ['starting', 'running', 'normal', 'early-exit', 'launch-failed', 'crash', 'unknown', 'interrupted'].includes(s.status) &&
+    (s.backupNote === undefined || typeof s.backupNote === 'string') &&
+    (s.verifiedBackupIds === undefined || Array.isArray(s.verifiedBackupIds) && s.verifiedBackupIds.length <= 12 &&
+      s.verifiedBackupIds.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id))) &&
+    (s.backedUpSaveIds === undefined || Array.isArray(s.backedUpSaveIds) && s.backedUpSaveIds.length <= 12 &&
+      s.backedUpSaveIds.every(id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id))) &&
     [s.modIds, s.limitations].every(items => Array.isArray(items) && items.every(v => typeof v === 'string')) &&
     validSessionVram(s.vram) && validLoads(s) && validStorageWarnings(s) && validLuaSources(s.luaSources) &&
     validSourceCounts(s.sourceCounts) && validSourceCounts(s.worldSourceCounts) &&
@@ -194,6 +201,20 @@ export const sessionScope = (source: GameSession['source'], cachePath: string,
   source, path.resolve(cachePath).toLowerCase(), context.context, context.contextPath?.toLowerCase()
 ])).digest('hex')
 
+export async function lastLocalSession(directory: string, cachePath: string) {
+  const installation = sessionScope('Frozen', cachePath, {})
+  const matches = (row: Stored) => row.installation === installation && row.session.source === 'Frozen' && row.session.context !== 'server'
+  const latest = (await history(directory)).find(matches)
+  // While the exit hook runs the last persisted sample can still say "running".
+  const live = [...watched.values()].filter(row => row.directory === directory && matches(row))
+    .sort((a, b) => b.session.id.localeCompare(a.session.id))[0]
+  if (live && (!latest || live.session.id >= latest.session.id)) return structuredClone(live.session)
+  if (!latest) return
+  const session = latest.session
+  if (activeStatus(session.status) && !watched.has(session.id)) interrupt(session)
+  return session
+}
+
 const initial = (options: SessionStart): Stored => {
   const { session: context, cachePath, source } = options
   const scope = sessionScope(source, cachePath, context)
@@ -203,6 +224,7 @@ const initial = (options: SessionStart): Stored => {
   return {
     schemaVersion: 1,
     scope,
+    installation: sessionScope(source, cachePath, {}),
     session: {
       id: Date.now() + '-' + randomUUID(), source,
       version: options.expectedVersion, buildId: options.expectedBuildId,
@@ -220,6 +242,7 @@ const initial = (options: SessionStart): Stored => {
 }
 
 export class GameSessionTracker {
+  private readonly onExit?: GameSessionContext['onExit']
   private readonly row: Stored
   private readonly directory: string
   private readonly log: SessionLog
@@ -240,6 +263,7 @@ export class GameSessionTracker {
   constructor(options: SessionStart, before: ConsoleSnapshot, pid: number | null, intervalMs = 2500,
     private readonly probe: typeof probeVram = probeVram, private readonly clock = () => performance.now()) {
     this.row = initial(options)
+    this.onExit = options.session.onExit
     this.directory = options.session.directory
     const session = this.row.session
     session.pid = pid
@@ -252,6 +276,7 @@ export class GameSessionTracker {
     if (options.executable && path.isAbsolute(options.executable)) this.crashRoots.push(path.dirname(options.executable))
     describe(session, this.log)
     watched.set(session.id, { ...this.row, directory: this.directory })
+    notifyChange?.()
     this.queue = this.perform(async () => {
       const prior = (await history(this.directory)).find(entry => entry.scope === this.row.scope &&
         entry.session.status === 'normal' && !incompleteResume(entry.session))
@@ -366,8 +391,19 @@ export class GameSessionTracker {
         session.endedAt = now()
       }
       describe(session, this.log, reason, jvmCrash)
+      if (reason === 'exit' && this.onExit) {
+        // Keep the live record visible until its receipt is persisted. The exited
+        // child must no longer block the backup's independent process check.
+        const row = watched.get(session.id)
+        if (row) row.finishing = true
+        try {
+          const note = await this.onExit(session)
+          if (note) session.backupNote = note
+        } catch { session.backupNote = '退出自动备份未完成，请到任务中心核对，必要时手动备份。' }
+        if (session.backupNote) addLimit(session, session.backupNote)
+      }
       await this.save()
-    }).finally(() => { watched.delete(this.row.session.id) })
+    }).finally(() => { watched.delete(this.row.session.id); notifyChange?.() })
   }
 }
 

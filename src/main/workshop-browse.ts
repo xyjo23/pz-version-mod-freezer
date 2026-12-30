@@ -42,30 +42,36 @@ function browseUrl(options: WorkshopBrowseOptions) {
 }
 
 // Bound decompressed bytes too. No cookies, arbitrary redirects, scripts or account data.
-export async function readWorkshopBody(response: Response, limit: number) {
+export async function readWorkshopBody(response: Response, limit: number, signal?: AbortSignal) {
   if (response.status !== 200 || response.redirected || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel()
     return null
   }
   const reader = response.body?.getReader()
   if (!reader) return null
+  const stop = () => { void reader.cancel().catch(() => undefined) }
+  signal?.addEventListener('abort', stop, { once: true })
   const parts: Buffer[] = []
   let size = 0
   try {
     for (;;) {
       const { value, done } = await reader.read()
+      if (signal?.aborted) return null
       if (done) break
       size += value.length
       if (size > limit) return null
       parts.push(Buffer.from(value))
     }
-  } finally { await reader.cancel().catch(() => undefined) }
+  } finally {
+    signal?.removeEventListener('abort', stop)
+    await reader.cancel().catch(() => undefined)
+  }
   return Buffer.concat(parts)
 }
 
-function publicRequest(request: Request, url: string, accept: string) {
+function publicRequest(request: Request, url: string, accept: string, signal = AbortSignal.timeout(10_000)) {
   return request(url, {
-    method: 'GET', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    method: 'GET', credentials: 'omit', redirect: 'error', signal,
     headers: { Accept: accept, 'User-Agent': 'Project-Zomboid-Vault' }
   })
 }
@@ -226,7 +232,52 @@ function parseWorkshop(html: string, page: number) {
   return { items, total, pages: Math.min(pages, 1000) }
 }
 
-export async function browseWorkshop(options: WorkshopBrowseOptions, request: Request): Promise<BrowseResult> {
+const browseCancelled = () => new DownloadError('已取消工坊检索。')
+
+// Keep a deadline for the entire anonymous page, including response body reads.
+// Some transports settle late on abort. Never register results from those reads.
+async function readPage(request: Request, url: string, cancel: AbortSignal) {
+  if (cancel.aborted) throw browseCancelled()
+  const limit = new AbortController()
+  const signal = AbortSignal.any([limit.signal, cancel])
+  const timer = setTimeout(() => limit.abort(), 20_000)
+  let stop!: () => void
+  const stopped = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason)
+    signal.addEventListener('abort', stop, { once: true })
+  })
+  const read = async () => {
+    const response = await publicRequest(request, url, 'text/html', signal)
+    if (signal.aborted) {
+      await response.body?.cancel()
+      throw signal.reason
+    }
+    const bytes = await readWorkshopBody(response, 3 * 1024 * 1024, signal)
+    return { status: response.status, bytes }
+  }
+  try {
+    const result = await Promise.race([read(), stopped])
+    if (signal.aborted) throw signal.reason
+    return result
+  } catch {
+    if (cancel.aborted) throw browseCancelled()
+    return { status: limit.signal.aborted ? 408 : 0, bytes: null }
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', stop)
+  }
+}
+
+function retryDelay(cancel: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (cancel.aborted) return reject(browseCancelled())
+    const stop = () => { clearTimeout(timer); reject(browseCancelled()) }
+    const timer = setTimeout(() => { cancel.removeEventListener('abort', stop); resolve() }, 1500)
+    cancel.addEventListener('abort', stop, { once: true })
+  })
+}
+
+export async function browseWorkshop(options: WorkshopBrowseOptions, request: Request, cancel = new AbortController().signal): Promise<BrowseResult> {
   const url = browseUrl(options)
   const page = options.page
   const official: Result = { item: {
@@ -234,15 +285,20 @@ export async function browseWorkshop(options: WorkshopBrowseOptions, request: Re
     detail: '在 Steam 查看相同筛选条件。', page: url, canDownload: false
   } }
   const unavailable = (warning: string) => ({ page, items: [], official, warning })
+  let result = await readPage(request, url, cancel)
+  if (result.status === 0 || result.status === 408 || result.status >= 500) {
+    await retryDelay(cancel)
+    result = await readPage(request, url, cancel)
+  }
+  if (cancel.aborted) throw browseCancelled()
+  const { status, bytes } = result
+  if (status === 429 || status === 403) return unavailable('Steam 暂时限制了工坊访问。请稍后重试或打开官方页面。')
+  if (status === 408) return unavailable('读取 Steam 工坊超时，已重试一次。请检查网络，或在 Steam 打开相同筛选页。')
+  if (status !== 200) return unavailable('暂时无法读取 Steam 工坊。可在 Steam 打开相同筛选页，或直接核对工坊号。')
+  if (!bytes) return unavailable('工坊列表内容为空或超过 3 MiB 读取上限。请在 Steam 打开相同筛选页。')
   try {
-    const response = await publicRequest(request, url, 'text/html')
-    const bytes = await readWorkshopBody(response, 3 * 1024 * 1024)
-    if (response.status === 429 || response.status === 403) return unavailable('Steam 暂时限制了工坊访问。请稍后重试或打开官方页面。')
-    if (bytes) {
-      const result = parseWorkshop(bytes.toString('utf8'), page)
-      if (result) return { page, official, ...result }
-      return unavailable('无法识别 Steam 工坊列表，请在官方页面查看结果。')
-    }
-  } catch { /* Do not forward network errors or page data over IPC. */ }
-  return unavailable('暂时无法读取 Steam 工坊。可在 Steam 打开相同筛选页，或直接核对工坊号。')
+    const parsed = parseWorkshop(bytes.toString('utf8'), page)
+    if (parsed) return { page, official, ...parsed }
+  } catch { /* Malformed snapshots are not zero results. */ }
+  return unavailable('无法识别 Steam 工坊列表，页面格式可能已变化。请在官方页面查看结果。')
 }

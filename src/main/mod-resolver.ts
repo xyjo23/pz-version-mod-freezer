@@ -1,3 +1,4 @@
+import { countModInventory } from '../shared/mod-inventory'
 import { createHash } from 'node:crypto'
 import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -5,7 +6,7 @@ import path from 'node:path'
 import type { CompatibilityModRecord, ModSummary } from '../shared/types'
 import { modVersionIssue, parseVersion } from '../shared/mod-sources'
 import { checkedDirectory, inspectPath } from './incremental-files'
-import { assertScanActive, finishScanReads, scanProgress } from './scan-activity'
+import { assertScanActive, finishScanReads, mapScanReads, scanProgress, scanReaders } from './scan-activity'
 export { gameVersionKey, modVersionIssue } from '../shared/mod-sources'
 
 type ModInfo = Record<string, string[]>
@@ -173,9 +174,19 @@ export const discoverProjectMods = async (projectPath: string, workshopId: strin
   if (!existsSync(modsPath)) return []
   const entries = await fs.readdir(modsPath, { withFileTypes: true })
   if (strict && entries.some(e => e.isSymbolicLink())) throw new Error('工坊项目存在链接，请使用完整启动检查。')
-  return finishScanReads(entries.filter((entry) => entry.isDirectory()).map((entry) =>
+  const folders = entries.filter(entry => entry.isDirectory())
+  const resolve = (entry: import('node:fs').Dirent) =>
     resolveModRoot(path.join(modsPath, entry.name), targetVersion, workshopId, 'Workshop', workshopId, strict)
-  ))
+  if (!scanReaders()) return finishScanReads(folders.map(resolve))
+  // The outer project list is already concurrent during a launch scan.
+  // Do not multiply its read limit by the number of MODs in each project.
+  const mods: ResolvedMod[] = []
+  for (const folder of folders) {
+    assertScanActive()
+    mods.push(await resolve(folder))
+    scanProgress()
+  }
+  return mods
 }
 
 const directoryEntries = async (rootPath: string): Promise<import('node:fs').Dirent[]> => {
@@ -197,9 +208,10 @@ const directoryEntries = async (rootPath: string): Promise<import('node:fs').Dir
 export const discoverWorkshopMods = async (workshopPath: string | null, targetVersion: string): Promise<ResolvedMod[]> => {
   if (!workshopPath || !existsSync(workshopPath)) return []
   const projects = await fs.readdir(workshopPath, { withFileTypes: true })
-  const groups = await finishScanReads(projects.filter((entry) => entry.isDirectory()).map((entry) =>
+  const folders = projects.filter(entry => entry.isDirectory())
+  const inspect = (entry: import('node:fs').Dirent) =>
     discoverProjectMods(path.join(workshopPath, entry.name), entry.name, targetVersion)
-  ))
+  const groups = scanReaders() ? await mapScanReads(folders, inspect) : await finishScanReads(folders.map(inspect))
   return groups.flat()
 }
 
@@ -207,21 +219,31 @@ export const discoverLocalMods = async (modsPath: string | null, targetVersion: 
   if (strict && modsPath && !await checkedDirectory(modsPath, true)) return []
   if (!modsPath || !existsSync(modsPath)) return []
   const entries = strict ? await fs.readdir(modsPath, { withFileTypes: true }) : await directoryEntries(modsPath)
-  const result: ResolvedMod[] = []
-  for (const entry of entries) {
+  const inspect = async (entry: import('node:fs').Dirent) => {
     assertScanActive()
-    scanProgress()
     if (strict && entry.isSymbolicLink()) throw new Error('MOD 目录存在链接，请使用完整启动检查。')
-    if (strict && !entry.isDirectory()) continue
+    if (strict && !entry.isDirectory()) return []
     const entryPath = path.join(modsPath, entry.name)
     if (/^\d+$/.test(entry.name) && existsSync(path.join(entryPath, 'mods'))) {
-      result.push(...await discoverProjectMods(entryPath, entry.name, targetVersion, strict))
-      continue
+      return discoverProjectMods(entryPath, entry.name, targetVersion, strict)
     }
     const workshopId = entry.name.match(/^WS(\d+)__/)?.[1] ?? null
-    result.push(await resolveModRoot(entryPath, targetVersion, workshopId, workshopId ? 'Workshop' : 'Local', workshopId ?? 'local', strict))
+    return [await resolveModRoot(entryPath, targetVersion, workshopId, workshopId ? 'Workshop' : 'Local', workshopId ?? 'local', strict)]
+  }
+  // Independent manifest reads can overlap. Keep the directory order used
+  // for duplicate reporting and settle the whole batch before cancellation.
+  if (!strict && scanReaders()) return (await mapScanReads(entries, inspect)).flat()
+  const result: ResolvedMod[] = []
+  for (const entry of entries) {
+    result.push(...await inspect(entry))
+    scanProgress()
   }
   return result
+}
+
+export const modInventoryCounts = (mods: ResolvedMod[]) => {
+  const counts = countModInventory(mods.map(mod => mod.record))
+  return { EffectiveModCount: counts.identified, UnresolvedModCount: counts.unresolved }
 }
 
 export const toModSummaries = (mods: ResolvedMod[]): ModSummary[] => mods.map(({ record }) => ({

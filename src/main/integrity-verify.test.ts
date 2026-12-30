@@ -9,6 +9,7 @@ import { Worker } from 'node:worker_threads'
 import { InterruptedVerification, MissingManifest, parseManifest, UnsafeIntegrityPath, verifyRoot } from './integrity-verify'
 import { ScanDigests } from './scan-digests'
 import { batchEnd, scanConcurrency, ScanPool } from './scan-pool'
+import { assertScanDrained, isScanDraining, watchScan } from './scan-activity'
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const header = '\uFEFF"RelativePath","Length","SHA256"\r\n'
@@ -370,5 +371,94 @@ test('即使枚举完成后路径变成目录联接，线程也拒绝读取目�
     const results: unknown[] = []
     await pool.run([path.join(link, 'file'), path.join(root, 'gone')], true, (index, result) => { results[index] = result })
     assert.deepEqual(results, ['unreadable', 'missing'])
+  } finally { await pool.close() }
+})
+
+test('仅同轮启动检查复用线程，分项统计独立，确认时重读相同长度的已改文件', async t => {
+  const { root, manifest, write } = await setup(t)
+  const file = await write('sample')
+  await fs.writeFile(manifest, header + row('sample'))
+  const opens = t.mock.method(ScanPool, 'open')
+  const closes = t.mock.method(ScanPool.prototype, 'close')
+  const pass = () => watchScan(async () => {
+    const scan = new ScanDigests(1)
+    const first = await verifyRoot(root, manifest, scan, 'game')
+    const second = await verifyRoot(root, manifest, scan)
+    assert.deepEqual(first, second)
+    assert.equal(scan.threaded.verified, 2)
+    assert.match(scan.timings[1], /共读取 2 字节/)
+    assert.match(scan.timings[3], /共读取 2 字节/)
+    return second
+  })
+  assert.deepEqual((await pass()).changed, [])
+  assert.equal(opens.mock.callCount(), 1)
+  assert.equal(closes.mock.callCount(), 1)
+  const before = await fs.stat(file)
+  await fs.writeFile(file, 'no')
+  await fs.utimes(file, before.atime, before.mtime)
+  assert.deepEqual((await pass()).changed, ['sample'])
+  assert.equal(opens.mock.callCount(), 2)
+  assert.equal(closes.mock.callCount(), 2)
+})
+
+test('工作线程预热后枚举失败或检查取消均释放线程，取消后直到关闭完成才解锁', async t => {
+  const { root, manifest, write, base } = await setup(t)
+  await write('sample')
+  await fs.writeFile(manifest, header + row('sample'))
+  const closes = t.mock.method(ScanPool.prototype, 'close')
+  const link = path.join(root, 'junction')
+  await fs.symlink(base, link, 'junction')
+  await assert.rejects(watchScan(() => verifyRoot(root, manifest, new ScanDigests(1))), UnsafeIntegrityPath)
+  assert.equal(closes.mock.callCount(), 1)
+  await fs.unlink(link)
+  const controller = new AbortController()
+  await assert.rejects(watchScan(() => verifyRoot(root, manifest, new ScanDigests(1)), {
+    signal: controller.signal, id: 'abort-after-prewarm',
+    notify: status => { if (status.checked === 0 && status.total === 1) controller.abort() }
+  }), /已取消/)
+  assert.throws(assertScanDrained, /等待磁盘/)
+  for (let i = 0; i < 200 && isScanDraining(); i++) await delay(20)
+  assertScanDrained()
+  assert.equal(closes.mock.callCount(), 2)
+})
+
+test('慢批次占用一个线程时，其他小目录由空闲线程完成', { timeout: 10_000 }, async t => {
+  const { base } = await setup(t)
+  const worker = path.join(base, 'blocked.cjs')
+  const unblock = path.join(base, 'unblock')
+  await fs.writeFile(worker, [
+    "const { parentPort } = require('node:worker_threads')",
+    "const fs = require('node:fs')",
+    'parentPort.on("message", ({files}) => {',
+    '  const send = () => parentPort.postMessage(files.map(() => "missing"))',
+    '  if (!files.length || files[0] === "quick") return send()',
+    '  const timer = setInterval(() => {',
+    '    if (!fs.existsSync(files[0])) return',
+    '    clearInterval(timer)',
+    '    send()',
+    '  }, 10)',
+    '})'
+  ].join('\n'))
+  const pool = await ScanPool.open(new ScanDigests(1), worker, 3000)
+  assert(pool)
+  try {
+    const order: string[] = []
+    const slow = pool.run([unblock], true, () => order.push('slow'))
+    const fast = pool.run(['quick'], true, () => order.push('fast')).then(() => fs.writeFile(unblock, ''))
+    await Promise.all([slow, fast])
+    assert.deepEqual(order, ['fast', 'slow'])
+  } finally { await pool.close() }
+})
+
+test('阶段之间空闲线程退出时，即使新批次只需一个线程也必须阻断', async t => {
+  const post = t.mock.method(Worker.prototype, 'postMessage')
+  const pool = await ScanPool.open(new ScanDigests(1))
+  assert(pool)
+  try {
+    const idle = post.mock.calls[0].this as Worker
+    await idle.terminate()
+    let accepted = false
+    await assert.rejects(pool.run(['unused'], true, () => { accepted = true }), /线程已退出/)
+    assert.equal(accepted, false)
   } finally { await pool.close() }
 })

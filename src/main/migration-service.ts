@@ -1,3 +1,4 @@
+import { discoverLocalMods, modInventoryCounts } from './mod-resolver'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, promises as fs } from 'node:fs'
 import path from 'node:path'
@@ -16,7 +17,8 @@ import { assertServerSettled } from './server-management'
 import { assertDedupSettled, deduplicateNewCopy } from './dedup-service'
 import { batches, directory, fileInfo, identity, location, readReceipt } from './dedup-files'
 import { assertPackagesSettled, inspectPath, readRegularFile } from './incremental-files'
-import { activateVersion, getSnapshot, listVersions } from './vault-service'
+import { activateVersion, getSnapshot, listVersionsReadOnly } from './vault-service'
+import { checkConfirmation, checkDestination, consumeConfirmation, issueConfirmation, type ConfirmedMigration, type Inspection } from './migration-confirmation'
 
 import { checkExcludedGameFiles, MigrationProgress, type MigrationControl } from './migration-progress'
 export type { MigrationControl, MigrationSnapshot } from './migration-progress'
@@ -33,7 +35,9 @@ const METADATA_ALLOWANCE_BYTES = 16 * 1024 * 1024
 const MINIMUM_FREE_RESERVE_BYTES = 64 * 1024 * 1024
 const PROTECTED_ROOT_EXTENSIONS = new Set(['.ini', '.json', '.db', '.cfg', '.properties'])
 
-const byteSizeCache = new Map<string, { expiresAt: number; value: Promise<number> }>()
+// A later preview is a fresh inspection. Only coalesce work while a
+// directory walk is actually in flight, including during fast label edits.
+const sizeReads = new Map<string, Promise<number>>()
 
 const directoryBytes = async (root: string): Promise<number> => {
   if (!existsSync(root)) return 0
@@ -50,12 +54,15 @@ const directoryBytes = async (root: string): Promise<number> => {
   return total
 }
 
-const cachedDirectoryBytes = (root: string): Promise<number> => {
+const sharedDirectoryBytes = (root: string): Promise<number> => {
   const key = path.resolve(root).toLowerCase()
-  const cached = byteSizeCache.get(key)
-  if (cached && cached.expiresAt > Date.now()) return cached.value
-  const value = directoryBytes(root)
-  byteSizeCache.set(key, { expiresAt: Date.now() + 60_000, value })
+  const pending = sizeReads.get(key)
+  if (pending) return pending
+  const value = directoryBytes(root).finally(() => {
+    // An independent execution may already have started a new walk.
+    if (sizeReads.get(key) === value) sizeReads.delete(key)
+  })
+  sizeReads.set(key, value)
   return value
 }
 
@@ -87,7 +94,7 @@ const formatBytes = (bytes: number): string => {
 
 const mutableBackupBytes = async (sourceCache: string): Promise<number> => {
   if (!existsSync(sourceCache)) return 0
-  let total = await cachedDirectoryBytes(path.join(sourceCache, 'Saves'))
+  let total = await sharedDirectoryBytes(path.join(sourceCache, 'Saves'))
   for (const entry of await fs.readdir(sourceCache, { withFileTypes: true })) {
     if (!entry.isFile() || !PROTECTED_ROOT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) continue
     total += (await fs.stat(path.join(sourceCache, entry.name))).size
@@ -98,16 +105,16 @@ const mutableBackupBytes = async (sourceCache: string): Promise<number> => {
 const workshopModBytes = async (workshopPath: string | null): Promise<number> => {
   if (!workshopPath || !existsSync(workshopPath)) return 0
   const projects = (await fs.readdir(workshopPath, { withFileTypes: true })).filter((entry) => entry.isDirectory())
-  const sizes = await Promise.all(projects.map((project) => cachedDirectoryBytes(path.join(workshopPath, project.name, 'mods'))))
+  const sizes = await Promise.all(projects.map((project) => sharedDirectoryBytes(path.join(workshopPath, project.name, 'mods'))))
   return sizes.reduce((sum, size) => sum + size, 0)
 }
 
 const frozenSafeCopyBytes = async (sourceRoot: string, config: FreezeConfig, protectSaves: boolean): Promise<number> => {
   const [game, cache, manifests, metadata] = await Promise.all([
-    cachedDirectoryBytes(config.GamePath || path.join(sourceRoot, 'game')),
-    cachedDirectoryBytes(config.CachePath || path.join(sourceRoot, 'cache')),
-    cachedDirectoryBytes(path.join(sourceRoot, 'manifests')),
-    cachedDirectoryBytes(path.join(sourceRoot, 'metadata'))
+    sharedDirectoryBytes(config.GamePath || path.join(sourceRoot, 'game')),
+    sharedDirectoryBytes(config.CachePath || path.join(sourceRoot, 'cache')),
+    sharedDirectoryBytes(path.join(sourceRoot, 'manifests')),
+    directoryBytes(path.join(sourceRoot, 'metadata'))
   ])
   const backup = protectSaves ? await mutableBackupBytes(config.CachePath || path.join(sourceRoot, 'cache')) : 0
   return game + cache + manifests + metadata + backup
@@ -115,8 +122,8 @@ const frozenSafeCopyBytes = async (sourceRoot: string, config: FreezeConfig, pro
 
 const steamSafeCopyBytes = async (steam: SteamInstallation, protectSaves: boolean): Promise<number> => {
   const [game, cache, workshop] = await Promise.all([
-    steam.gamePath ? cachedDirectoryBytes(steam.gamePath) : 0,
-    steam.cachePath ? cachedDirectoryBytes(steam.cachePath) : 0,
+    steam.gamePath ? sharedDirectoryBytes(steam.gamePath) : 0,
+    steam.cachePath ? sharedDirectoryBytes(steam.cachePath) : 0,
     workshopModBytes(steam.workshopPath)
   ])
   const backup = protectSaves && steam.cachePath ? await mutableBackupBytes(steam.cachePath) : 0
@@ -139,7 +146,7 @@ type FrozenSource = { root: string; config: FreezeConfig; excludeRootFiles: stri
 
 const resolveFrozenSource = async ({ sourceId, mode }: MigrationRequest): Promise<FrozenSource | null> => {
   if (!sourceId) return null
-  const version = (await listVersions()).find((candidate) => candidate.id === sourceId)
+  const version = (await listVersionsReadOnly()).find((candidate) => candidate.id === sourceId)
   if (!version?.isHealthy || version.shareInstallStatus === 'Quarantined') return null
   const root = version.freezeRoot
   const config = await readFrozenConfig(root)
@@ -185,7 +192,10 @@ async function validateLibrary(root: string, ...sources: Array<string | undefine
 
 export const previewMigration = async (request: MigrationRequest): Promise<MigrationPreview> => {
   try {
-    return await inspectMigration(request)
+    const inspection = await inspectMigration(request)
+    const confirmationToken = await issueConfirmation(request, inspection)
+    const { steam: _steam, ...preview } = inspection
+    return { ...preview, confirmationToken }
   } catch (error) {
     return {
       canRun: false, mode: request.mode, sourceLabel: '迁移受阻', sourcePath: null, targetPath: null,
@@ -194,8 +204,13 @@ export const previewMigration = async (request: MigrationRequest): Promise<Migra
   }
 }
 
-const inspectMigration = async (request: MigrationRequest): Promise<MigrationPreview> => {
+const inspectMigration = async (request: MigrationRequest): Promise<Inspection> => {
   if (!['SafeCopy', 'FastLink', 'Deduplicate'].includes(request.mode)) throw new Error('无法识别的迁移模式。')
+  if (!['Steam', 'Frozen'].includes(request.sourceType) || typeof request.protectSaves !== 'boolean' ||
+      (request.sourceType === 'Steam' ? !!request.sourceId : typeof request.sourceId !== 'string') ||
+      (request.label !== undefined && (typeof request.label !== 'string' || request.label.length > 256 || /[\x00-\x1f]/.test(request.label)))) {
+    throw new Error('迁移来源、名称或保护设置无效，请重新预检。')
+  }
   const snapshot = await getSnapshot()
   const warnings: string[] = []
   if (request.mode === 'Deduplicate') warnings.push('先完整复制，再共享相同的只读游戏资源。请保留完整副本所需空间，勿直接修改共享文件。')
@@ -229,6 +244,7 @@ const inspectMigration = async (request: MigrationRequest): Promise<MigrationPre
     return {
       canRun: request.mode !== 'FastLink' && Boolean(request.label?.trim()) && !existsSync(targetPath) && isAsciiPath(targetPath) && space?.sufficient === true,
       sourceLabel: `Steam 原版 ${steam.version}`,
+      steam,
       sourcePath: steam.gamePath,
       targetPath,
       mode: request.mode,
@@ -532,7 +548,7 @@ const migrateFromSteam = async (request: MigrationRequest, steam: SteamInstallat
     DisplayName: request.label!.trim(),
     Created: new Date().toISOString(),
     WorkshopProjectCount: steam.workshopProjectCount,
-    EffectiveModCount: localizedMods,
+    ...modInventoryCounts(await discoverLocalMods(path.join(cacheWorking, 'mods'), frozenIdentity.version)),
     SourceGame: steam.gamePath,
     SourceWorkshop: steam.workshopPath,
     SourceCache: steam.cachePath,
@@ -582,9 +598,10 @@ const pauseBeforeAtomicCommitForTest = async (): Promise<void> => {
   if (Number.isFinite(pauseMs) && pauseMs > 0) await delay(Math.min(pauseMs, 10 * 60_000))
 }
 
-export const executeMigration = async (request: MigrationRequest, control?: MigrationControl): Promise<ActionResult> => {
+export const executeMigration = async (request: ConfirmedMigration, control?: MigrationControl): Promise<ActionResult> => {
   const started = Date.now()
-  let preview: MigrationPreview | undefined
+  let preview: Inspection | undefined
+  let ticket: ReturnType<typeof consumeConfirmation> | undefined
   const action: LauncherAction = request.mode === 'Deduplicate' ? 'MigrateDedup' : request.mode === 'SafeCopy' ? 'MigrateSafe' : 'MigrateFast'
   let workingRoot: string | null = null
   let managerRoot: string | null = null
@@ -601,12 +618,20 @@ export const executeMigration = async (request: MigrationRequest, control?: Migr
     if (managerRoot) {
       if ((await getSnapshot()).managerRoot !== managerRoot) throw new Error('暂停期间版本库已切换。')
       await validateLibrary(managerRoot)
+      if (ticket && preview) await checkConfirmation(ticket, preview, managerRoot)
       if (preview?.targetPath && existsSync(preview.targetPath)) throw new Error('迁移目标已被占用。')
     }
   })
   try {
+    ticket = consumeConfirmation(request)
     await progress.begin('检查来源和可用空间')
-    preview = await previewMigration(request)
+    const selected = (await getSnapshot()).managerRoot
+    if (!selected) throw new Error('请先选择版本管理目录。')
+    await checkDestination(ticket, selected)
+    // The previous preview may be up to ten minutes old. Recount sources
+    // before trusting its estimate, even when a UI preview was just cached.
+    sizeReads.clear()
+    preview = await inspectMigration(request)
     if (!preview.canRun || !preview.targetPath) {
       return { ok: false, action, message: '迁移条件未满足。', output: preview.warnings.join('\n'), finishedAt: new Date().toISOString() }
     }
@@ -615,6 +640,7 @@ export const executeMigration = async (request: MigrationRequest, control?: Migr
     if (!snapshot.managerRoot) throw new Error('请先选择版本管理目录。')
     await assertGameIdle()
     managerRoot = snapshot.managerRoot
+    await checkConfirmation(ticket, preview, managerRoot)
     const frozenLibraryRoot = path.join(managerRoot, 'frozen')
     if (!isPathWithin(frozenLibraryRoot, preview.targetPath)) throw new Error('版本管理目录在预览后发生变化，请重新预览迁移。')
     await assertPathWithin(managerRoot, frozenLibraryRoot, '版本库真实路径归属异常，拒绝迁移')
@@ -647,9 +673,10 @@ export const executeMigration = async (request: MigrationRequest, control?: Migr
     if (request.sourceType !== 'Steam' && (!frozen || frozen.root !== preview.sourcePath)) {
       throw new Error('原始冻结版本已变化，请重新预检。')
     }
+    await checkConfirmation(ticket, preview, managerRoot)
     let output = frozen
       ? await migrateFromFrozen(request, frozen, workingRoot, preview.targetPath, managerRoot, progress, oldGame)
-      : await migrateFromSteam(request, await detectSteamInstallation(), workingRoot, preview.targetPath, managerRoot, progress, oldGame)
+      : await migrateFromSteam(request, preview.steam!, workingRoot, preview.targetPath, managerRoot, progress, oldGame)
     if (frozen?.excludeRootFiles.length) output += '\n未复制原版本授权的 ZombieBuddy 原生加载器。'
     if (progress.reusedFiles) output += '\n已核验并复用上次中断前复制的游戏资源 ' + progress.reusedFiles + ' 个，共 ' + formatBytes(progress.reusedBytes) + '。'
     await progress.begin('提交前复核')
@@ -657,7 +684,6 @@ export const executeMigration = async (request: MigrationRequest, control?: Migr
     await writeTransaction(workingRoot, preview.targetPath, resumeKey, 'ready')
     await pauseBeforeAtomicCommitForTest()
     await validateLibrary(managerRoot)
-    await fs.mkdir(path.dirname(preview.targetPath), { recursive: true })
     await assertGameIdle()
     await checkStage(workingRoot)
     if (frozen && request.mode !== 'FastLink') {
@@ -673,6 +699,10 @@ export const executeMigration = async (request: MigrationRequest, control?: Migr
     const marker = path.join(workingRoot, '.pzvault-migration.json')
     const tx = JSON.parse((await readRegularFile(marker)).toString('utf8'))
     if (tx.resumeKey !== resumeKey || tx.phase !== 'ready' || tx.targetRoot !== preview.targetPath) throw new Error('迁移登记已变化。')
+    if ((await getSnapshot()).managerRoot !== managerRoot) throw new Error('提交前版本库已切换，请重新预检。')
+    await checkConfirmation(ticket, preview, managerRoot)
+    await fs.mkdir(path.dirname(preview.targetPath), { recursive: true })
+    await directory(path.dirname(preview.targetPath))
     if (await inspectPath(preview.targetPath)) throw new Error('迁移目标已被占用。')
     await fs.unlink(marker)
     await fs.rename(workingRoot, preview.targetPath)
@@ -707,6 +737,7 @@ export const executeMigration = async (request: MigrationRequest, control?: Migr
     let archived: string | null = null
     if (managerRoot && workingRoot) {
       try {
+        if (ticket) await checkDestination(ticket, managerRoot)
         await checkStage(workingRoot)
         archived = await archiveIncomplete(managerRoot, workingRoot)
       } catch (archiveError) {

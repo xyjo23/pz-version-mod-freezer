@@ -99,6 +99,28 @@ const api: VaultApi = {
     audit: (...args) => ipcRenderer.invoke('dedup:audit', ...args),
     collect: (...args) => ipcRenderer.invoke('dedup:collect', ...args)
   },
+  care: {
+    diagnostic: id => ipcRenderer.invoke('care:diagnostic', id),
+    saveDiagnostic: (id, preview) => ipcRenderer.invoke('care:saveDiagnostic', id, preview),
+    overview: () => ipcRenderer.invoke('care:overview'),
+    capacity: () => ipcRenderer.invoke('care:capacity'),
+    onSessionChange: notify => {
+      const listener = () => notify()
+      ipcRenderer.on('care:sessionChanged', listener)
+      return () => { ipcRenderer.removeListener('care:sessionChanged', listener) }
+    },
+    protection: (target, id) => ipcRenderer.invoke('care:protection', target, id),
+    previewZip: target => ipcRenderer.invoke('care:previewZip', target),
+    importZip: (...args) => ipcRenderer.invoke('care:importZip', ...args),
+    policy: () => ipcRenderer.invoke('care:policy'),
+    configure: value => ipcRenderer.invoke('care:configure', value),
+    space: () => ipcRenderer.invoke('care:space'),
+    recycle: (...args) => ipcRenderer.invoke('care:recycle', ...args)
+  },
+  interrupted: {
+    scan: () => ipcRenderer.invoke('interrupted:scan'),
+    apply: (...args) => ipcRenderer.invoke('interrupted:apply', ...args)
+  },
   preservation: {
     getSaves: (...args) => ipcRenderer.invoke('preservation:getSaves', ...args),
     backupSave: (...args) => ipcRenderer.invoke('preservation:backupSave', ...args),
@@ -115,14 +137,18 @@ const api: VaultApi = {
     workshopUpdates: ids => ipcRenderer.invoke('downloads:workshopUpdates', ids),
     workshop: all => ipcRenderer.invoke('downloads:workshop', all),
     workshopRefresh: id => ipcRenderer.invoke('downloads:workshopRefresh', id),
-    workshopBrowse: options => ipcRenderer.invoke('downloads:workshopBrowse', options),
+    workshopBrowse: (options, requestId) => ipcRenderer.invoke('downloads:workshopBrowse', options, requestId),
+    cancelWorkshopBrowse: requestId => ipcRenderer.invoke('downloads:cancelWorkshopBrowse', requestId),
     workshopCover: id => ipcRenderer.invoke('downloads:workshopCover', id),
     workshopRequired: id => ipcRenderer.invoke('downloads:workshopRequired', id),
     nexusStatus: () => ipcRenderer.invoke('downloads:nexusStatus'),
     nexusSsoStatus: () => ipcRenderer.invoke('downloads:nexusSsoStatus'),
     connectNexusSso: () => ipcRenderer.invoke('downloads:connectNexusSso'),
     cancelNexusSso: () => ipcRenderer.invoke('downloads:cancelNexusSso'),
+    openNexusKeys: () => ipcRenderer.invoke('downloads:openNexusKeys'),
     connectNexus: key => ipcRenderer.invoke('downloads:connectNexus', key),
+    recheckNexus: () => ipcRenderer.invoke('downloads:recheckNexus'),
+    cancelNexusCheck: () => ipcRenderer.invoke('downloads:cancelNexusCheck'),
     disconnectNexus: () => ipcRenderer.invoke('downloads:disconnectNexus'),
     nexusLink: expectedEntryId => ipcRenderer.invoke('downloads:nexusLink', expectedEntryId),
     nexusPackage: (id, gameVersion) => ipcRenderer.invoke('downloads:nexusPackage', id, gameVersion),
@@ -135,6 +161,7 @@ const api: VaultApi = {
   },
   packages: {
     dependencies: (...args) => ipcRenderer.invoke('packages:dependencies', ...args),
+    selection: (token, ids) => ipcRenderer.invoke('packages:selection', token, ids),
     inspect: (...args) => ipcRenderer.invoke('packages:inspect', ...args),
     install: (...args) => ipcRenderer.invoke('packages:install', ...args),
     installed: (...args) => ipcRenderer.invoke('packages:installed', ...args),

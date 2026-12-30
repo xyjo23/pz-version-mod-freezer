@@ -1,6 +1,10 @@
 import path from 'node:path'
 import type { GameSession, WorldLoad } from '../shared/game-session'
 
+// Never serialize file paths with the session. Only live loads can trigger a backup.
+const observed = new WeakMap<WorldLoad, string>()
+export const observedSave = (row: WorldLoad) => observed.get(row)
+
 export const maxWorldLoads = 12
 
 export function validLoads(session: GameSession) {
@@ -78,6 +82,11 @@ export class WorldLoadLog {
       return
     }
     const file = /^Loading WorldDictionary:\s*(.+[\\/]WorldDictionary\.bin)\s*$/i.exec(message)?.[1]
+    if (file && path.isAbsolute(file)) {
+      const folder = path.dirname(path.resolve(file)).toLowerCase()
+      const prior = observed.get(this.current)
+      observed.set(this.current, (prior === undefined ? !this.current.entered : prior === folder) ? folder : '')
+    }
     if (file && this.expected && path.isAbsolute(file)) {
       this.current.target = path.resolve(file).toLowerCase() === this.expected ? 'matched' : 'different'
     }

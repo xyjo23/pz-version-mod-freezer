@@ -7,7 +7,7 @@ import { browseWorkshop, workshopCover, workshopRequired, type WorkshopResult } 
 import { authorizeNexus, hasNexusApplication, type SocketFactory } from './mod-download-sso'
 import { reviewNexusPackage } from './nexus-package'
 import { assertNexusReady, clearNexusAuthorizations, findNexusDownloads, NexusAccountRejected,
-  nexusAccess, nexusRequirement, openNexusAsset } from './mod-download-nexus'
+  verifyNexusAccount, nexusRequirement, openNexusAsset } from './mod-download-nexus'
 import type { DownloadApi, DownloadCommand, DownloadTask, NexusAccess } from '../shared/mod-download'
 import { checkedDirectory, inspectPath, readRegularFile } from './incremental-files'
 import { atomicWriteJsonIfChanged } from './safe-write'
@@ -94,6 +94,10 @@ export function createModDownloads(options: Options) {
   const finished = (job: Job) => path.join(folder(job), 'package.zip')
   const partial = (job: Job) => path.join(folder(job), 'package.part')
   let nexusKey: string | undefined
+  let sessionTag: string | undefined
+  let checking: AbortController | undefined
+  let browsing: { id: string; controller: AbortController } | undefined
+  let accountRevision = 0
   let suspendingNexus = false
   let sso: AbortController | undefined
   let access: NexusAccess = 'unconfigured'
@@ -249,8 +253,11 @@ export function createModDownloads(options: Options) {
     const space = await fs.statfs(folder(job), { bigint: true })
     if (space.bsize * space.bavail < BigInt(asset.bytes - offset + 1_048_576)) throw new DownloadError('下载目录可用空间不足。')
     if (offset === asset.bytes) return
+    const revision = accountRevision
     const response = asset.source === 'Nexus'
-      ? await openNexusAsset(request, asset, signal, offset, nexusKey, tier => { access = tier })
+      ? await openNexusAsset(request, asset, signal, offset, nexusKey, tier => {
+        if (revision === accountRevision) access = tier
+      }, sessionTag)
       : await openAsset(request, asset, signal, offset)
     const reader = response.body?.getReader()
     if (!reader) throw new DownloadError('没有收到下载内容。')
@@ -367,8 +374,10 @@ export function createModDownloads(options: Options) {
     if (nexusKey) {
       const file = rows.find(row => row.item.source === 'Nexus' && row.item.nexusDownload)
       const state = file?.item.nexusDownload
-      if (state === 'premium') access = 'premium'
-      else if (state === 'granted' || state === 'confirm') access = 'standard'
+      if (state === 'premium' || state === 'granted' || state === 'confirm') {
+        accountRevision++
+        access = state === 'premium' ? 'premium' : 'standard'
+      }
     }
     for (const row of rows) {
       if (row.metadata) row.item.workshopPreview = row.metadata.preview
@@ -381,11 +390,16 @@ export function createModDownloads(options: Options) {
 
   // Keep credentials and signed NXM grants out of the durable task store.
   // Serialize authorization changes with lookups so old results cannot start a new download.
+  function clearNexusResults() {
+    for (const [id, result] of results) if (result.item.source === 'Nexus') results.delete(id)
+  }
   function forgetNexus() {
+    accountRevision++
     nexusKey = undefined
+    sessionTag = undefined
     access = 'unconfigured'
     clearNexusAuthorizations()
-    for (const [id, result] of results) if (result.item.source === 'Nexus') results.delete(id)
+    clearNexusResults()
   }
   // A rejected account validation is distinct from one rejected file grant.
   // Invalidate immediately, then drain through the existing queue of commands.
@@ -414,27 +428,85 @@ export function createModDownloads(options: Options) {
     if (current?.job.task.source === 'Nexus' && current.job.task.status === 'downloading') await change(current.job.task.id, 'pause')
     if (failed) throw new DownloadError('授权已清除，部分暂停记录无法写入。')
   }
-  async function connectAccount(key: string, signal?: AbortSignal) {
+  async function checkAccount(work: (signal: AbortSignal) => Promise<NexusAccess>) {
+    if (sso || checking) throw new DownloadError('请先完成或取消正在进行的 Nexus 授权核对。')
+    const controller = checking = new AbortController()
+    try { return await serial(() => work(controller.signal)) }
+    finally { if (checking === controller) checking = undefined }
+  }
+  async function validateAccount(key: string, signal: AbortSignal) {
+    try {
+      const account = await verifyNexusAccount(request, key, signal)
+      if (signal.aborted) throw new DownloadError('本次 Nexus 授权核对已取消。')
+      return account
+    } catch (error) {
+      if (signal.aborted) throw new DownloadError('本次 Nexus 授权核对已取消。')
+      if (error instanceof NexusAccountRejected) throw error
+      if (error instanceof DownloadError) throw error
+      throw new DownloadError('无法验证 Nexus 授权，请检查网络后重试。')
+    }
+  }
+  async function connectAccount(key: string, signal: AbortSignal) {
     if (suspendingNexus) throw new DownloadError('正在暂停原账号的任务，请稍后重新连接。')
     if (typeof key !== 'string' || !/^[!-~]{12,1024}$/.test(key)) throw new DownloadError('请输入有效的 Nexus API Key。')
     if (signal?.aborted) throw new DownloadError('本次 Nexus 登录已取消。')
     if (access !== 'unconfigured') throw new DownloadError('请先断开当前 Nexus 账号。')
-    let verified: NexusAccess
-    try { verified = await nexusAccess(request, key, signal) }
-    catch { throw new DownloadError(signal?.aborted ? '本次 Nexus 登录已取消。' : '无法验证 Nexus 授权。请核对授权、网络和 API 限额。') }
-    if (signal?.aborted) throw new DownloadError('本次 Nexus 登录已取消。')
-    if (verified === 'unconfigured') throw new DownloadError('Nexus 授权无效。')
+    const verified = await validateAccount(key, signal).catch(error => {
+      if (error instanceof NexusAccountRejected) throw new DownloadError('无法验证 Nexus 授权。请核对授权是否已撤销或失效。')
+      throw error
+    })
+    if (signal.aborted) throw new DownloadError('本次 Nexus 授权核对已取消。')
     forgetNexus()
     nexusKey = key
-    access = verified
+    sessionTag = verified.tag
+    access = verified.access
     return access
+  }
+  async function recheckAccount(signal: AbortSignal) {
+    const key = nexusKey
+    if (!key || !sessionTag) throw new DownloadError('请先连接 Nexus 账号。')
+    try {
+      const verified = await validateAccount(key, signal)
+      if (signal.aborted) throw new DownloadError('本次 Nexus 授权核对已取消。')
+      if (key !== nexusKey || sessionTag !== verified.tag) throw new NexusAccountRejected()
+      const previous = access
+      accountRevision++
+      access = verified.access
+      if (previous !== access) {
+        clearNexusResults()
+        // Do not turn a Premium job into a standard-account download silently.
+        // Require a fresh per-file grant and explicit resume on a downgrade.
+        if (access === 'standard') {
+          clearNexusAuthorizations()
+          suspendingNexus = true
+          try { await pauseNexusJobs() }
+          finally { suspendingNexus = false; pump() }
+        }
+      }
+      return access
+    } catch (error) {
+      if (error instanceof NexusAccountRejected && !signal.aborted) {
+        forgetNexus()
+        await pauseNexusJobs()
+      }
+      throw error
+    }
   }
   const api: DownloadApi = {
     workshopUpdates: ids => checkWorkshopUpdates(ids, id => lookup(id).item, publicWorkshop),
-    async workshopBrowse(options) {
-      const { items, official, ...page } = await browseWorkshop(options, publicWorkshop)
-      const [fallback, ...entries] = remember([official, ...items])
-      return { ...page, official: fallback, items: entries }
+    async workshopBrowse(options, requestId = randomUUID()) {
+      if (typeof requestId !== 'string' || !/^[a-z0-9-]{1,64}$/i.test(requestId)) throw new DownloadError('工坊请求标识无效。')
+      browsing?.controller.abort()
+      const current = browsing = { id: requestId, controller: new AbortController() }
+      try {
+        const { items, official, ...page } = await browseWorkshop(options, publicWorkshop, current.controller.signal)
+        if (browsing !== current || current.controller.signal.aborted) throw new DownloadError('已取消工坊检索。')
+        const [fallback, ...entries] = remember([official, ...items])
+        return { ...page, official: fallback, items: entries }
+      } finally { if (browsing === current) browsing = undefined }
+    },
+    async cancelWorkshopBrowse(requestId) {
+      if (browsing && browsing.id === requestId) browsing.controller.abort()
     },
     async workshopCover(entryId) { return workshopCover(publicWorkshop, lookup(entryId)) },
     async workshopRequired(entryId) { return workshopRequired(publicWorkshop, lookup(entryId), options.steam) },
@@ -452,7 +524,7 @@ export function createModDownloads(options: Options) {
     async connectNexusSso() {
       const slug = options.nexusApplication
       if (!hasNexusApplication(slug)) throw new DownloadError('此版本未配置 Nexus 官方应用标识。')
-      if (sso || access !== 'unconfigured') throw new DownloadError('已连接 Nexus 或有正在进行的授权。')
+      if (sso || checking || access !== 'unconfigured') throw new DownloadError('已连接 Nexus 或有正在进行的授权。')
       const controller = sso = new AbortController()
       try {
         const key = await authorizeNexus(slug, options.openExternal, controller.signal, options.socketFor)
@@ -460,15 +532,22 @@ export function createModDownloads(options: Options) {
       } finally { if (controller === sso) sso = undefined }
     },
     async cancelNexusSso() { sso?.abort() },
-    connectNexus: key => serial(() => {
-      if (sso) throw new DownloadError('请先取消正在进行的 Nexus 登录。')
-      return connectAccount(key)
-    }),
-    disconnectNexus: () => serial(async () => {
+    async openNexusKeys() {
+      // No URL, key or query parameter is accepted from the renderer.
+      try { await options.openExternal('https://www.nexusmods.com/users/myaccount?tab=api+access') }
+      catch { throw new DownloadError('无法打开 Nexus 个人 API Key 管理页，请从官网账户设置进入。') }
+    },
+    connectNexus: key => checkAccount(signal => connectAccount(key, signal)),
+    recheckNexus: () => checkAccount(recheckAccount),
+    async cancelNexusCheck() { checking?.abort() },
+    disconnectNexus: () => {
       sso?.abort()
-      forgetNexus()
-      await pauseNexusJobs()
-    }),
+      checking?.abort()
+      return serial(async () => {
+        forgetNexus()
+        await pauseNexusJobs()
+      })
+    },
     nexusLink: expectedEntryId => serial(async () => {
       if (!nexusKey) throw new DownloadError('请先连接 Nexus 账号。')
       const expected = expectedEntryId === undefined ? undefined : lookup(expectedEntryId).item
@@ -482,7 +561,7 @@ export function createModDownloads(options: Options) {
         throw new DownloadError('剪贴板中没有 Project Zomboid 的 NXM 授权链接。请复制下载链接地址，普通网页地址不能用于授权。')
       }
       try {
-        return remember(await findNexusDownloads(link, request, nexusKey, expected))
+        return remember(await findNexusDownloads(link, request, nexusKey, expected, sessionTag))
       } catch (error) {
         if (error instanceof NexusAccountRejected) rejectAccount()
         if (error instanceof DownloadError) throw error
@@ -491,7 +570,7 @@ export function createModDownloads(options: Options) {
     }),
     async search(source, query) {
       const search = async () => {
-        try { return remember(await findDownloads(source, query, source === 'Steam' ? publicWorkshop : request, options.steam, nexusKey)) }
+        try { return remember(await findDownloads(source, query, source === 'Steam' ? publicWorkshop : request, options.steam, nexusKey, sessionTag)) }
         catch (error) {
           if (error instanceof NexusAccountRejected) rejectAccount()
           throw new DownloadError(error instanceof DownloadError ? error.message : '无法读取来源，请检查链接、网络和来源状态。')

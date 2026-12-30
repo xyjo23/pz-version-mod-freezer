@@ -4,7 +4,7 @@ import type {
   ModRepairAdvice, ModRepairChoice, ModRepairIssue, ModRepairOptions, ModRepairPreview,
   ModRepairReceipt, ModRepairResult, ModRepairScan
 } from '../../shared/mod-repair'
-import { useOperation } from './Preservation'
+import { useInitialRead, useOperation } from './Preservation'
 import './mod-repair.css'
 
 type Props = {
@@ -165,6 +165,7 @@ function RepairPanel({ target, scope, search, changed }: Props) {
     setChoices({})
   }
   function edit(update: ModRepairOptions) {
+    cancelInitialRead()
     clearScan()
     setOptions({ ...options, ...update })
   }
@@ -176,14 +177,12 @@ function RepairPanel({ target, scope, search, changed }: Props) {
     setScan(next)
   }
   function inspect(input: ModRepairOptions) {
+    cancelInitialRead()
     const request = { ...input, modId: input.modId?.trim() || undefined }
     setOptions(request)
     return run('正在核对 MOD 清单、文件指纹和本机来源…', () => load(request))
   }
-  useEffect(() => {
-    const timer = window.setTimeout(() => void inspect(options), 0)
-    return () => window.clearTimeout(timer)
-  }, [])
+  const cancelInitialRead = useInitialRead(() => void inspect(options))
   useEffect(() => {
     if (busy) return
     if (plan) details.current?.scrollIntoView({ block: 'nearest' })

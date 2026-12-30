@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import type { FreezeConfig } from '../shared/types'
 import { assertSegment, checkedDirectory, inspectPath, readRegularFile, sha } from './incremental-files'
+import { withWriteQueue } from './safe-write'
 
 export type Resource = { file: string; hash: string; bytes: number }
 export type Reference = Resource & { object: string; mode: number }
@@ -153,7 +154,9 @@ export async function batches<T, U>(items: T[], work: (item: T, index: number) =
 }
 
 // No rename fallback may remove the existing file when a metadata write fails.
-export async function replace(file: string, data: Buffer, expected: string | null) {
+// Thin maintenance and its rollback also replace the registry and settings.
+// Serialize their compare-and-swap with the normal launcher reader/writer.
+export const replace = (file: string, data: Buffer, expected: string | null) => withWriteQueue(file, async () => {
   await directory(path.dirname(file))
   const temporary = path.join(path.dirname(file), '.dedup-' + randomUUID() + '.tmp')
   const handle = await fs.open(temporary, 'wx')
@@ -169,4 +172,4 @@ export async function replace(file: string, data: Buffer, expected: string | nul
     if ((await optional(temporary))?.equals(data)) await fs.unlink(temporary)
     throw error
   }
-}
+})

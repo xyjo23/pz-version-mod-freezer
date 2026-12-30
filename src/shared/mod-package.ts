@@ -40,6 +40,7 @@ export type PackageDependency = {
 export type PackageDependencies = { matches: PackageDependency[]; skippedArchives: number; notes: string[] }
 export type PackageApi = {
   inspect(target: string, taskId: string): Promise<PackagePlan>
+  selection(token: string, ids: string[]): Promise<string | null>
   dependencies(target: string, token: string): Promise<PackageDependencies>
   install(target: string, token: string, ids: string[], trusted: boolean): Promise<PackageChange>
   installed(target: string): Promise<ManagedMod[]>

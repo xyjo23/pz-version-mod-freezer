@@ -5,7 +5,7 @@ import { checkedDirectory, inspectPath, readRegularFile, sha } from './increment
 import { discoverLocalMods, normalizeModId } from './mod-resolver'
 import { groupModCandidates, unresolvedModSource } from '../shared/mod-sources'
 import { atomicWriteJsonIfChanged } from './safe-write'
-import { createSaveBackup, listSaves } from './save-center'
+import { createSaveBackup, interruptedSaveSwitches, listSaves } from './save-center'
 import { continuationTarget, type WorldIntent } from './world-continue'
 
 type Version = FreezeVersionSummary
@@ -45,7 +45,7 @@ async function environment(base: string, v: Version) {
     v.storageMode, c.ReferencedMods, values)
 }
 
-async function scan(base: string, versions: Version[], onlyRoot?: string) {
+async function scan(base: string, versions: Version[], onlyRoot?: string, interrupted?: WorldIndex['interrupted']) {
   const warnings: string[] = []
   const entries: Entry[] = []
   for (const v of versions) {
@@ -55,6 +55,15 @@ async function scan(base: string, versions: Version[], onlyRoot?: string) {
       if (!v.managerRoot || !v.cachePath || !same(path.dirname(root), path.join(v.managerRoot, 'frozen')) ||
           !same(v.cachePath, path.join(root, 'cache')) || !v.isHealthy || v.shareInstallStatus === 'Quarantined') {
         throw new Error('版本目录异常或尚未通过验证。')
+      }
+      // A directory switch can be interrupted after the last visible save
+      // has moved away. Only the home index checks the active version.
+      if (interrupted && v.isActive) {
+        try {
+          const pending = await interruptedSaveSwitches({ managerRoot: v.managerRoot, cachePath: v.cachePath,
+            source: 'Frozen', managed: true, version: v.version, buildId: v.buildId ?? 'unknown' })
+          for (const item of pending) interrupted.push({ target: root, mode: item.mode, name: item.name })
+        } catch { warnings.push(v.name + ' · 未能核对中断的存档替换，请到存档中心检查。') }
       }
       const saves = await listSaves(path.join(v.cachePath, 'Saves'), warnings)
       if (!saves.length) continue
@@ -135,9 +144,10 @@ export function createWorldLibrary(options: {
   let roots = new Map<string, string>()
   return {
     async list(): Promise<WorldIndex> {
-      const { entries, warnings } = await scan(base, await versions())
+      const interrupted: NonNullable<WorldIndex['interrupted']> = []
+      const { entries, warnings } = await scan(base, await versions(), undefined, interrupted)
       roots = new Map(entries.map(({ row }) => [row.key, row.target]))
-      return { worlds: entries.map(e => e.row).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)), warnings }
+      return { ...(interrupted.length && { interrupted }), worlds: entries.map(e => e.row).sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt)), warnings }
     },
     async check(ref) {
       const root = roots.get(ref?.key)

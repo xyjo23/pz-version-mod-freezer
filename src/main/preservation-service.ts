@@ -11,9 +11,10 @@ import { applyIncremental, previewIncremental, rollbackIncremental } from './inc
 import { assertDedupSettled } from './dedup-service'
 import { assertGameIdle } from './launch-guard-process'
 import { assertScanDrained, isScanDraining } from './scan-activity'
-import { discoverLocalMods } from './mod-resolver'
+import { modInventoryCounts, discoverLocalMods } from './mod-resolver'
 import { resolveWorkshopSource } from './mod-download-workshop'
-import { applySaveRestore, createSaveBackup, exportSaveZip, listSaveCenter, previewSaveRestore, selectedSave } from './save-center'
+import { applySaveRestore, createSaveBackup, exportSaveZip, listSaveCenter, previewSaveRestore, selectedSave, worldPrefix } from './save-center'
+import type { ExportChoice } from './save-import'
 import { detectSteamInstallation } from './steam-service'
 import { getSnapshot, listVersions, listVersionsReadOnly, updateActiveManagedVersionConfig } from './vault-service'
 
@@ -46,7 +47,7 @@ async function requireDirectory(dir: string): Promise<void> {
   }
 }
 
-async function resolveTarget(expected: string) {
+export async function resolveTarget(expected: string) {
   const snapshot = await getSnapshot()
   const { managerRoot, config } = snapshot
   if (!managerRoot) throw new Error('请先在维护工具中选择版本管理目录。')
@@ -115,7 +116,7 @@ export async function refreshModCount(target: IncrementalTarget): Promise<string
   try {
     const { CachePath, Version, FreezeRoot } = target.config
     const mods = await discoverLocalMods(path.join(CachePath, 'mods'), Version ?? 'unknown')
-    await updateActiveManagedVersionConfig(FreezeRoot, current => ({ ...current, EffectiveModCount: mods.length }))
+    await updateActiveManagedVersionConfig(FreezeRoot, current => ({ ...current, ...modInventoryCounts(mods) }))
   } catch {
     return '文件事务已完成，版本摘要数量未能刷新，请在 MOD 中心核对实际安装项。'
   }
@@ -129,6 +130,7 @@ async function refreshCount(target: IncrementalTarget, receipt: IncrementalRecei
 // A destination is accepted only from the native picker, never from the renderer.
 export function exportSelectedZip(target: string, saveId: string, options: {
   base: string
+  confirm: ExportChoice
   pick(name: string): Promise<string | null>
   run(work: (progress: Progress) => Promise<SaveChange>): Promise<SaveChange>
 }) {
@@ -136,7 +138,7 @@ export function exportSelectedZip(target: string, saveId: string, options: {
     const { saves } = await resolveTarget(target)
     const save = await selectedSave(saves, saveId)
     const date = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
-    const file = await options.pick('PZ-' + save.name.slice(0, 96) + '-' + date + '.zip')
+    const file = await options.pick('PZ-' + worldPrefix(save.name, 96) + '-' + date + '.zip')
     if (!file) return null
     return options.run(async progress => {
       const blocked = [options.base, path.join(os.homedir(), 'Zomboid')]
@@ -145,14 +147,18 @@ export function exportSelectedZip(target: string, saveId: string, options: {
           if (dir && path.isAbsolute(dir)) blocked.push(dir)
         }
       }
-      return exportSaveZip((await resolveTarget(target)).saves, saveId, file, blocked, checkGameStopped, progress)
+      return exportSaveZip((await resolveTarget(target)).saves, saveId, file, blocked, checkGameStopped, progress, options.confirm)
     })
   })
 }
 
+export function backupSelectedSave(target: string, saveId: string, progress?: Progress) {
+  return stoppedGame(async () => createSaveBackup((await resolveTarget(target)).saves, saveId, checkGameStopped, progress))
+}
+
 export const preservation: Omit<PreservationApi, 'exportSaveZip'> = {
   getSaves: target => exclusiveTask(async () => listSaveCenter((await resolveTarget(target)).saves)),
-  backupSave: (target, saveId) => stoppedGame(async () => createSaveBackup((await resolveTarget(target)).saves, saveId, checkGameStopped)),
+  backupSave: backupSelectedSave,
   previewRestore: (target, id, mode) => exclusiveTask(async () => previewSaveRestore((await resolveTarget(target)).saves, id, mode)),
   restoreSave: (target, id, mode, token) => stoppedGame(async () => applySaveRestore((await resolveTarget(target)).saves, id, mode, token, checkGameStopped)),
   previewIncrement: (target, source) => exclusiveTask(async () => previewIncremental(await fullTarget(target), source === null ? null : await resolveSource(source))),

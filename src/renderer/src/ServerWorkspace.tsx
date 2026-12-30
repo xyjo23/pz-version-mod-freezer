@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, FileDiff, GripVertical, LoaderCircle, Plus, RefreshCw, RotateCcw, Server, Share2, ShieldCheck, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { readOnOpen, useInitialRead } from './Preservation'
 import { hostFields, iniFields, loadoutFields, newServerDraft, sandboxFields, type ServerField } from '../../shared/server-fields'
 import type { ServerChange, ServerCheck, ServerDraft, ServerList, ServerPreview } from '../../shared/server-management'
 import './server-workspace.css'
@@ -126,11 +127,9 @@ export function ServerWorkspace({ target, label, changed, onShare }: Props) {
     await load(result.name)
     await changed()
   }
-  useEffect(() => {
-    if (!available) return
-    const timer = window.setTimeout(() => void run('正在读取服务器配置…', () => load()), 0)
-    return () => window.clearTimeout(timer)
-  }, [target])
+  const cancelInitialRead = useInitialRead(current => void run('正在读取服务器配置…', async () => {
+    await readOnOpen(current, () => load())
+  }), available)
   const update = (kind: Kind, key: string, value: string) => {
     if (!draft) return
     reset()
@@ -157,7 +156,10 @@ export function ServerWorkspace({ target, label, changed, onShare }: Props) {
           {listing?.names.map(name => <option key={name} value={name}>{name}</option>)}
         </select>
         <button className="la-filter" data-server="new" disabled={!!busy || !listing} onClick={() => void run('新建…', () => open(''))}><Plus />新建</button>
-        <button className="la-filter" disabled={!!busy} onClick={() => void run('正在重读…', () => load(selection))}><RefreshCw />重读</button>
+        <button className="la-filter" disabled={!!busy} onClick={() => {
+          cancelInitialRead()
+          void run('正在重读…', () => load(selection))
+        }}><RefreshCw />重读</button>
         {last && <button className="la-filter" data-server="undo" disabled={!!busy} onClick={() => { reset(); setUndo(!undo) }}><RotateCcw />{last.pending ? '恢复中断变更' : '撤销上次变更'}</button>}
       </div> : <p className="caution">请先切换到本库受管且健康的完整或去重冻结版。Steam 原版和薄版本无法编辑。</p>}
       {available && <small>密码、账号、令牌和未知字段保留在原文件。原始备份可能含机密，请妥善保管。切换或重读配置会放弃未保存的编辑。</small>}

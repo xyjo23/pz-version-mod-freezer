@@ -1,5 +1,8 @@
+import { diagnosticSummary } from './diagnostic-summary'
+import { assertSegment, checkedDirectory } from './incremental-files'
+import { recoveryIndex, volumeCapacity, worldProtection } from './library-health'
 import { promises as fs } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, shell } from 'electron'
 import { createRuntimeSettings } from './runtime-settings'
@@ -8,6 +11,10 @@ import { launcherRendering } from './launcher-rendering'
 import { version } from '../../package.json'
 import { createLauncherUpdate } from './launcher-update'
 import { createGameOverlay } from './game-overlay'
+import { createBackupSpace } from './backup-space'
+import { exitBackups } from './exit-backup'
+import { createInterruptedMaintenance } from './interrupted-maintenance'
+import { previewSaveZipImport, applySaveZipImport } from './save-center'
 import { createTaskCenter } from './task-center'
 import { createExperimentalAgents } from './experimental-agents'
 import { createZombieBuddy } from './zombiebuddy-service'
@@ -26,19 +33,20 @@ import { createWorldLibrary } from './world-library'
 import { createWorldSnapshots } from './world-snapshots'
 import { createPersonalBackup } from './personal-backup'
 import { createModRepair } from './mod-repair'
-import { fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, exportSelectedZip, isVaultTaskActive, preservation } from './preservation-service'
+import { resolveTarget, fullTarget, checkGameStopped, assertNoThinReferences, refreshModCount, exclusiveTask, backupSelectedSave, exportSelectedZip, isVaultTaskActive, preservation } from './preservation-service'
 
 import { createLaunchGuard } from './launch-guard-service'
-import { isSessionRunning, listGameSessions } from './game-session'
+import { isSessionRunning, listGameSessions, onSessionChange } from './game-session'
 import { createFieldReview } from './field-review'
 import { analyzeCompatibility } from './compatibility-service'
 import { analyzeIntegrity } from './integrity-service'
 import { executeMigration, previewMigration } from './migration-service'
+import { invalidateMigrationPreviews } from './migration-confirmation'
 import { loadModCenter } from './mod-center-service'
 import { applyModLoadout, applyModProfile, compareModProfile, createModProfile, exportModProfile, importModProfile, listModProfiles, previewModLoadout, undoModProfile } from './mod-profile-service'
 import { createSharePackage, inspectSharePackage, installSharePackage } from './share-package-service'
 import { detectSteamInstallation, validateSteamGame, workshopLocations } from './steam-service'
-import { activateSteam, activateVersion, chooseManagerRoot, getSnapshot, importVersion, listCurrentMods, listVersions, listVersionsReadOnly, openLogs } from './vault-service'
+import { onFrozenLaunch, activateSteam, activateVersion, chooseManagerRoot, getSnapshot, importVersion, listCurrentMods, listVersions, listVersionsReadOnly, openLogs } from './vault-service'
 
 declare const __NEXUS_APPLICATION__: string | null
 
@@ -67,7 +75,7 @@ const createWindow = (onClose: () => void): void => {
   mainWindow.on('close', event => {
     if (!isVaultTaskActive()) {
       if (isSessionRunning() && mainWindow && dialog.showMessageBoxSync(mainWindow, {
-        type: 'warning', title: '会话仍在监控中', message: '关闭启动器会停止本次会话监控，游戏会继续运行。',
+        type: 'warning', title: '会话仍在监控中', message: '关闭启动器会停止本次会话监控，游戏会继续运行。本次退出将无法自动备份。',
         buttons: ['保持监控', '退出启动器'], defaultId: 0, cancelId: 0
       }) !== 1) event.preventDefault()
       return
@@ -185,6 +193,65 @@ app.whenReady().then(() => {
   })
   const tasks = createTaskCenter(base, downloads)
   const snapshots = createWorldSnapshots({ base, managerRoot, versions: listVersionsReadOnly, check: checkGameStopped })
+  const maintenance = createInterruptedMaintenance({ base, managerRoot, versions: listVersionsReadOnly, check: checkGameStopped })
+  ipcMain.handle('interrupted:scan', () => exclusiveTask(() =>
+    tasks.run('storage', '排查未完成的版本操作', () => maintenance.scan())))
+  ipcMain.handle('interrupted:apply', (_, token, confirmed) => exclusiveTask(() =>
+    tasks.run('storage', '恢复中断操作', () => maintenance.apply(token, confirmed === true))))
+  const storage = createBackupSpace({ base, managerRoot, check: checkGameStopped, snapshots, trash: folder => shell.trashItem(folder) })
+  ipcMain.handle('care:space', () => exclusiveTask(() => tasks.scanSpace(control => storage.scan(control))))
+  ipcMain.handle('care:recycle', (_, token, id, confirmed) => exclusiveTask(() =>
+    tasks.run('storage', '核对并移入回收站', () => storage.recycle(token, id, confirmed === true))))
+  const auto = exitBackups({
+    base, check: checkGameStopped, resolve: async root => (await resolveTarget(root)).saves,
+    run: work => exclusiveTask(async () => (await tasks.run('preservation', '退出自动备份', async () => ({ message: await work() }))).message)
+  })
+  onFrozenLaunch(auto.prepare)
+  onSessionChange(() => {
+    try { mainWindow?.webContents.send('care:sessionChanged') } catch { /* window closed */ }
+  })
+  const diagnostic = async (id: string) => {
+    const row = (await listGameSessions(join(base, 'game-sessions'))).find(item => item.id === id)
+    if (!row) throw Error('会话已过期，请刷新记录。')
+    return diagnosticSummary(version, row, await tasks.list())
+  }
+  ipcMain.handle('care:diagnostic', (_, id) => diagnostic(id))
+  ipcMain.handle('care:saveDiagnostic', async (_, id, preview) => {
+    const summary = await diagnostic(id)
+    if (summary !== preview) throw Error('会话或任务状态已变化，请重新预览后再保存。')
+    const chosen = await dialog.showSaveDialog({ title: '另存诊断摘要，不会上传或覆盖原文件',
+      defaultPath: 'PZ-Vault-diagnostic.txt', filters: [{ name: '诊断摘要', extensions: ['txt'] }] })
+    if (chosen.canceled || !chosen.filePath) return false
+    const file = chosen.filePath
+    if (!/\.txt$/i.test(file)) throw Error('请使用新的 .txt 文件名。')
+    assertSegment(basename(file))
+    await checkedDirectory(dirname(file))
+    try { await fs.writeFile(file, summary, { flag: 'wx', flush: true }) }
+    catch { throw Error('未能保存，请选择可写位置和未占用的文件名。') }
+    return true
+  })
+  ipcMain.handle('care:overview', () => exclusiveTask(() =>
+    recoveryIndex(managerRoot, () => snapshots.interruptions(), () => tasks.list())))
+  ipcMain.handle('care:capacity', async () => volumeCapacity(await managerRoot()))
+  ipcMain.handle('care:protection', async (_, target, id) => {
+    if (typeof target !== 'string' || typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw Error('存档标识无效。')
+    return worldProtection(await listVersionsReadOnly(), base, target, id, (await auto.policy()).enabled)
+  })
+  ipcMain.handle('care:policy', () => auto.policy())
+  ipcMain.handle('care:configure', (_, value) => exclusiveTask(() => auto.configure(value)))
+  ipcMain.handle('care:previewZip', (_, target) => exclusiveTask(async () => {
+    await checkGameStopped()
+    const result = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: '单世界 ZIP', extensions: ['zip'] }] })
+    if (result.canceled || !result.filePaths[0]) return null
+    const { saves } = await resolveTarget(target)
+    return tasks.run('preservation', '检查世界 ZIP', control => previewSaveZipImport(saves, result.filePaths[0], control.progress))
+  }))
+  ipcMain.handle('care:importZip', (_, target, token, confirmed) => exclusiveTask(async () => {
+    if (confirmed !== true) throw new Error('请确认导入新副本。')
+    await checkGameStopped()
+    const { saves } = await resolveTarget(target)
+    return tasks.run('preservation', '导入世界副本', control => applySaveZipImport(saves, token, checkGameStopped, control.progress))
+  }))
   const personalBackup = createPersonalBackup({
     base, managerRoot, snapshots, versions: listVersionsReadOnly, check: checkGameStopped,
     pick: async action => {
@@ -308,14 +375,18 @@ app.whenReady().then(() => {
   ipcMain.handle('downloads:workshop', (_, all) => downloads.workshop(all === true))
   ipcMain.handle('downloads:workshopUpdates', (_, ids) => downloads.workshopUpdates(ids))
   ipcMain.handle('downloads:workshopRefresh', (_, id) => downloads.workshopRefresh(id))
-  ipcMain.handle('downloads:workshopBrowse', (_, options) => downloads.workshopBrowse(options))
+  ipcMain.handle('downloads:workshopBrowse', (_, options, requestId) => downloads.workshopBrowse(options, requestId))
+  ipcMain.handle('downloads:cancelWorkshopBrowse', (_, requestId) => downloads.cancelWorkshopBrowse(requestId))
   ipcMain.handle('downloads:workshopCover', (_, id) => downloads.workshopCover(id))
   ipcMain.handle('downloads:workshopRequired', (_, id) => downloads.workshopRequired(id))
   ipcMain.handle('downloads:nexusStatus', () => downloads.nexusStatus())
   ipcMain.handle('downloads:nexusSsoStatus', () => downloads.nexusSsoStatus())
   ipcMain.handle('downloads:connectNexusSso', () => downloads.connectNexusSso())
   ipcMain.handle('downloads:cancelNexusSso', () => downloads.cancelNexusSso())
+  ipcMain.handle('downloads:openNexusKeys', () => downloads.openNexusKeys())
   ipcMain.handle('downloads:connectNexus', (_, key) => downloads.connectNexus(key))
+  ipcMain.handle('downloads:recheckNexus', () => downloads.recheckNexus())
+  ipcMain.handle('downloads:cancelNexusCheck', () => downloads.cancelNexusCheck())
   ipcMain.handle('downloads:disconnectNexus', () => downloads.disconnectNexus())
   ipcMain.handle('downloads:nexusLink', (_, expectedEntryId) => downloads.nexusLink(expectedEntryId))
   ipcMain.handle('downloads:nexusPackage', (_, id, gameVersion) => exclusiveTask(() => downloads.nexusPackage(id, gameVersion)))
@@ -345,12 +416,20 @@ app.whenReady().then(() => {
   ipcMain.handle('downloads:importZip', () => exclusiveTask(downloads.importZip))
   ipcMain.handle('downloads:control', (_, id, command) => downloads.control(id, command))
   ipcMain.handle('packages:inspect', (_, target, id) => exclusiveTask(() => packages.inspect(target, id)))
+  ipcMain.handle('packages:selection', (_, token, ids) => packages.selection(token, ids))
   ipcMain.handle('packages:dependencies', (_, target, token) => exclusiveTask(() => packages.dependencies(target, token)))
   ipcMain.handle('packages:install', (_, target, token, ids, trusted) => exclusiveTask(() => tasks.run('mod', '安装 MOD 包', () => packages.install(target, token, ids, trusted === true))))
   ipcMain.handle('packages:installed', (_, target) => packages.installed(target))
   ipcMain.handle('packages:change', (_, target, id, action) => exclusiveTask(() => tasks.run('mod', '变更已安装 MOD', () => packages.change(target, id, action))))
   ipcMain.handle('preservation:exportSaveZip', (_, target, saveId) => exportSelectedZip(target, saveId, {
     base,
+    confirm: async (detail, compatible) => {
+      const { response } = await dialog.showMessageBox({
+        type: 'warning', title: '核对世界 ZIP', message: '请选择存档导出方式', detail,
+        buttons: compatible ? ['取消', '完整留存', '导出回导副本'] : ['取消', '完整留存'], defaultId: 0, cancelId: 0
+      })
+      return response === 1 ? 'full' : response === 2 && compatible ? 'portable' : null
+    },
     pick: async defaultPath => {
       const chosen = await dialog.showSaveDialog({
         title: '导出单个世界，现有文件不会被覆盖', defaultPath, filters: [{ name: '世界存档 ZIP', extensions: ['zip'] }]
@@ -364,6 +443,8 @@ app.whenReady().then(() => {
   }
   for (const [name, action] of Object.entries(preservation)) {
     ipcMain.handle('preservation:' + name, (_event, ...args) => {
+      if (name === 'backupSave') return tasks.run('preservation', protection[name], control =>
+        backupSelectedSave(args[0], args[1], control.progress))
       const invoke = () => Reflect.apply(action, undefined, args)
       return protection[name] ? tasks.run('preservation', protection[name], invoke) : invoke()
     })
@@ -424,7 +505,11 @@ app.whenReady().then(() => {
     if (!managerRoot) throw new Error('请先选择版本管理目录。')
     return tasks.migrate(request, managerRoot, control => executeMigration(request, control))
   }))
-  ipcMain.handle('vault:choose-root', () => exclusiveTask(chooseManagerRoot))
+  ipcMain.handle('vault:choose-root', () => exclusiveTask(async () => {
+    invalidateMigrationPreviews()
+    try { return await chooseManagerRoot() }
+    finally { invalidateMigrationPreviews() }
+  }))
   ipcMain.handle('vault:open-logs', openLogs)
   ipcMain.handle('window:minimize', () => mainWindow?.minimize())
   ipcMain.handle('window:toggle-maximize', () =>

@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { assertPathWithin, atomicWriteFileIfChanged, atomicWriteJsonIfChanged, isPathWithin } from './safe-write'
+import { assertPathWithin, atomicWriteFileIfChanged, atomicWriteJsonIfChanged, isPathWithin, transactJson } from './safe-write'
 
 const fixtureRoot = (): string => path.join(os.tmpdir(), `pz-vault-safe-write-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`)
 
@@ -96,4 +96,43 @@ test('a stale rollback file is recovered before the next write', async () => {
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
+})
+
+test('serialized JSON transactions merge updates and refuse stale writes from outside the queue', async () => {
+  const root = fixtureRoot()
+  const target = path.join(root, 'registry.json')
+  try {
+    const ids = Array.from({ length: 24 }, (_, index) => index)
+    await Promise.all(ids.map(id => transactJson(target, async raw => {
+      const rows = JSON.parse(raw ?? '[]')
+      return { result: null, next: [...rows, id] }
+    })))
+    assert.deepEqual(JSON.parse(await fs.readFile(target, 'utf8')), ids)
+    await assert.rejects(transactJson(target, async () => {
+      await fs.writeFile(target, '[999]')
+      return { result: null, next: [] }
+    }), /发生变化/)
+    assert.equal(await fs.readFile(target, 'utf8'), '[999]')
+  } finally { await fs.rm(root, { recursive: true, force: true }) }
+})
+
+test('JSON reads distinguish missing, interrupted and corrupt files without destroying a rollback', async () => {
+  const root = fixtureRoot()
+  const target = path.join(root, 'registry.json')
+  const rollback = target + '.pzvault-rollback'
+  const read = (readOnly: boolean) => transactJson(target, async raw => ({ result: raw === null ? null : JSON.parse(raw) }), readOnly)
+  try {
+    await fs.mkdir(root)
+    assert.equal(await read(true), null)
+    await fs.writeFile(rollback, '[1]')
+    assert.deepEqual(await read(true), [1])
+    assert(!existsSync(target) && existsSync(rollback))
+    await fs.writeFile(target, '{')
+    await assert.rejects(read(false), SyntaxError)
+    assert.equal(await fs.readFile(target, 'utf8'), '{')
+    assert.equal(await fs.readFile(rollback, 'utf8'), '[1]')
+    await fs.unlink(target)
+    assert.deepEqual(await read(false), [1])
+    assert(existsSync(target) && !existsSync(rollback))
+  } finally { await fs.rm(root, { recursive: true, force: true }) }
 })

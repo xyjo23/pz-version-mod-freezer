@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { DownloadTask } from '../../shared/mod-download'
+import type { DownloadEntry, DownloadTask } from '../../shared/mod-download'
+import { watchWorkshop } from './workshop-tracker'
 import { clearQueueFilter, estimatedTime, filterQueue, retryCandidates, sampleTransfer } from './download-queue'
 
 const task = (id: string, extra: Partial<DownloadTask> = {}): DownloadTask => ({
@@ -53,4 +54,61 @@ test('速度按相同传输的有效时间和字节增量计算，切换、回�
   assert.equal(estimatedTime(65, 1), '约剩 2 分钟')
   assert.equal(estimatedTime(3780, 1), '约剩 1 小时 3 分钟')
   assert.equal(estimatedTime(500, 0), '')
+})
+
+test('工坊跟踪 595 秒发起、660 秒才回包，600 秒独立停止，成功和错误都不得更新', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] })
+  for (const success of [true, false]) {
+    const events: string[] = []
+    const start = Date.now()
+    const watch = watchWorkshop({
+      id: 'test', until: start + 600_000,
+      refresh: async id => {
+        if (Date.now() - start >= 595_000) {
+          await new Promise(resolve => setTimeout(resolve, 65_000))
+          if (!success) throw new Error('delayed')
+        }
+        return { id } as DownloadEntry
+      },
+      update: () => events.push('update'),
+      failed: () => events.push('failed'),
+      expired: () => events.push('expired'),
+      pending: busy => events.push(busy ? 'busy' : 'idle')
+    })
+    await Promise.resolve()
+    assert.deepEqual(events, ['busy', 'update', 'idle'])
+    t.mock.timers.tick(595_000)
+    assert.equal(events.at(-1), 'busy')
+    t.mock.timers.tick(5000)
+    assert.equal(events.at(-1), 'expired')
+    t.mock.timers.tick(60_000)
+    await new Promise(resolve => setImmediate(resolve))
+    await watch.check()
+    assert.deepEqual(events.slice(3), ['busy', 'expired'])
+    watch.dispose()
+  }
+})
+
+test('切页重开同一项目后旧跟踪失效，焦点复查不并发，时钟越过截止后忽略先返回的回包', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] })
+  const events: string[] = []
+  const start = Date.now()
+  const watchers = [1, 2].map(generation => watchWorkshop({
+    id: 'test', until: start + 600_000,
+    refresh: async id => {
+      events.push('read' + generation)
+      return { id } as DownloadEntry
+    },
+    update: () => events.push('update' + generation),
+    failed: () => events.push('fail' + generation),
+    expired: () => events.push('expire' + generation),
+    pending: () => undefined
+  }))
+  watchers[0].dispose()
+  void watchers[1].check()
+  await Promise.resolve()
+  const pending = watchers[1].check()
+  t.mock.timers.setTime(start + 650_000)
+  await pending
+  assert.deepEqual(events, ['read1', 'read2', 'update2', 'read2', 'expire2'])
 })

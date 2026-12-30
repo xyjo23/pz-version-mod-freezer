@@ -23,7 +23,8 @@ const graphics = process.argv.includes('--graphics')
 const personalBackup = process.argv.includes('--personal-backup')
 const cancelGuard = process.argv.includes('--cancel-guard')
 const saveZip = process.argv.includes('--save-zip')
-if ((welcome || cancelGuard || personalBackup || saveZip || graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
+const interrupted = process.argv.includes('--interrupted')
+if ((interrupted || welcome || cancelGuard || personalBackup || saveZip || graphics || sessionLoads) && (process.argv.includes('--public') || process.argv.includes('--workshop'))) {
   throw new Error('Session history smoke must run in isolation')
 }
 const qa = path.join(base, '.qa', version)
@@ -98,7 +99,7 @@ app.on('browser-window-created', (_, window) => {
   // Test a fully configured, loaded preview without showing it on the desktop.
   window.show = () => {}
   window.focus = () => {}
-  if (welcome || cancelGuard || sessionLoads || graphics || personalBackup || saveZip) {
+  if (interrupted || welcome || cancelGuard || sessionLoads || graphics || personalBackup || saveZip) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.session.webRequest.onBeforeRequest((request, callback) => {
       callback({ cancel: !/^(file|data|blob|devtools):/.test(request.url) })
@@ -177,6 +178,39 @@ const packageSmoke = async () => {
   assert.equal(fs.readFileSync(baseline, 'utf8'), csv)
   await capture('download-plan')
   await click('[data-download=trust]')
+  if (interrupted) {
+    const marker = path.join(target, 'reports', 'mod-packages', 'pending.json')
+    const unlink = fs.promises.unlink
+    let failed = false
+    fs.promises.unlink = async file => {
+      if (file === marker) { failed = true; throw new Error('fixture interruption') }
+      await unlink(file)
+    }
+    try {
+      await click('[data-download=apply]')
+      await until("document.body.innerText.includes('待处理标记无法清除')")
+      assert.ok(failed && fs.existsSync(marker))
+    } finally { fs.promises.unlink = unlink }
+    const installed = fs.readFileSync(baseline, 'utf8')
+    assert.notEqual(installed, csv)
+    await click('[data-nav=maintenance]')
+    await click('[data-utility=care]')
+    await click('[data-care=scan]')
+    await click('[data-care=entry] button')
+    await until("!!document.querySelector('.care .pv-plan .pv-primary:disabled')")
+    await js("document.querySelector('.care .pv-plan').scrollIntoView({block:'center'})")
+    await capture('interrupted')
+    await click('.care .pv-ack input')
+    await click('.care .pv-plan .pv-primary')
+    await until("!!document.querySelector('[data-care=clear]')")
+    assert.equal(fs.existsSync(marker), false)
+    assert.equal(fs.readFileSync(baseline, 'utf8'), installed)
+    assert.equal((await managed())[0].modId, 'QA_Local_Package')
+    assert.equal(fs.readFileSync(player, 'utf8'), 'original')
+    assert.ok(!win.isVisible())
+    console.log('INTERRUPTED_PACKAGED_PASS', JSON.stringify({ version, root, ledgerRetained: true }))
+    return
+  }
   await click('[data-download=apply]')
   await until("!!document.querySelector('[data-download=uninstall]:enabled')")
   assert.ok(await js("!!document.querySelector('[data-download=installed][aria-pressed=true]')"))
@@ -289,6 +323,7 @@ const run = async () => {
   }
   await until("!document.querySelector('.welcome-guide')")
   assert.ok(await js("typeof window.vault.runAction === 'undefined' && typeof window.vault.guard.launch === 'function'"))
+  if (interrupted) return packageSmoke()
   if (cancelGuard) {
     // Hold one real guard I/O request. The inert marker also prevents a
     // launch if cancellation fails. No renderer or IPC handlers are mocked.
@@ -343,6 +378,7 @@ const run = async () => {
     assert.ok(!win.isVisible())
     const file = path.join(root, 'World 另存.zip')
     const originalPicker = dialog.showSaveDialog
+    const originalOpen = dialog.showOpenDialog
     let calls = 0
     try {
       dialog.showSaveDialog = async options => {
@@ -368,8 +404,54 @@ const run = async () => {
       assert.equal(digest(), hash)
       assert.equal(fs.readFileSync(player, 'utf8'), 'original')
       assert.ok(!win.isVisible())
-      console.log('SAVE_ZIP_PACKAGED_PASS', JSON.stringify({ version, root, hash, cancelled: true, noOverwrite: true }))
-    } finally { dialog.showSaveDialog = originalPicker }
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
+      await click('[data-care=zip]')
+      await until("!!document.querySelector('[data-care=import]:disabled')")
+      assert.equal(fs.existsSync(world + '_imported'), false)
+      await js("document.querySelector('[data-care=zip-preview]').scrollIntoView({block:'center'})")
+      await capture('zip-preview')
+      await click('[data-care=zip-preview] input')
+      await click('[data-care=import]')
+      await success()
+      assert.equal(fs.readFileSync(path.join(world + '_imported', 'players.db'), 'utf8'), 'original')
+      assert.equal(fs.readFileSync(player, 'utf8'), 'original')
+      for (let i = 1; i <= 2; i++) {
+        await click('.pv-columns article:first-child .pv-primary')
+        await until("document.querySelectorAll('.pv-backup').length === " + i)
+      }
+      await click('[data-utility=care]')
+      await click('[data-care=scan]')
+      await until("!!document.querySelector('[data-care=clear]')")
+      const pending = path.join(donor, 'reports','mod-packages','pending.json')
+      write(pending, '{}')
+      await click('[data-care=scan]')
+      await until("!!document.querySelector('[data-care=entry]')")
+      assert.equal(await js("document.querySelector('[data-care=entry] button') === null"), true)
+      assert.equal(fs.readFileSync(pending, 'utf8'), '{}')
+      assert.ok(await js("document.querySelector('[data-care=entry]').innerText.includes('记录不完整')"))
+      await click('[data-care=space]')
+      await click('[data-care=preview]')
+      await until("!!document.querySelector('[data-care=recycle]:disabled')")
+      await click('[data-care=ack]')
+      await until("!!document.querySelector('[data-care=recycle]:enabled')")
+      await capture('maintenance-tools')
+      await js("document.querySelector('.care-summary').scrollIntoView({block:'start'})")
+      await capture('backup-space')
+      await click('[data-care=cancel]')
+      assert.equal(fs.readdirSync(path.join(root,'save-backups')).length, 2)
+      await click('[aria-label="设置"]')
+      await until("document.querySelector('[data-care=toggle]')?.getAttribute('aria-checked') === 'false'")
+      await click('[data-care=toggle]')
+      await until("document.querySelector('[data-care=toggle]')?.getAttribute('aria-checked') === 'true'")
+      await js("const input = document.querySelector('[data-care=keep]'); input.value='3'; input.dispatchEvent(new Event('change',{bubbles:true}))")
+      await until("document.querySelector('[data-care=keep]:enabled')?.value === '3'")
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(user,'exit-backup.json'),'utf8')), {enabled:true,keep:3})
+      await js("document.querySelector('[data-care=keep]').scrollIntoView({block:'center'})")
+      await capture('exit-settings')
+      assert.ok(!win.isVisible())
+      console.log('SAVE_ZIP_PACKAGED_PASS', JSON.stringify({ version, root, hash, cancelled: true, noOverwrite: true,
+        importedCopy: true, manualReview: true, protectLatest: true, autoSettings: true }))
+    } finally { dialog.showSaveDialog = originalPicker; dialog.showOpenDialog = originalOpen }
     return
   }
   if (personalBackup) {

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.49.0 - 2026-12-30
+
+- See [Windows downloads and upgrade notes](RELEASE_NOTES_0.49.0.md).
+- Refresh migration space estimates after source changes while preserving independent confirmation checks.
+- Fix native B42 world ZIP round trips by detecting the two dictionary dumps, disclosing skipped files and preserving the binary dictionary. Offer complete archival exports separately.
+- Keep the launcher usable when preference storage fails, serialize version registration and bind migration confirmation to its original source, destination and plan.
+- Protect Unicode world names, identify interrupted save switches, verify new copies before rotating old ones and show exit backup coverage per world.
+- Restore Ctrl+K, add direct maintenance navigation and library filters, improve radar contrast and reduce large MOD workbench redraws.
+- Make Workshop retries cancellable, enforce the download tracking deadline and surface same-package dependency cycles before installation.
+- Add a current-library interruption overview, low-space reminders, cancellable backup statistics and local diagnostic summaries. Warn about a possible first-launch MOD list reset on 42.23.
+- See [local regression results](docs/qa/QA_049_REMEDIATION.md).
+
+## 0.49.0-preview.1 - 2026-12-29
+
+- Require matching save directory identities for whole-world replacement and validate the exact target before undoing a switch.
+- Recover interrupted managed MOD, ZombieBuddy and thin maintenance operations with independent local evidence and explicit confirmation.
+- Add optional exit backups with verified per-world retention, single-world ZIP import to a new copy, and a backup space view with guarded recycling.
+- Reuse the worker pool within one inspection, bound concurrent discovery, and retain independent launch rechecks.
+- Add Nexus personal key management and cancellable account revalidation. Keep application SSO disabled pending approval.
+- See [Windows preview verification](docs/qa/QA_049_PREVIEW.md).
+
 ## 0.48.0 - 2026-12-25
 
 - Add skippable first-run guidance with four routes, Steam detection, library selection and explicit save protection preferences. Returning users can reopen the guide from Help.

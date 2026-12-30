@@ -1,3 +1,4 @@
+import { settingsStore } from './preferences'
 import { Download, FlaskConical, Puzzle, RefreshCw, ShieldCheck, Zap } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Release } from '../../shared/launcher-update'
@@ -9,7 +10,7 @@ const explain = (error: unknown) => String(error instanceof Error ? error.messag
 
 export function useUpdates() {
   const [release, setRelease] = useState<Release>()
-  const [automatic, setAutomatic] = useState(() => localStorage.getItem('vault-auto-update') === 'true')
+  const [automatic, setAutomatic] = useState(() => settingsStore.getItem('vault-auto-update') === 'true')
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('')
   const waiting = useRef(false)
@@ -55,7 +56,7 @@ export function useUpdates() {
     return () => { controller.abort(); window.clearTimeout(start); window.clearInterval(interval) }
   }, [automatic])
   return { automatic, release, busy, message, run, toggle: () => {
-    localStorage.setItem('vault-auto-update', String(!automatic))
+    settingsStore.setItem('vault-auto-update', String(!automatic))
     if (automatic) schedule.current?.abort()
     setAutomatic(!automatic)
   } }

@@ -58,7 +58,7 @@ const main = async (): Promise<void> => {
     })}`)
     if (!preview.canRun) throw new Error(`Preview blocked: ${preview.warnings.join(' | ')}`)
 
-    const migration = await executeMigration(request)
+    const migration = await executeMigration({ ...request, confirmationToken: preview.confirmationToken! })
     console.log(`E2E_MIGRATION=${JSON.stringify(migration)}`)
     if (!migration.ok) throw new Error(migration.output)
   }

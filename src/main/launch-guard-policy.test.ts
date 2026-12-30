@@ -3,7 +3,10 @@ import test, { type TestContext } from 'node:test'
 
 import type { LaunchGuardFinding, LaunchGuardReport, ScanStatus } from '../shared/launch-guard'
 import type { CompatibilityContext, CompatibilityIssue, IntegrityFinding } from '../shared/types'
-import { collectGuardFindings, createGuard } from './launch-guard-policy'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { collectGuardFindings, createGuard, defaultListWarning } from './launch-guard-policy'
 import { assertScanActive, assertScanDrained, bindScanProgress, isScanDraining, mapScanReads, scanCounts, scanProgress, trackScanDrain } from './scan-activity'
 
 const context: CompatibilityContext = {
@@ -15,6 +18,24 @@ const issue: CompatibilityIssue = {
 }
 const damaged: IntegrityFinding = { ...issue, category: 'game', title: '文件损坏' }
 const finding: LaunchGuardFinding = { ...issue, severity: 'unknown' }
+test('42.23 warns only about an enabled, uninitialised default list and never writes the marker', async t => {
+  const cache = await fs.mkdtemp(path.join(os.tmpdir(), 'pz-cache-check-'))
+  t.after(async () => { await fs.rm(cache, { recursive: true, force: true }) })
+  const mods = path.join(cache, 'mods')
+  const file = path.join(mods, 'default.txt')
+  await fs.mkdir(mods)
+  await fs.writeFile(file, 'VERSION = 1,\nmods\n{\n}\nmaps\n{\n}\n')
+  assert.equal(await defaultListWarning(cache, '42.23.0'), undefined)
+  const text = 'VERSION = 1,\nmods\n{\n\tmod = \\Oak49,\n}\nmaps\n{\n}\n'
+  await fs.writeFile(file, text)
+  assert.equal(await defaultListWarning(cache, '41.78.16'), undefined)
+  assert.equal((await defaultListWarning(cache, '42.23.0'))?.severity, 'warning')
+  assert.deepEqual(await fs.readdir(mods), ['default.txt'])
+  assert.equal(await fs.readFile(file, 'utf8'), text)
+  await fs.writeFile(path.join(mods, 'reset-mods-42_00.txt'), 'test')
+  assert.equal(await defaultListWarning(cache, '42.23.0'), undefined)
+})
+
 test('warns only for the selected Crossed save with an actual no-sound switch', () => {
   const check = (modIds: string[], args: string[], kind: 'save' | 'server' = 'save') =>
     collectGuardFindings({ findings: [] }, { analysisContext: { ...context, kind, modIds }, issues: [] }, [], args)

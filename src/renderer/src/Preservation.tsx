@@ -1,16 +1,47 @@
 import { Archive, Check, ChevronRight, FileArchive, FolderOpen, History, LoaderCircle, RefreshCw, RotateCcw, Search, ShieldCheck } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FreezeVersionSummary } from '../../shared/types'
+import type { VaultJob } from '../../shared/task-center'
 import type { SaveCenter, SaveRestorePreview, RestoreMode } from '../../shared/save-center'
 import type { IncrementalPreview, IncrementalReceipt } from '../../shared/incremental'
 import { chooseSave } from './world-home'
+import { JobMeter } from './TaskCenter'
 import './preservation.css'
 
 type Common = { target: string; label: string; changed: () => Promise<void> }
 const size = (bytes: number) => bytes < 1024 ? bytes + ' B' : bytes < 1048576 ? Math.ceil(bytes / 1024) + ' KiB' : (bytes / 1048576).toFixed(1) + ' MiB'
 const date = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
-const backupKind = { migration: '迁移快照', manual: '手动备份', safety: '恢复前备份', legacy: '旧版压缩包' }
+const backupKind = { auto: '退出自动备份', migration: '迁移快照', manual: '手动备份', safety: '恢复前备份', legacy: '旧版压缩包' }
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+
+// Keyed workspaces only need one automatic read. A quick tab switch or
+// an explicit user action must supersede the pending read, never the reverse.
+export function useInitialRead(read: (current: () => boolean) => void, enabled = true) {
+  const timer = useRef<number | undefined>(undefined)
+  const cancel = () => {
+    window.clearTimeout(timer.current)
+    timer.current = undefined
+  }
+  useLayoutEffect(() => {
+    if (!enabled) return
+    let active = true
+    timer.current = window.setTimeout(() => { timer.current = undefined; read(() => active) }, 120)
+    return () => { active = false; cancel() }
+  }, [enabled])
+  return cancel
+}
+
+// Limited to initial read-only lookups. Do not retry actions or confirmations.
+export async function readOnOpen<T>(current: () => boolean, read: () => Promise<T>): Promise<T | undefined> {
+  for (const delay of [0, 250, 500]) {
+    if (delay) await new Promise(resolve => window.setTimeout(resolve, delay))
+    if (!current()) return
+    try { return await read() }
+    catch (error) {
+      if (delay === 500 || !errorText(error).includes('已有操作正在执行')) throw error
+    }
+  }
+}
 
 export function useOperation() {
   const [busy, setBusy] = useState('')
@@ -42,7 +73,8 @@ function Filter({ label, value, update }: { label: string; value: string; update
   return <label className="pv-search"><Search /><input type="search" aria-label={label} value={value} placeholder={label} onChange={e => update(e.target.value)} /></label>
 }
 
-export function SaveWorkspace({ target, label, changed, cache, legacy, scope, initialSaveId, select, route }: Common & {
+export function SaveWorkspace({ target, label, changed, cache, legacy, scope, initialSaveId, select, route, progress }: Common & {
+  progress?: VaultJob
   cache?: string; legacy?: string; scope?: string; initialSaveId?: string; select(path?: string, saveId?: string): void
   route(view: 'mods' | 'analysis' | 'guard', path: string): void
 }) {
@@ -50,10 +82,12 @@ export function SaveWorkspace({ target, label, changed, cache, legacy, scope, in
   const [selection, setSelection] = useState<string>()
   const [filter, setFilter] = useState('')
   const [preview, setPreview] = useState<SaveRestorePreview>()
+  const [zip, setZip] = useState<import('../../shared/save-import').SaveZipImportPreview>()
   const [confirmed, setConfirmed] = useState(false)
   const { busy, run, status } = useOperation()
   const load = async (restored?: string) => {
     setPreview(undefined)
+    setZip(undefined)
     setCenter(undefined)
     const next = await window.vault.preservation.getSaves(target)
     setCenter(next)
@@ -64,28 +98,42 @@ export function SaveWorkspace({ target, label, changed, cache, legacy, scope, in
       select(copy?.contextPath, copy?.id)
     } else setSelection(old => chooseSave(next.saves, old, initialSaveId, scope))
   }
-  const refresh = () => run('正在读取存档和备份历史…', load)
-  useEffect(() => {
-    const timer = window.setTimeout(refresh, 0)
-    return () => window.clearTimeout(timer)
-  }, [target])
+  const [waiting, setWaiting] = useState(true)
+  const refresh = () => run('正在读取存档和备份历史…', load).finally(() => setWaiting(false))
+  const cancelInitialRead = useInitialRead(refresh)
+  const awaitingCenter = busy || waiting
 
   const current = center?.saves.find(s => s.id === selection)
   const backups = center?.backups.filter(s => [s.name, s.mode, backupKind[s.kind], s.note].join(' ').toLowerCase().includes(filter.trim().toLowerCase())) ?? []
-  const backup = () => run('正在复制单个存档并核对文件摘要，大型存档可能需要几分钟…', async () => {
+  const backup = () => run('正在扫描、复制并核对存档。任务中心显示进度，备份期间无法取消，请保持游戏关闭。', async () => {
     if (!current) throw new Error('请先选择要备份的存档。')
     const saved = await window.vault.preservation.backupSave(target, current.id)
     setFilter('')
     await load()
     return saved.message + '\n' + saved.path
   })
-  const exportZip = () => run('请选择新文件名，导出和校验期间请保持游戏关闭。可在任务中心查看进度。', async () => {
+  const exportZip = () => run('请选择新文件名。开始导出后无法取消，请保持游戏关闭。', async () => {
     if (!current) throw new Error('请先选择要导出的存档。')
     const result = await window.vault.preservation.exportSaveZip(target, current.id)
-    if (result) return result.message + '\n' + result.path
+    if (result && !result.canceled) return result.message + '\n' + result.path
+  })
+  const chooseZip = () => run('请选择可信的单世界 ZIP，正在检查存档结构和内容…', async () => {
+    setZip(undefined)
+    setPreview(undefined)
+    setConfirmed(false)
+    const plan = await window.vault.care.previewZip(target)
+    if (plan) setZip(plan)
+  })
+  const importZip = () => zip && confirmed && run('正在导入并核验副本…', async () => {
+    setZip(undefined)
+    const result = await window.vault.care.importZip(target, zip.token, true)
+    await load(result.path)
+    await changed()
+    return result.message + '\n' + result.path
   })
   const inspect = (id: string, mode: RestoreMode) => run('正在核对备份内容和目标差异…', async () => {
     setConfirmed(false)
+    setZip(undefined)
     setPreview(undefined)
     setPreview(await window.vault.preservation.previewRestore(target, id, mode))
   })
@@ -102,9 +150,23 @@ export function SaveWorkspace({ target, label, changed, cache, legacy, scope, in
 
   return <section className="preserve enter" data-panel="saves">
     <header><div><span className="eyebrow">SAVE ARCHIVE</span><h2>存档与恢复</h2><p>当前版本 · {label}</p></div>
-      <button className="secondary-button" disabled={busy} onClick={refresh}><RefreshCw />刷新</button></header>
+      <button className="secondary-button" disabled={busy} onClick={() => { cancelInitialRead(); void refresh() }}><RefreshCw />刷新</button></header>
     {status}
+    {busy && progress && <JobMeter job={progress} />}
+    {center?.interrupted?.map(item => <article key={item.backupId} className="pv-plan" data-save-interrupted>
+      <h3><History />整档替换中断 · {item.mode} / {item.name}</h3>
+      <p>{date(item.createdAt)} 的恢复前备份仍在。请先检查是否已有恢复副本。预览将重新核对备份文件，仅能恢复到新目录，原位置和暂存内容保持不动。</p>
+      <button className="pv-link" disabled={busy} onClick={() => inspect(item.backupId, 'copy')}>预览恢复前备份<ChevronRight /></button>
+    </article>)}
     {center?.warnings.map((warning, i) => <div className="pv-info risk" key={i}>{warning}</div>)}
+    {zip && <article className="pv-plan" data-care="zip-preview">
+      <h3><FileArchive />导入世界副本 · {zip.mode} / {zip.name}</h3>
+      <small>来源 ZIP</small><code>{zip.file}</code><small>新存档 · {zip.files} 个文件 · {size(zip.bytes)}</small><code>{zip.targetPath}</code>
+      {zip.warnings.map((note, i) => <p key={i}>{note}</p>)}
+      <label className="pv-ack"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />已确认压缩包来源和目标版本{zip.skipped?.length ? '，同意跳过上述字典辅助文件，保留原 ZIP' : ''}</label>
+      <div className="pv-actions"><button className="pv-primary" data-care="import" disabled={busy || !confirmed} onClick={importZip}>确认导入副本</button>
+      <button className="pv-link" onClick={() => setZip(undefined)}>取消</button></div>
+    </article>}
     {preview && <article className="pv-plan" data-preview={preview.mode}>
       <h3><ShieldCheck />{preview.mode === 'copy' ? '恢复为新副本' : '整档替换预览'}</h3>
       <code>{preview.targetPath}</code>
@@ -130,9 +192,10 @@ export function SaveWorkspace({ target, label, changed, cache, legacy, scope, in
         <div className="pv-actions">
           <button className="pv-primary" disabled={!current || busy} onClick={backup}><Archive />备份选中存档</button>
           <button className="pv-link" data-export-save-zip disabled={!current || busy} onClick={exportZip}><FileArchive />导出世界 ZIP</button>
+          {target !== 'Steam' && <button className="pv-link" data-care="zip" disabled={awaitingCenter} onClick={chooseZip}><FileArchive />导入世界 ZIP</button>}
         </div>
-        <p>请先退出游戏。备份历史支持恢复到受管冻结版。ZIP 仅含所选世界，不含游戏和 MOD 文件，需手动解压。存档可能包含个人信息，请妥善保管。</p>
-        <div className="pv-actions">{cache && <button className="pv-link" disabled={busy} onClick={() => open(cache + '\\Saves')}><FolderOpen />存档目录</button>}
+        <p>请先退出游戏。受管冻结版可导入单世界 ZIP 为新副本。导出时遇到 B42 字典辅助文件，可完整留存或选择排除它们的回导副本。ZIP 不含游戏和 MOD 文件，可能包含个人信息，请妥善保管。</p>
+        <div className="pv-actions">{cache && <button className="pv-link" disabled={awaitingCenter} onClick={() => open(cache + '\\Saves')}><FolderOpen />存档目录</button>}
           {center && <button className="pv-link" disabled={busy} onClick={() => open(center.backupRoot)}><FolderOpen />备份目录</button>}</div>
       </article>
       <article>
@@ -185,7 +248,7 @@ export function IncrementWorkspace({ target, label, changed, versions, workshop,
     // leave every MOD unchecked until the user explicitly selects one.
     setReadingHistory(true)
     if (project) setSource(project)
-    const timer = window.setTimeout(() => void scan(project).finally(() => setReadingHistory(false)), 0)
+    const timer = window.setTimeout(() => void scan(project).finally(() => setReadingHistory(false)), 120)
     return () => window.clearTimeout(timer)
   }, [valid, target, project])
   const last = plan?.last

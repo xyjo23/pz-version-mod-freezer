@@ -161,14 +161,15 @@ async function github(request: Request, query: string): Promise<Result[]> {
   return output.length ? output : [{ item: entry('GitHub', slug, '这个 Release 中没有匹配的 ZIP 附件。', page) }]
 }
 
-export async function findDownloads(source: DownloadSource, value: string, request: Request, steam: () => Promise<SteamLocations>, nexusKey?: string): Promise<Result[]> {
+export async function findDownloads(source: DownloadSource, value: string, request: Request, steam: () => Promise<SteamLocations>,
+  nexusKey?: string, sessionTag?: string): Promise<Result[]> {
   if (typeof value !== 'string' || value.length > 512 || /[\x00-\x1f]/.test(value)) throw new DownloadError('请输入有效查询。')
   const query = value.trim()
   if (source === 'GitHub') return github(request, query)
   if (source === 'Steam') return steamEntries(query, request, steam)
   if (source === 'Nexus') {
     if (/^nxm:/i.test(query)) throw new DownloadError('请使用专用的 NXM 导入按钮。')
-    return findNexusDownloads(query, request, nexusKey)
+    return findNexusDownloads(query, request, nexusKey, undefined, sessionTag)
   }
   throw new DownloadError('未知的 MOD 来源。')
 }

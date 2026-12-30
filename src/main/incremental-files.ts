@@ -45,7 +45,7 @@ export async function assertPackagesSettled(root: string, allowModRepair = false
   }
   const thin = path.join(root, 'metadata', 'thin-maintenance-pending.json')
   if (await checkedDirectory(path.dirname(thin), true) && await inspectPath(thin)) {
-    throw new Error('存在未完成的薄版维护，请核对维护备份。' + thin)
+    throw new Error('存在未完成的薄版维护，请到维护工具的「中断恢复与空间」核对维护备份。' + thin)
   }
   const repair = path.join(root, 'reports', 'game-repair')
   if (await checkedDirectory(repair, true) && await inspectPath(path.join(repair, 'pending.json'))) {
@@ -53,12 +53,12 @@ export async function assertPackagesSettled(root: string, allowModRepair = false
   }
   const zombie = path.join(root, 'reports', 'zombiebuddy')
   if (await checkedDirectory(zombie, true) && await inspectPath(path.join(zombie, 'pending.json'))) {
-    throw new Error('检测到未完成的 ZombieBuddy 事务，请核对原文件备份与操作记录。' + zombie)
+    throw new Error('检测到未完成的 ZombieBuddy 事务，请到维护工具的「中断恢复与空间」核对原文件备份与操作记录。' + zombie)
   }
   const directory = path.join(root, 'reports', 'mod-packages')
   const marker = path.join(directory, 'pending.json')
   if (await checkedDirectory(directory, true) && await inspectPath(marker)) {
-    throw new Error('检测到未完成的 MOD 事务，请核对备份与操作记录。' + marker)
+    throw new Error('检测到未完成的 MOD 事务，请到维护工具的「中断恢复与空间」核对备份与操作记录。' + marker)
   }
 }
 

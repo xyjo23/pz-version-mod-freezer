@@ -119,6 +119,16 @@ export const installBrowserPreviewApi = (): void => {
     thin: { scan: previewOnly, preview: previewOnly, apply: previewOnly },
     gameRepair: { preview: previewOnly, apply: previewOnly },
     dedup: { inspect: previewOnly, apply: previewOnly, recover: previewOnly, audit: previewOnly, collect: previewOnly },
+    care: {
+      onSessionChange: () => () => {},
+      diagnostic: previewOnly, saveDiagnostic: previewOnly,
+      overview: async () => ({ manager: '', hints: [], warnings: [], checked: 0 }),
+      capacity: async () => ({ manager: '', free: 0 }),
+      protection: async () => ({ enabled: false, covered: false, note: '仅预览' }),
+      previewZip: previewOnly, importZip: previewOnly, policy: async () => ({ enabled: false, keep: 5 }),
+      configure: previewOnly, space: previewOnly, recycle: previewOnly
+    },
+    interrupted: { scan: async () => [], apply: previewOnly },
     preservation: {
       getSaves: async () => ({
         saves: ['河畔镇', '物流中心', '森林营地'].map((name, i) => ({ id: String(i), name, mode: i === 1 ? 'Survivor' : 'Sandbox', modifiedAt: now })),
@@ -147,15 +157,18 @@ export const installBrowserPreviewApi = (): void => {
       workshopRefresh: previewOnly,
       workshopUpdates: previewOnly,
       workshopBrowse: previewOnly,
+      cancelWorkshopBrowse: previewOnly,
       workshopCover: previewOnly,
       workshopRequired: previewOnly,
       workshop: async () => [{ id: 'demoWorkshop', title: '河畔镇工具包', source: 'Steam', detail: '本机清单和 MOD 目录匹配', page: '', canDownload: false, workshopId: '1234567', workshopState: 'installed', modIds: ['RiversideTools'] }],
       nexusSsoStatus: async () => 'unavailable', connectNexusSso: previewOnly, cancelNexusSso: previewOnly,
       nexusStatus: async () => 'unconfigured', connectNexus: previewOnly, disconnectNexus: previewOnly, nexusLink: previewOnly,
+      openNexusKeys: previewOnly, recheckNexus: previewOnly, cancelNexusCheck: previewOnly,
       nexusPackage: previewOnly,
       search: async () => [], open: previewOnly, start: previewOnly, importZip: previewOnly, control: previewOnly, list: async () => [task]
     },
     packages: {
+      selection: async () => null,
       dependencies: previewOnly,
       installed: async () => [], install: previewOnly, change: previewOnly,
       inspect: async target => ({
@@ -214,7 +227,7 @@ export const installBrowserPreviewApi = (): void => {
       const hasLabel = Boolean(request.label?.trim())
       const steamFastLink = request.sourceType === 'Steam' && request.mode === 'FastLink'
       return {
-        canRun: hasLabel && !steamFastLink,
+        canRun: hasLabel && !steamFastLink, confirmationToken: hasLabel && !steamFastLink ? 'preview-only' : undefined,
         sourceLabel: request.sourceType === 'Steam' ? 'Steam 原版 42.22.2' : '冻结版本 42.12.3',
         sourcePath: request.sourceType === 'Steam' ? 'E:\\apps\\games\\steamapps\\common\\ProjectZomboid' : previewSnapshot.config!.FreezeRoot,
         targetPath: 'D:\\PZ_Freeze_Manager\\frozen\\B42.22.2_build26486631',

@@ -155,10 +155,28 @@ async function accountFor(request: Request, apiKey: string, signal: AbortSignal)
   return { user, access: info.is_premium ? 'premium' : 'standard' }
 }
 
+export async function verifyNexusAccount(request: Request, key: string, cancel?: AbortSignal) {
+  const limit = AbortSignal.timeout(15_000)
+  const signal = cancel ? AbortSignal.any([limit, cancel]) : limit
+  const stopped = () => new DownloadError(cancel?.aborted ? '本次 Nexus 授权核对已取消。' : 'Nexus 账号核对超时，请检查网络后重试。')
+  if (signal.aborted) throw stopped()
+  let abort!: () => void
+  const canceled = new Promise<never>((_, reject) => {
+    abort = () => reject(stopped())
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    // A transport can still return a late reply after abort. No session state
+    // changes until the caller accepts the result for its own live request.
+    const account = await Promise.race([accountFor(request, key, signal), canceled])
+    if (signal.aborted) throw stopped()
+    return { access: account.access, tag: accountTag(account, key) }
+  } finally { signal.removeEventListener('abort', abort) }
+}
+
 export async function nexusAccess(request: Request, apiKey?: string, signal?: AbortSignal): Promise<NexusAccess> {
   if (!apiKey) return 'unconfigured'
-  const timeout = AbortSignal.timeout(15_000)
-  return (await accountFor(request, apiKey, signal ? AbortSignal.any([timeout, signal]) : timeout)).access
+  return (await verifyNexusAccount(request, apiKey, signal)).access
 }
 
 async function publicInfo(request: Request, signal: AbortSignal, query: string, variables: Row) {
@@ -223,7 +241,7 @@ function rememberGrant(id: string, grant: Grant, account: string) {
   grants.set(id, { key: grant.key, expires: grant.expires, account })
 }
 
-export async function findNexusDownloads(value: string, request: Request, apiKey?: string, expected?: DownloadEntry): Promise<Result[]> {
+export async function findNexusDownloads(value: string, request: Request, apiKey?: string, expected?: DownloadEntry, sessionTag?: string): Promise<Result[]> {
   if (typeof value !== 'string' || value.length > 2048 || /[\x00-\x1f]/.test(value)) throw new DownloadError('Nexus 查询无效。')
   const input = value.trim()
   const lookup = parse(input)
@@ -258,11 +276,13 @@ export async function findNexusDownloads(value: string, request: Request, apiKey
   }
   const { mod, files } = details
   if (!files.length) return [{ item: item(mod.title, '没有公开文件。', modPage(modId)) }]
+  assertCurrent(token)
   const account = apiKey ? await accountFor(request, apiKey, signal) : null
   assertCurrent(token)
+  const tag = account && apiKey ? accountTag(account, apiKey) : undefined
+  if (sessionTag && sessionTag !== tag) throw new NexusAccountRejected()
   if (grant && grant.user !== account?.user) throw new DownloadError('NXM 与当前账号不一致，请用同一个 Nexus 账号确认下载。')
   if (grant && expired(grant.expires)) throw new DownloadError('NXM 授权已过期，请重新到官网确认下载。')
-  const tag = account && apiKey ? accountTag(account, apiKey) : undefined
   return files.sort((a, b) => Number(!!a.reason) - Number(!!b.reason)).map(({ asset, title, reason, candidate }) => {
     if (grant && reason) throw new DownloadError('无法使用此 NXM。' + reason + '。')
     if (expected && (expected.title !== mod.title + ' · ' + title || expected.bytes !== asset.bytes || expected.version !== asset.version)) {
@@ -329,7 +349,7 @@ async function binary(request: Request, url: URL, signal: AbortSignal, bytes: nu
 }
 
 export async function openNexusAsset(request: Request, asset: Asset, signal: AbortSignal, offset: number, apiKey?: string,
-  noteAccess?: (access: Account['access']) => void): Promise<Response> {
+  noteAccess?: (access: Account['access']) => void, sessionTag?: string): Promise<Response> {
   if (!apiKey || asset.source !== 'Nexus' || asset.repository !== domain || typeof asset.repositoryId !== 'string' ||
       typeof asset.assetId !== 'string' || !positive(asset.repositoryId) || !positive(asset.assetId) || offset !== 0 || asset.expected !== null) {
     throw new DownloadError('Nexus 任务来源或授权无效，请重新检索并从头下载。')
@@ -337,6 +357,7 @@ export async function openNexusAsset(request: Request, asset: Asset, signal: Abo
   const token = generation
   const account = await accountFor(request, apiKey, signal)
   assertCurrent(token)
+  if (sessionTag && accountTag(account, apiKey) !== sessionTag) throw new NexusAccountRejected()
   noteAccess?.(account.access)
   const id = grantId(asset, apiKey)
   const grant = activeGrant(id)

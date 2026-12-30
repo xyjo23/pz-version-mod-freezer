@@ -1,11 +1,38 @@
 import type { WorldRef } from '../shared/world-library'
 import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { checkedDirectory, inspectPath, readRegularFile } from './incremental-files'
 import { watchScan } from './scan-activity'
 
 import type { LaunchGuardApi, LaunchGuardFinding, LaunchGuardReport, ScanStatus } from '../shared/launch-guard'
 import type { ActionResult, CompatibilityReport, IntegrityReport, ModLoadoutMutationResult } from '../shared/types'
 
 const rank = { blocker: 0, warning: 1, unknown: 2 }
+
+// The game itself can reset an enabled default list on an uninitialised
+// 42.23 cache. Do not synthesise its marker or modify any baseline files.
+export async function defaultListWarning(cache: string, version: string): Promise<LaunchGuardFinding | undefined> {
+  if (!/^42\.23(?:\.0)?$/.test(version)) return
+  const mods = path.join(cache, 'mods')
+  try {
+    if (!await checkedDirectory(mods, true)) return
+    if ((await inspectPath(path.join(mods, 'reset-mods-42_00.txt')))?.isFile()) return
+    const file = path.join(mods, 'default.txt')
+    const info = await inspectPath(file)
+    if (!info) return
+    if (!info.isFile() || info.size > 1024n ** 2n) throw Error()
+    const list = (await readRegularFile(file)).toString('utf8').replace(/^\uFEFF/, '')
+    if (!/^[ \t]*mods?[ \t]*=[ \t]*[^\s,;{}]/im.test(list)) return
+    return { severity: 'warning', category: 'launch', modIds: [],
+      title: '首次启动可能重置默认 MOD 清单',
+      summary: '此版缓存缺少 42.23 的初始化标记。游戏可能清空 default.txt，导致下次检查发现清单变化。',
+      action: '请先在游戏目录外备份 cache/mods/default.txt。到主菜单核对启用项，发现变化时先退出并检查基线。' }
+  } catch {
+    return { severity: 'unknown', category: 'launch', modIds: [],
+      title: '无法核对默认 MOD 清单的初始化状态', summary: '无法安全读取缓存标记或默认清单。',
+      action: '请检查 cache/mods 下的文件权限和目录链接，首次启动前备份 default.txt。' }
+  }
+}
 
 export const collectGuardFindings = (
   integrity: Pick<IntegrityReport, 'findings'>,

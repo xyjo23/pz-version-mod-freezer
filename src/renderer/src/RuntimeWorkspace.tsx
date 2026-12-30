@@ -4,6 +4,7 @@ import type { InstalledAgent } from '../../shared/experimental-agents'
 import { heapFlags, heapIssue, sameHeap, type HeapSettings, type RuntimeChange, type RuntimeStatus } from '../../shared/runtime-settings'
 import type { ZombieStatus } from '../../shared/zombiebuddy'
 import { AgentWorkspace } from './AgentWorkspace'
+import { readOnOpen, useInitialRead } from './Preservation'
 import { LoaderTarget, ZombieBuddyWorkspace, loaderTargets } from './ZombieBuddyWorkspace'
 import './RuntimeWorkspace.css'
 
@@ -41,22 +42,22 @@ function MemoryPanel({ target, label, center }: MemoryProps & { center?: MemoryC
     setStatus(row)
     edit(row.current ?? row.recommended)
   }
-  async function refresh() {
+  async function refresh(current?: () => boolean) {
     setBusy(true)
     setError('')
     setMessage('')
     try {
-      const row = await window.vault.runtime.inspect(target)
+      const inspect = () => window.vault.runtime.inspect(target)
+      const row = current ? await readOnOpen(current, inspect) : await inspect()
+      if (!row) return
       load(row)
       center?.changed(row)
     } catch (e) { setError(explain(e)) }
     finally { setBusy(false) }
   }
+  const cancelInitialRead = useInitialRead(refresh, available && !center)
   useEffect(() => {
-    if (!available) return
-    if (center) { load(center.status); return }
-    const timer = window.setTimeout(() => void refresh(), 0)
-    return () => window.clearTimeout(timer)
+    if (available && center) load(center.status)
   }, [target])
   useEffect(() => { center?.lock(busy || !!review) }, [busy, review])
   async function apply(change: RuntimeChange) {
@@ -84,7 +85,10 @@ function MemoryPanel({ target, label, center }: MemoryProps & { center?: MemoryC
         <div className="settings-icon"><MemoryStick /></div>
         <div><h2>Java 堆内存</h2><p>{label}{status?.javaVersion && ' · Java ' + status.javaVersion}</p></div>
       </div>
-      {!center && available && <button className="secondary-button" disabled={disabled} onClick={() => void refresh()}>
+      {!center && available && <button className="secondary-button" disabled={disabled} onClick={() => {
+        cancelInitialRead()
+        void refresh()
+      }}>
         <RefreshCw className={busy ? 'spin' : ''} />重新读取
       </button>}
     </header>
@@ -198,11 +202,11 @@ function Components(props: Props) {
       }
       if (cancelled) return
       if (frozen) {
-        try { next.memory = await window.vault.runtime.inspect(target) }
+        try { next.memory = await readOnOpen(() => !cancelled, () => window.vault.runtime.inspect(target)) }
         catch (e) { next.errors.memory = explain(e) }
       }
       if (!cancelled) setInventory(next)
-    }, 0)
+    }, revision ? 0 : 120)
     return () => { cancelled = true; window.clearTimeout(timer) }
   }, [target, !!active, switching, revision])
 

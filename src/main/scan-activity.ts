@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import type { ScanStatus } from '../shared/launch-guard'
+import type { ScanPool } from './scan-pool'
 
 const labels = {
   identity: '游戏身份核对', manifest: '基线清单读取', directory: '目录枚举',
@@ -8,7 +9,10 @@ const labels = {
   catalog: 'MOD 目录核对', compatibility: '兼容性分析', scripts: '脚本分析', review: '启动参数复核'
 } as const
 type Progress = (stage?: keyof typeof labels) => void
-const activity = new AsyncLocalStorage<{ progress: Progress; counts(done: number, total: number): void; check(): void; workers: Promise<void>[] }>()
+type ReaderScope = { pool?: Promise<ScanPool | undefined> }
+const activity = new AsyncLocalStorage<{ progress: Progress; counts(done: number, total: number): void; check(): void; workers: Promise<void>[]; readers: ReaderScope }>()
+// Exactly one inspection, never its ticket or the following confirmation.
+export const scanReaders = () => activity.getStore()?.readers
 const idleMs = 120_000
 let draining = 0
 
@@ -122,10 +126,18 @@ export async function watchScan<T>(inspect: () => Promise<T>, control?: {
     // Late success and late rejection are both consumed. Neither can create a
     // ticket or call back into the launch/repair continuation after timeout.
     const workers: Promise<void>[] = []
-    activity.run({ progress, counts, check, workers }, async () => {
+    const readers: ReaderScope = {}
+    activity.run({ progress, counts, check, workers, readers }, async () => {
       notify()
       check()
-      const current = await inspect()
+      let current: T
+      try {
+        current = await inspect()
+      } finally {
+        // Terminate on success, failure and cancellation. A late native
+        // operation will register its own lock through trackScanDrain().
+        if (readers.pool) await (await readers.pool)?.close()
+      }
       if (workers.length) await Promise.all(workers)
       return current
     }).then(

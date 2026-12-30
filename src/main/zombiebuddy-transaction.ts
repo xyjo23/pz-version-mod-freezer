@@ -10,8 +10,10 @@ import { replace } from './incremental-service'
 import { checkedNative, checkNativeOptions, installNative, removeNative, type NativeReceipt } from './zombiebuddy-native'
 import { fileNames, folderName, gameFiles, readPair, type LocalPackage } from './zombiebuddy-sources'
 import type { IncrementalTarget } from '../shared/incremental'
+import { maintenanceProof } from './interrupted-maintenance-proof'
 
 type Change = {
+  base: string
   target: IncrementalTarget
   record: Awaited<ReturnType<typeof nativeRecord>>
   previous: Awaited<ReturnType<typeof gameFiles>>
@@ -65,10 +67,12 @@ export async function applyZombieFiles(change: Change) {
   await fs.mkdir(old)
   const staged = swap ? await stageTree(local.root, stage, local.tree) : undefined
   const after = staged ? switchBaseline(baseline, name, !!existing || record.entry?.mod?.folder === name, staged) : baseline
-  await fs.writeFile(path.join(operation, 'before.csv'), baseline, { flag: 'wx' })
+  await fs.writeFile(path.join(operation, 'before.csv'), baseline, { flag: 'wx', flush: true })
   const plan = JSON.stringify({ id, name, adopt, swap, previous, installed: record.entry ?? null,
+    target: record.key, ledger: record.before, staged: (staged ?? local.tree).identity,
+    original: existing ? { digest: existing.digest, identity: existing.identity } : null,
     before: sha(baseline), after: sha(after), version: local.pair.release.version, source: local.tree.digest })
-  await fs.writeFile(path.join(operation, 'plan.json'), plan, { flag: 'wx' })
+  await fs.writeFile(path.join(operation, 'plan.json'), plan, { flag: 'wx', flush: true })
   await change.check()
   await checkedArchiveDirectory(mods)
   await checkNativeOptions(game, LaunchArguments)
@@ -77,7 +81,8 @@ export async function applyZombieFiles(change: Change) {
   else if (await inspectPath(root)) throw new Error('目标 MOD 目录刚刚出现，请重新预览。')
   if (!(await readRegularFile(manifest)).equals(baseline)) throw new Error('MOD 基线已变化，请重新预览。')
   if (staged) await checkTree(stage, staged)
-  await fs.writeFile(marker, plan, { flag: 'wx' })
+  const retire = await maintenanceProof(change.base, 'zombie', FreezeRoot, id, plan, true)
+  await fs.writeFile(marker, plan, { flag: 'wx', flush: true })
   const owned: NativeReceipt = {}
   const moved: string[] = []
   let oldMoved = false, placed = false, baselineUpdated = false, committed = false
@@ -113,7 +118,7 @@ export async function applyZombieFiles(change: Change) {
         if (saved?.identity !== file.identity || saved.digest !== file.digest) throw new Error('原生文件在备份时被替换。')
       }
       await installNative(game, pair.jar.bytes, pair.dll.bytes, owned, async () => {
-        await fs.writeFile(path.join(operation, 'installed-' + Object.keys(owned).length + '.json'), JSON.stringify(owned), { flag: 'wx' })
+        await fs.writeFile(path.join(operation, 'installed-' + Object.keys(owned).length + '.json'), JSON.stringify(owned), { flag: 'wx', flush: true })
       })
     }
     await checkedNative(game, owned, pair.release.version)
@@ -123,6 +128,7 @@ export async function applyZombieFiles(change: Change) {
     await record.commit(pair.info, owned, { folder: name, digest: local.tree.digest })
     committed = true
     await fs.unlink(marker)
+    await retire()
     return operation
   } catch (cause) {
     if (committed) throw new Error('登记已提交，事务标记清理失败，请核对 ' + operation)
@@ -146,6 +152,7 @@ export async function applyZombieFiles(change: Change) {
       if (baselineUpdated) await replace(manifest, baseline, sha(after))
       if (JSON.stringify(previous) !== JSON.stringify(await gameFiles(game))) throw new Error('原生文件归属已变化。')
       await fs.unlink(marker)
+      await retire()
     } catch {
       throw new Error('未完整恢复。已保留操作记录和原文件，请在再次操作前核对 ' + operation, { cause })
     }
